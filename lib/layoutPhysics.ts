@@ -1,9 +1,16 @@
-import { COMPONENT_CATALOG, ESP32_BOARD_DIMS } from './esp32Pinout';
+import {
+  COMPONENT_CATALOG,
+  ESP32_BOARD_DIMS,
+  extractGpioNumber,
+  findBreadboardSocket,
+} from './esp32Pinout';
 import {
   BoardPose,
   ComponentType,
   EnclosureConfig,
   PlacedComponent,
+  WireConnection,
+  WireEndpointRef,
 } from './types';
 
 export interface Footprint2D {
@@ -25,6 +32,7 @@ export interface HardwareEnvelope {
   minInnerWidthMm: number;
   minInnerLengthMm: number;
   minInnerHeightMm: number;
+  items: Footprint2D[];
 }
 
 export function getRotatedHalfExtents(
@@ -102,6 +110,27 @@ export function footprintsOverlap(
   return Math.abs(a.xMm - b.xMm) < reqX && Math.abs(a.zMm - b.zMm) < reqZ;
 }
 
+function getEnclosureScrewBossObstacles(cfg: EnclosureConfig): Footprint2D[] {
+  if (cfg.style !== 'screw_lid') return [];
+  const bossRadius = 3.4;
+  const bossInsetX = cfg.innerWidthMm / 2 - 2.7;
+  const bossInsetZ = cfg.innerLengthMm / 2 - 2.7;
+  const list: Footprint2D[] = [];
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      list.push({
+        id: `__boss_${sx}_${sz}`,
+        xMm: cfg.offsetXMm + sx * bossInsetX,
+        zMm: cfg.offsetZMm + sz * bossInsetZ,
+        halfW: bossRadius,
+        halfL: bossRadius,
+        heightMm: cfg.innerHeightMm,
+      });
+    }
+  }
+  return list;
+}
+
 export function clampInsideEnclosure(
   xMm: number,
   zMm: number,
@@ -120,7 +149,7 @@ export function clampInsideEnclosure(
 
 /**
  * Resolves a target (x, z) pose for either the ESP32 board or a component
- * so it never overlaps any sibling hardware and optionally stays strictly inside the enclosure.
+ * so it never overlaps any sibling hardware (or corner bosses) and optionally stays strictly inside the enclosure.
  */
 export function resolveNonOverlappingPose(opts: {
   movingId: string;
@@ -143,6 +172,9 @@ export function resolveNonOverlappingPose(opts: {
     opts.boardPresent,
     opts.components,
   );
+  if (opts.enclosureConfig) {
+    obstacles.push(...getEnclosureScrewBossObstacles(opts.enclosureConfig));
+  }
 
   const clampBounds = (x: number, z: number) => {
     const cx = Math.max(-110, Math.min(110, Math.round(x)));
@@ -153,8 +185,7 @@ export function resolveNonOverlappingPose(opts: {
     return { xMm: cx, zMm: cz };
   };
 
-  let cur = clampBounds(opts.targetX, opts.targetZ);
-  let collided = false;
+  const cur = clampBounds(opts.targetX, opts.targetZ);
 
   const isFree = (cx: number, cz: number) =>
     !obstacles.some((ob) =>
@@ -164,8 +195,6 @@ export function resolveNonOverlappingPose(opts: {
   if (isFree(cur.xMm, cur.zMm)) {
     return { ...cur, collided: false };
   }
-
-  collided = true;
 
   // Try sliding along X-only or Z-only first for natural wall-sliding drag feel
   const slideX = clampBounds(cur.xMm, opts.prevZ);
@@ -180,7 +209,7 @@ export function resolveNonOverlappingPose(opts: {
   // Iterative minimum-penetration push-out
   let pushX = cur.xMm;
   let pushZ = cur.zMm;
-  for (let iter = 0; iter < 4; iter++) {
+  for (let iter = 0; iter < 5; iter++) {
     let pushed = false;
     for (const ob of obstacles) {
       const dx = pushX - ob.xMm;
@@ -231,6 +260,9 @@ export function findNonOverlappingSpawn(
   const halfW = spec.footprintMm.width / 2;
   const halfL = spec.footprintMm.length / 2;
   const obstacles = collectObstacleFootprints('__new__', boardPose, boardPresent, components);
+  if (enclosureConfig) {
+    obstacles.push(...getEnclosureScrewBossObstacles(enclosureConfig));
+  }
   const anchorX = boardPresent ? boardPose.xMm : 0;
   const anchorZ = boardPresent ? boardPose.zMm : 0;
 
@@ -245,16 +277,16 @@ export function findNonOverlappingSpawn(
     );
   };
 
-  for (let radius = 34; radius <= 125; radius += 8) {
-    for (let step = 0; step < 16; step++) {
-      const ang = (step / 16) * Math.PI * 2 + components.length * 0.45;
+  for (let radius = 34; radius <= 130; radius += 7) {
+    for (let step = 0; step < 20; step++) {
+      const ang = (step / 20) * Math.PI * 2 + components.length * 0.45;
       const cx = Math.round(anchorX + Math.cos(ang) * radius);
       const cz = Math.round(anchorZ + Math.sin(ang) * radius);
       if (fits(cx, cz)) return { xMm: cx, zMm: cz };
     }
   }
 
-  return { xMm: Math.round(anchorX + 45), zMm: Math.round(anchorZ) };
+  return { xMm: Math.round(anchorX + 52), zMm: Math.round(anchorZ) };
 }
 
 /**
@@ -264,16 +296,18 @@ export function getRequiredHardwareEnvelope(
   boardPose: BoardPose,
   boardPresent: boolean,
   components: PlacedComponent[],
-  clearanceMm = 2.0,
+  clearanceMm = 2.5,
 ): HardwareEnvelope {
   let minX = Infinity;
   let maxX = -Infinity;
   let minZ = Infinity;
   let maxZ = -Infinity;
   let maxHeightMm = 0;
+  const items: Footprint2D[] = [];
 
   if (boardPresent) {
     const fp = getEsp32Footprint(boardPose);
+    items.push(fp);
     minX = Math.min(minX, fp.xMm - fp.halfW - clearanceMm);
     maxX = Math.max(maxX, fp.xMm + fp.halfW + clearanceMm);
     minZ = Math.min(minZ, fp.zMm - fp.halfL - clearanceMm);
@@ -283,6 +317,7 @@ export function getRequiredHardwareEnvelope(
 
   for (const c of components) {
     const fp = getComponentFootprint(c);
+    items.push(fp);
     minX = Math.min(minX, fp.xMm - fp.halfW - clearanceMm);
     maxX = Math.max(maxX, fp.xMm + fp.halfW + clearanceMm);
     minZ = Math.min(minZ, fp.zMm - fp.halfL - clearanceMm);
@@ -301,6 +336,7 @@ export function getRequiredHardwareEnvelope(
       minInnerWidthMm: 36,
       minInnerLengthMm: 52,
       minInnerHeightMm: 16,
+      items: [],
     };
   }
 
@@ -314,12 +350,48 @@ export function getRequiredHardwareEnvelope(
     minInnerWidthMm: Math.ceil(maxX - minX),
     minInnerLengthMm: Math.ceil(maxZ - minZ),
     minInnerHeightMm: Math.ceil(maxHeightMm),
+    items,
   };
 }
 
 /**
+ * Computes minimum back wall inner height needed to clear every hardware item
+ * even under a sloped lid (sloped_console / desk_stand) or corner M3 screw bosses.
+ */
+export function computeRequiredInnerHeightMm(
+  cfg: Pick<
+    EnclosureConfig,
+    'style' | 'lidStyle' | 'includePcbStandoffs' | 'standoffHeightMm' | 'slopeDropMm' | 'innerLengthMm' | 'offsetZMm'
+  >,
+  env: HardwareEnvelope,
+): number {
+  if (env.empty) return 16;
+  const standoffH = cfg.includePcbStandoffs ? cfg.standoffHeightMm : 0.5;
+  const hasTopRoof = cfg.style !== 'open_frame' && cfg.lidStyle !== 'none';
+  if (!hasTopRoof) {
+    return 14;
+  }
+
+  const isSloped = cfg.style === 'sloped_console';
+  const drop = isSloped ? Math.max(0, cfg.slopeDropMm) : 0;
+  const len = Math.max(52, cfg.innerLengthMm, env.minInnerLengthMm);
+
+  let reqBackH = Math.ceil(env.maxHeightMm + standoffH + 2.0);
+  if (drop > 0) {
+    for (const item of env.items) {
+      const frontZLocal = item.zMm + item.halfL - cfg.offsetZMm;
+      const t = Math.max(0, Math.min(1, (frontZLocal + len / 2) / len));
+      const itemTop = item.heightMm + standoffH + 2.2;
+      const reqForItem = Math.ceil(itemTop + t * drop);
+      if (reqForItem > reqBackH) reqBackH = reqForItem;
+    }
+  }
+  return Math.max(16, reqBackH);
+}
+
+/**
  * Clamps enclosure inner dimensions & center offsets so the case cannot be shrunk
- * or shifted to overlap/penetrate enclosed boards or components.
+ * or shifted to overlap/penetrate enclosed boards, components, corner bosses, or sloped lids.
  */
 export function clampEnclosureConfigToHardware(
   candidate: EnclosureConfig,
@@ -327,13 +399,12 @@ export function clampEnclosureConfigToHardware(
   boardPresent: boolean,
   components: PlacedComponent[],
 ): EnclosureConfig {
-  const env = getRequiredHardwareEnvelope(boardPose, boardPresent, components, 2.0);
-
-  const standoffH = candidate.includePcbStandoffs ? candidate.standoffHeightMm : 0.5;
-  const slopeExtra =
-    candidate.style === 'sloped_console' ? Math.max(0, candidate.slopeDropMm) : 0;
-  const requiredHeight = Math.ceil(
-    env.empty ? 16 : env.maxHeightMm + standoffH + 1.5 + slopeExtra * 0.5,
+  const cornerBossClearance = candidate.style === 'screw_lid' ? 5.2 : 2.5;
+  const env = getRequiredHardwareEnvelope(
+    boardPose,
+    boardPresent,
+    components,
+    cornerBossClearance,
   );
 
   const innerWidthMm = Math.max(
@@ -345,11 +416,6 @@ export function clampEnclosureConfigToHardware(
     52,
     env.empty ? 52 : env.minInnerLengthMm,
     Math.min(215, Math.round(candidate.innerLengthMm)),
-  );
-  const innerHeightMm = Math.max(
-    16,
-    requiredHeight,
-    Math.min(140, Math.round(candidate.innerHeightMm)),
   );
 
   let offsetXMm = Math.max(-80, Math.min(80, Math.round(candidate.offsetXMm)));
@@ -373,19 +439,51 @@ export function clampEnclosureConfigToHardware(
     }
   }
 
+  const requiredHeight = computeRequiredInnerHeightMm(
+    {
+      ...candidate,
+      innerLengthMm,
+      offsetZMm,
+    },
+    env,
+  );
+
+  const innerHeightMm = Math.max(
+    16,
+    requiredHeight,
+    Math.min(140, Math.round(candidate.innerHeightMm)),
+  );
+
+  const slopeDropMm =
+    candidate.style === 'sloped_console'
+      ? Math.max(2, Math.min(candidate.slopeDropMm, Math.max(2, innerHeightMm - 14)))
+      : candidate.slopeDropMm;
+
   return {
     ...candidate,
     innerWidthMm,
     innerLengthMm,
     innerHeightMm,
+    slopeDropMm,
     offsetXMm,
     offsetZMm,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Pure Wiring Graph Helpers
+// Pure Wiring Graph Helpers (Direct pinMap + Arbitrary Point-to-Point Wires)
 // ---------------------------------------------------------------------------
+
+export function areWireEndpointsEqual(a: WireEndpointRef, b: WireEndpointRef): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'esp32' && b.kind === 'esp32') {
+    return a.pinLabel === b.pinLabel;
+  }
+  if (a.kind === 'comp' && b.kind === 'comp') {
+    return a.compId === b.compId && a.pinKey === b.pinKey;
+  }
+  return false;
+}
 
 export function connectComponentWire(
   components: PlacedComponent[],
@@ -415,7 +513,7 @@ export function reconnectWireEndpoint(
   components: PlacedComponent[],
   sourceWire: { compId: string; pinKey: string },
   draggedEnd: 'esp32' | 'comp',
-  target: { kind: 'esp32'; pinLabel: string } | { kind: 'comp'; compId: string; pinKey: string },
+  target: WireEndpointRef,
 ): PlacedComponent[] {
   const srcComp = components.find((c) => c.id === sourceWire.compId);
   const existingEspPin = srcComp?.pinMap[sourceWire.pinKey];
@@ -434,4 +532,152 @@ export function reconnectWireEndpoint(
   }
 
   return components;
+}
+
+export function connectAnyWire(
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+  from: WireEndpointRef,
+  to: WireEndpointRef,
+  color?: string,
+): { components: PlacedComponent[]; extraWires: WireConnection[]; createdExtraWireId?: string } {
+  if (areWireEndpointsEqual(from, to)) {
+    return { components, extraWires };
+  }
+
+  const fromComp = from.kind === 'comp' ? components.find((c) => c.id === from.compId) : undefined;
+  const toComp = to.kind === 'comp' ? components.find((c) => c.id === to.compId) : undefined;
+
+  // Store direct ESP32 <-> non-breadboard component single-pin connections in comp.pinMap when free/overwritable
+  if (from.kind === 'esp32' && to.kind === 'comp' && toComp && toComp.type !== 'breadboard') {
+    return {
+      components: connectComponentWire(components, to.compId, to.pinKey, from.pinLabel),
+      extraWires,
+    };
+  }
+  if (to.kind === 'esp32' && from.kind === 'comp' && fromComp && fromComp.type !== 'breadboard') {
+    return {
+      components: connectComponentWire(components, from.compId, from.pinKey, to.pinLabel),
+      extraWires,
+    };
+  }
+
+  // Otherwise store as a general point-to-point WireConnection (supports Breadboard, comp-to-comp, etc.)
+  const dup = extraWires.find(
+    (w) =>
+      (areWireEndpointsEqual(w.from, from) && areWireEndpointsEqual(w.to, to)) ||
+      (areWireEndpointsEqual(w.from, to) && areWireEndpointsEqual(w.to, from)),
+  );
+  if (dup) {
+    return { components, extraWires, createdExtraWireId: dup.id };
+  }
+
+  const id = `wire-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  return {
+    components,
+    extraWires: [...extraWires, { id, from, to, color }],
+    createdExtraWireId: id,
+  };
+}
+
+export function disconnectExtraWire(
+  extraWires: WireConnection[],
+  wireId: string,
+): WireConnection[] {
+  return extraWires.filter((w) => w.id !== wireId);
+}
+
+export function reconnectExtraWireEndpoint(
+  extraWires: WireConnection[],
+  wireId: string,
+  draggedEnd: 'from' | 'to',
+  target: WireEndpointRef,
+): WireConnection[] {
+  return extraWires.map((w) => {
+    if (w.id !== wireId) return w;
+    const anchor = draggedEnd === 'from' ? w.to : w.from;
+    if (areWireEndpointsEqual(anchor, target)) return w;
+    return draggedEnd === 'from' ? { ...w, from: target } : { ...w, to: target };
+  });
+}
+
+/**
+ * Resolves the effective ESP32 GPIO number for a component pin, traversing both
+ * direct `pinMap` entries and Breadboard/point-to-point `extraWires` netlists.
+ */
+export function resolveEffectiveGpio(
+  compId: string,
+  pinKey: string,
+  components: PlacedComponent[],
+  extraWires: WireConnection[] = [],
+): number | null {
+  const comp = components.find((c) => c.id === compId);
+  if (!comp) return null;
+
+  const direct = extractGpioNumber(comp.pinMap[pinKey]);
+  if (direct !== null) return direct;
+
+  if (extraWires.length === 0) return null;
+
+  // BFS across extraWires + breadboard shared electrical tie-strips
+  const epKey = (ep: WireEndpointRef) =>
+    ep.kind === 'esp32' ? `esp:${ep.pinLabel}` : `comp:${ep.compId}:${ep.pinKey}`;
+
+  const busMap = new Map<string, WireEndpointRef[]>();
+  for (const c of components) {
+    if (c.type !== 'breadboard') continue;
+    for (const p of COMPONENT_CATALOG.breadboard.pins) {
+      if (!p.busGroup) continue;
+      const bId = `${c.id}:${p.busGroup}`;
+      const arr = busMap.get(bId) ?? [];
+      arr.push({ kind: 'comp', compId: c.id, pinKey: p.key });
+      busMap.set(bId, arr);
+    }
+  }
+
+  const queue: WireEndpointRef[] = [{ kind: 'comp', compId, pinKey }];
+  const visited = new Set<string>([epKey(queue[0])]);
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.kind === 'esp32') {
+      const g = extractGpioNumber(cur.pinLabel);
+      if (g !== null) return g;
+      continue;
+    }
+
+    const curComp = components.find((c) => c.id === cur.compId);
+    if (curComp) {
+      const mapped = extractGpioNumber(curComp.pinMap[cur.pinKey]);
+      if (mapped !== null) return mapped;
+
+      if (curComp.type === 'breadboard') {
+        const sockDef = findBreadboardSocket(cur.pinKey);
+        if (sockDef?.busGroup) {
+          for (const sibling of busMap.get(`${curComp.id}:${sockDef.busGroup}`) ?? []) {
+            const k = epKey(sibling);
+            if (!visited.has(k)) {
+              visited.add(k);
+              queue.push(sibling);
+            }
+          }
+        }
+      }
+    }
+
+    for (const w of extraWires) {
+      let next: WireEndpointRef | null = null;
+      if (areWireEndpointsEqual(w.from, cur)) next = w.to;
+      else if (areWireEndpointsEqual(w.to, cur)) next = w.from;
+      if (next) {
+        const k = epKey(next);
+        if (!visited.has(k)) {
+          visited.add(k);
+          queue.push(next);
+        }
+      }
+    }
+  }
+
+  return null;
 }

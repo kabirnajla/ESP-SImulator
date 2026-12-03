@@ -10,14 +10,25 @@ import {
   DEFAULT_ENCLOSURE_CONFIG,
 } from './enclosureBuilder';
 import {
+  BREADBOARD_SOCKETS,
+  findBreadboardSocket,
+  findNearestBreadboardSocket,
+} from './esp32Pinout';
+import {
   clampEnclosureConfigToHardware,
+  computeRequiredInnerHeightMm,
+  connectAnyWire,
   connectComponentWire,
   disconnectComponentWire,
+  disconnectExtraWire,
   findNonOverlappingSpawn,
   footprintsOverlap,
   getComponentFootprint,
   getEsp32Footprint,
+  getRequiredHardwareEnvelope,
+  reconnectExtraWireEndpoint,
   reconnectWireEndpoint,
+  resolveEffectiveGpio,
   resolveNonOverlappingPose,
 } from './layoutPhysics';
 import {
@@ -25,7 +36,7 @@ import {
   computeGeometryVolumeMm3,
   exportPartsToBinaryStl,
 } from './stlExporter';
-import { EnclosureConfig, EnvironmentInputs, PlacedComponent } from './types';
+import { EnclosureConfig, EnvironmentInputs, PlacedComponent, WireConnection } from './types';
 
 const defaultEnv: EnvironmentInputs = {
   temperatureC: 26.5,
@@ -386,3 +397,262 @@ test('volume calculation matches known 10x10x10 mm box = 1000 mm^3', () => {
   const vol = computeGeometryVolumeMm3(box);
   assert.ok(Math.abs(vol - 1000) < 0.01, `expected 1000 mm^3, got ${vol}`);
 });
+
+test('universal wiring netlist resolves GPIO through breadboard tie-strips and supports reconnect/delete', () => {
+  const comps: PlacedComponent[] = [
+    {
+      id: 'bb-1',
+      type: 'breadboard',
+      label: 'Breadboard',
+      xMm: 28,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    },
+    {
+      id: 'led-bb',
+      type: 'led',
+      label: 'BB LED',
+      xMm: 74,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: { cathode: 'GND_R' },
+    },
+  ];
+
+  // Wire ESP32 D4 -> Breadboard a5, and Breadboard e5 -> LED anode (a5 & e5 share rowL_5 tie strip)
+  const step1 = connectAnyWire(
+    comps,
+    [],
+    { kind: 'esp32', pinLabel: 'D4' },
+    { kind: 'comp', compId: 'bb-1', pinKey: 'a5' },
+  );
+  assert.equal(step1.extraWires.length, 1);
+
+  const step2 = connectAnyWire(
+    step1.components,
+    step1.extraWires,
+    { kind: 'comp', compId: 'bb-1', pinKey: 'e5' },
+    { kind: 'comp', compId: 'led-bb', pinKey: 'anode' },
+  );
+  assert.equal(step2.extraWires.length, 2);
+
+  assert.equal(resolveEffectiveGpio('led-bb', 'anode', step2.components, step2.extraWires), 4);
+
+  // Run simulator and confirm LED anode pin reads GPIO 4 activity
+  const rt = createSimulatorRuntime(
+    `void setup() { pinMode(4, OUTPUT); digitalWrite(4, HIGH); } void loop() {}`,
+    step2.components,
+    defaultEnv,
+    step2.extraWires,
+  );
+  const s = stepSimulation(rt, 20, defaultEnv);
+  assert.equal(s.pins[4].digital, 1);
+
+  // Reconnect ESP32 wire from D4 -> D12
+  const wId = step2.extraWires[0].id;
+  const moved: WireConnection[] = reconnectExtraWireEndpoint(
+    step2.extraWires,
+    wId,
+    'from',
+    { kind: 'esp32', pinLabel: 'D12' },
+  );
+  assert.equal(resolveEffectiveGpio('led-bb', 'anode', step2.components, moved), 12);
+
+  // Delete wire breaks the circuit
+  const deleted = disconnectExtraWire(moved, wId);
+  assert.equal(resolveEffectiveGpio('led-bb', 'anode', step2.components, deleted), null);
+});
+
+test('sloped_console Z-ceiling and screw_lid corner boss clearance clamp enclosure safely', () => {
+  const tallFrontComp: PlacedComponent = {
+    id: 'pot-front',
+    type: 'potentiometer',
+    label: 'Pot Front',
+    xMm: 0,
+    zMm: 22,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+  const cfg: EnclosureConfig = {
+    ...DEFAULT_ENCLOSURE_CONFIG,
+    style: 'sloped_console',
+    innerWidthMm: 70,
+    innerLengthMm: 70,
+    innerHeightMm: 24,
+    slopeDropMm: 10,
+    offsetXMm: 0,
+    offsetZMm: 0,
+  };
+  const env = getRequiredHardwareEnvelope(DEFAULT_BOARD_POSE, true, [tallFrontComp], 2.5);
+  const reqH = computeRequiredInnerHeightMm(cfg, env);
+  assert.ok(reqH >= 32, `sloped back height ${reqH} must compensate for front pot + slope drop`);
+
+  const clampedSlope = clampEnclosureConfigToHardware(cfg, DEFAULT_BOARD_POSE, true, [tallFrontComp]);
+  assert.ok(clampedSlope.innerHeightMm >= reqH);
+
+  // screw_lid applies 5.2mm corner boss margin so tight innerWidth cannot touch corner bosses
+  const clampedScrew = clampEnclosureConfigToHardware(
+    { ...DEFAULT_ENCLOSURE_CONFIG, style: 'screw_lid', innerWidthMm: 36, innerLengthMm: 52 },
+    DEFAULT_BOARD_POSE,
+    true,
+    [],
+  );
+  assert.ok(clampedScrew.innerWidthMm >= 39, 'screw_lid must reserve corner M3 boss margin');
+});
+
+test('expanded Enclosure CAD variants build valid printable meshes (split_ribbed, desk_stand, pill_stadium, perforated_grille, screw_clamps, cable_channels, vesa_75, desk_feet)', () => {
+  const comps: PlacedComponent[] = [
+    {
+      id: 'oled-1',
+      type: 'oled',
+      label: 'OLED',
+      xMm: 22,
+      zMm: -10,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: { vcc: '3V3', gnd: 'GND_R', sda: 'D21', scl: 'D22' },
+    },
+  ];
+
+  const cfgA: EnclosureConfig = {
+    ...DEFAULT_ENCLOSURE_CONFIG,
+    style: 'split_ribbed',
+    shapeProfile: 'pill_stadium',
+    lidStyle: 'perforated_grille',
+    pcbMountType: 'screw_clamps',
+    componentBracketStyle: 'cable_channels',
+    mountAccessory: 'vesa_75',
+    cableExitSide: 'back',
+    cableExitWidthMm: 14,
+    innerWidthMm: 95,
+    innerLengthMm: 80,
+    innerHeightMm: 28,
+  };
+  const builtA = buildEnclosureGeometries(cfgA, comps, DEFAULT_BOARD_POSE, true);
+  const metricsA = computeEnclosureMetrics(
+    builtA.baseGeometry,
+    builtA.lidGeometry,
+    builtA.mountsGeometry,
+    builtA.bounds,
+    builtA.warnings,
+  );
+  assert.ok(metricsA.baseTriangleCount > 100);
+  assert.ok(metricsA.lidTriangleCount > 50);
+  assert.ok(metricsA.mountsTriangleCount > 40);
+
+  const cfgB: EnclosureConfig = {
+    ...DEFAULT_ENCLOSURE_CONFIG,
+    style: 'desk_stand',
+    shapeProfile: 'rounded_rect',
+    lidStyle: 'none',
+    pcbMountType: 'slide_cradle',
+    componentBracketStyle: 'clip_pillars',
+    mountAccessory: 'desk_feet',
+    innerWidthMm: 95,
+    innerLengthMm: 80,
+    innerHeightMm: 30,
+  };
+  const builtB = buildEnclosureGeometries(cfgB, comps, DEFAULT_BOARD_POSE, true);
+  const metricsB = computeEnclosureMetrics(
+    builtB.baseGeometry,
+    builtB.lidGeometry,
+    builtB.mountsGeometry,
+    builtB.bounds,
+    builtB.warnings,
+  );
+  assert.ok(metricsB.baseTriangleCount > 80);
+  assert.equal(metricsB.lidTriangleCount, 0, 'lidStyle=none must produce 0 lid triangles');
+  assert.ok(metricsB.mountsTriangleCount > 30);
+
+  const stl = exportPartsToBinaryStl([
+    { geometry: builtB.baseGeometry },
+    { geometry: builtB.mountsGeometry },
+  ]);
+  assert.equal(stl.byteLength, 84 + (metricsB.baseTriangleCount + metricsB.mountsTriangleCount) * 50);
+});
+
+test('Breadboard 400pt exposes all 400 tie-strip sockets and nearest-hole spatial lookup', () => {
+  assert.equal(BREADBOARD_SOCKETS.length, 400);
+
+  // Adjacent terminal columns on the same 5-hole strip share a bus group
+  const sB12 = findBreadboardSocket('b12');
+  const sE12 = findBreadboardSocket('e12');
+  const sF12 = findBreadboardSocket('f12');
+  assert.ok(sB12 && sE12 && sF12);
+  assert.equal(sB12.busGroup, sE12.busGroup);
+  assert.notEqual(sB12.busGroup, sF12.busGroup);
+
+  // Legacy presets resolve seamlessly onto canonical 400pt power rails
+  const legacy = findBreadboardSocket('pos_l_t');
+  assert.equal(legacy?.busGroup, 'rail_pos_l');
+
+  // Nearest-hole lookup accurately snaps onto the closest socket (e.g. a1 / j30 / power rail)
+  const hitB12 = findNearestBreadboardSocket(sB12.xMm + 0.3, sB12.zMm - 0.25, 2.2);
+  assert.equal(hitB12?.key, 'b12');
+  const miss = findNearestBreadboardSocket(95, 95, 2.2);
+  assert.equal(miss, null);
+});
+
+test('pcb_screw_holes bracket style builds real PCB mounting-hole standoffs for M2, M2.5, and M3', () => {
+  const comps: PlacedComponent[] = [
+    {
+      id: 'relay-1',
+      type: 'relay',
+      label: 'Relay 5V',
+      xMm: 24,
+      zMm: -8,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    },
+    {
+      id: 'led-1',
+      type: 'led',
+      label: 'LED',
+      xMm: 24,
+      zMm: 24,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    },
+  ];
+
+  const builtM2 = buildEnclosureGeometries(
+    {
+      ...DEFAULT_ENCLOSURE_CONFIG,
+      pcbMountType: 'standoff_m25',
+      pcbScrewSize: 'M2',
+      componentBracketStyle: 'pcb_screw_holes',
+      innerWidthMm: 105,
+      innerLengthMm: 95,
+      innerHeightMm: 30,
+    },
+    comps,
+    DEFAULT_BOARD_POSE,
+    true,
+  );
+  const builtM3 = buildEnclosureGeometries(
+    {
+      ...DEFAULT_ENCLOSURE_CONFIG,
+      pcbMountType: 'standoff_m25',
+      pcbScrewSize: 'M3',
+      componentBracketStyle: 'pcb_screw_holes',
+      innerWidthMm: 105,
+      innerLengthMm: 95,
+      innerHeightMm: 30,
+    },
+    comps,
+    DEFAULT_BOARD_POSE,
+    true,
+  );
+
+  const volM2 = computeGeometryVolumeMm3(builtM2.mountsGeometry);
+  const volM3 = computeGeometryVolumeMm3(builtM3.mountsGeometry);
+  assert.ok(volM2 > 500, 'M2 PCB screw standoffs must produce solid printable volume');
+  assert.ok(volM3 > volM2, `M3 thicker screw bosses (${volM3.toFixed(1)}) should have greater volume than M2 (${volM2.toFixed(1)})`);
+});
+

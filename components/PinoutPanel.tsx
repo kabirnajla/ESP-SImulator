@@ -2,15 +2,35 @@
 
 import React from 'react';
 import { ESP32_PINS, findPinByLabel } from '@/lib/esp32Pinout';
-import { Language, PlacedComponent, SelectionTarget, SimulationState } from '@/lib/types';
+import {
+  Language,
+  PlacedComponent,
+  SelectionTarget,
+  SimulationState,
+  WireConnection,
+  WireEndpointRef,
+} from '@/lib/types';
 
 interface PinoutPanelProps {
   lang: Language;
   boardPresent: boolean;
   simState: SimulationState;
   components: PlacedComponent[];
+  extraWires: WireConnection[];
   selection: SelectionTarget;
   onSelect: (target: SelectionTarget, focusCamera?: boolean) => void;
+}
+
+function resolveEspPinKey(pinLabel: string): string {
+  const found = findPinByLabel(pinLabel);
+  if (found) return `${found.side}:${found.label}`;
+  return `right:${pinLabel}`;
+}
+
+function formatEndpointShort(ep: WireEndpointRef, components: PlacedComponent[]): string {
+  if (ep.kind === 'esp32') return `ESP32.${ep.pinLabel}`;
+  const comp = components.find((c) => c.id === ep.compId);
+  return `${comp?.label ?? ep.compId}.${ep.pinKey}`;
 }
 
 export default function PinoutPanel({
@@ -18,6 +38,7 @@ export default function PinoutPanel({
   boardPresent,
   simState,
   components,
+  extraWires,
   selection,
   onSelect,
 }: PinoutPanelProps) {
@@ -25,22 +46,52 @@ export default function PinoutPanel({
   const rightPins = ESP32_PINS.filter((p) => p.side === 'right');
 
   const wiredTo = new Map<string, string[]>();
+  const pushWired = (espPinLabel: string, text: string) => {
+    const key = resolveEspPinKey(espPinLabel);
+    const list = wiredTo.get(key) ?? [];
+    list.push(text);
+    wiredTo.set(key, list);
+  };
+
   for (const c of components) {
     for (const [key, pinLabel] of Object.entries(c.pinMap)) {
       if (!pinLabel) continue;
-      const list = wiredTo.get(pinLabel) ?? [];
-      list.push(`${c.label} (${key})`);
-      wiredTo.set(pinLabel, list);
+      pushWired(pinLabel, `${c.label} (${key})`);
+    }
+  }
+  for (const ew of extraWires) {
+    if (ew.from.kind === 'esp32') {
+      pushWired(ew.from.pinLabel, formatEndpointShort(ew.to, components));
+    }
+    if (ew.to.kind === 'esp32') {
+      pushWired(ew.to.pinLabel, formatEndpointShort(ew.from, components));
     }
   }
 
   // Vector SVG Schematic layout coordinates
   const svgW = 400;
-  const svgH = Math.max(220, 40 + components.length * 44);
-  const mcuX = 22;
-  const mcuY = 26;
-  const mcuW = 104;
-  const mcuH = svgH - 52;
+  const svgH = Math.max(220, 44 + components.length * 44);
+  const mcuX = 20;
+  const mcuY = 24;
+  const mcuW = 102;
+  const mcuH = svgH - 48;
+  const boxX = 248;
+  const boxW = 122;
+  const boxH = 32;
+
+  const compIndexMap = new Map<string, number>();
+  components.forEach((c, idx) => compIndexMap.set(c.id, idx));
+
+  const getCompBoxY = (idx: number) => 26 + idx * 42;
+
+  const getEspSvgPos = (pinLabel: string, fallbackIdx: number) => {
+    const pinMeta = findPinByLabel(pinLabel);
+    const y = Math.min(
+      mcuY + mcuH - 16,
+      mcuY + 24 + ((pinMeta?.index ?? fallbackIdx) * Math.max(40, mcuH - 44)) / 14,
+    );
+    return { x: mcuX + mcuW, y, color: pinMeta?.defaultColor || '#EA580C' };
+  };
 
   return (
     <div className="flex flex-col h-full gap-4 overflow-y-auto pr-0.5">
@@ -125,38 +176,35 @@ export default function PinoutPanel({
             </g>
           )}
 
-          {/* Component Blocks + Vector Leader Wires */}
+          {/* Direct pinMap Leader Wires + Component Blocks */}
           {components.map((comp, idx) => {
-            const boxX = 258;
-            const boxY = 26 + idx * 42;
-            const boxW = 122;
-            const boxH = 32;
+            const boxY = getCompBoxY(idx);
             const isCompSel = selection?.kind === 'comp' && selection.id === comp.id;
             const pins = Object.entries(comp.pinMap).filter(([, v]) => Boolean(v));
+            const extraCount = extraWires.filter(
+              (ew) =>
+                (ew.from.kind === 'comp' && ew.from.compId === comp.id) ||
+                (ew.to.kind === 'comp' && ew.to.compId === comp.id),
+            ).length;
 
             return (
               <g key={comp.id}>
                 {boardPresent &&
                   pins.map(([pinKey, espPin], pIdx) => {
-                    const pinMeta = findPinByLabel(espPin);
+                    const espPos = getEspSvgPos(espPin, pIdx);
                     const strokeCol =
                       pinKey === 'gnd' || pinKey === 'cathode'
                         ? '#1e293b'
                         : pinKey === 'vcc'
                           ? '#dc2626'
-                          : pinMeta?.defaultColor || '#EA580C';
-                    const startX = mcuX + mcuW;
-                    const startY = Math.min(
-                      mcuY + mcuH - 16,
-                      mcuY + 24 + ((pinMeta?.index ?? pIdx) * (mcuH - 44)) / 14,
-                    );
+                          : espPos.color;
                     const endX = boxX;
                     const endY = boxY + 9 + pIdx * Math.min(8, 18 / Math.max(1, pins.length));
                     const isWireSel =
                       selection?.kind === 'wire' &&
                       selection.compId === comp.id &&
                       selection.pinKey === pinKey;
-                    const midX = (startX + endX) / 2 + (pIdx - 1) * 7;
+                    const midX = (espPos.x + endX) / 2 + (pIdx - 1) * 7;
 
                     return (
                       <g
@@ -167,17 +215,17 @@ export default function PinoutPanel({
                         className="cursor-pointer"
                       >
                         <path
-                          d={`M ${startX} ${startY} C ${midX} ${startY}, ${midX} ${endY}, ${endX} ${endY}`}
+                          d={`M ${espPos.x} ${espPos.y} C ${midX} ${espPos.y}, ${midX} ${endY}, ${endX} ${endY}`}
                           fill="none"
                           stroke={isWireSel ? '#EA580C' : strokeCol}
                           strokeWidth={isWireSel ? 2.6 : 1.5}
                           strokeOpacity={isWireSel ? 1 : 0.85}
                         />
-                        <circle cx={startX} cy={startY} r={2.4} fill={strokeCol} />
+                        <circle cx={espPos.x} cy={espPos.y} r={2.4} fill={strokeCol} />
                         <circle cx={endX} cy={endY} r={2.4} fill={strokeCol} />
                         <text
-                          x={startX + 4}
-                          y={startY - 3}
+                          x={espPos.x + 4}
+                          y={espPos.y - 3}
                           fontSize="7.5"
                           fontWeight="700"
                           fill="#334155"
@@ -221,11 +269,101 @@ export default function PinoutPanel({
                   >
                     {pins.length > 0
                       ? pins.map(([k, v]) => `${k}:${v}`).join(' ').slice(0, 22)
-                      : comp.type}
+                      : extraCount > 0
+                        ? `${extraCount} wire(s)`
+                        : comp.type}
                   </text>
                 </g>
               </g>
             );
+          })}
+
+          {/* Arbitrary Point-to-Point & Breadboard Wires */}
+          {extraWires.map((ew, wIdx) => {
+            const isSel = selection?.kind === 'extra_wire' && selection.id === ew.id;
+            const col = ew.color || '#0284c7';
+
+            if (ew.from.kind === 'esp32' && ew.to.kind === 'comp') {
+              if (!boardPresent) return null;
+              const cIdx = compIndexMap.get(ew.to.compId);
+              if (cIdx === undefined) return null;
+              const espPos = getEspSvgPos(ew.from.pinLabel, wIdx);
+              const endX = boxX;
+              const endY = getCompBoxY(cIdx) + 16 + ((wIdx % 3) - 1) * 5;
+              const midX = (espPos.x + endX) / 2 + ((wIdx % 4) - 1.5) * 6;
+              return (
+                <g
+                  key={ew.id}
+                  onClick={() => onSelect({ kind: 'extra_wire', id: ew.id }, true)}
+                  className="cursor-pointer"
+                >
+                  <path
+                    d={`M ${espPos.x} ${espPos.y} C ${midX} ${espPos.y}, ${midX} ${endY}, ${endX} ${endY}`}
+                    fill="none"
+                    stroke={isSel ? '#EA580C' : col}
+                    strokeWidth={isSel ? 2.6 : 1.5}
+                    strokeDasharray={isSel ? undefined : '4 2'}
+                  />
+                  <circle cx={espPos.x} cy={espPos.y} r={2.4} fill={col} />
+                  <circle cx={endX} cy={endY} r={2.4} fill={col} />
+                </g>
+              );
+            }
+
+            if (ew.to.kind === 'esp32' && ew.from.kind === 'comp') {
+              if (!boardPresent) return null;
+              const cIdx = compIndexMap.get(ew.from.compId);
+              if (cIdx === undefined) return null;
+              const espPos = getEspSvgPos(ew.to.pinLabel, wIdx);
+              const endX = boxX;
+              const endY = getCompBoxY(cIdx) + 16 + ((wIdx % 3) - 1) * 5;
+              const midX = (espPos.x + endX) / 2 + ((wIdx % 4) - 1.5) * 6;
+              return (
+                <g
+                  key={ew.id}
+                  onClick={() => onSelect({ kind: 'extra_wire', id: ew.id }, true)}
+                  className="cursor-pointer"
+                >
+                  <path
+                    d={`M ${espPos.x} ${espPos.y} C ${midX} ${espPos.y}, ${midX} ${endY}, ${endX} ${endY}`}
+                    fill="none"
+                    stroke={isSel ? '#EA580C' : col}
+                    strokeWidth={isSel ? 2.6 : 1.5}
+                    strokeDasharray={isSel ? undefined : '4 2'}
+                  />
+                  <circle cx={espPos.x} cy={espPos.y} r={2.4} fill={col} />
+                  <circle cx={endX} cy={endY} r={2.4} fill={col} />
+                </g>
+              );
+            }
+
+            if (ew.from.kind === 'comp' && ew.to.kind === 'comp') {
+              const iA = compIndexMap.get(ew.from.compId);
+              const iB = compIndexMap.get(ew.to.compId);
+              if (iA === undefined || iB === undefined) return null;
+              const xEdge = boxX + boxW;
+              const yA = getCompBoxY(iA) + boxH / 2 + ((wIdx % 3) - 1) * 4;
+              const yB = getCompBoxY(iB) + boxH / 2 + ((wIdx % 3) - 1) * 4;
+              const ctrlX = Math.min(svgW - 6, xEdge + 16 + (wIdx % 4) * 5);
+              return (
+                <g
+                  key={ew.id}
+                  onClick={() => onSelect({ kind: 'extra_wire', id: ew.id }, true)}
+                  className="cursor-pointer"
+                >
+                  <path
+                    d={`M ${xEdge} ${yA} C ${ctrlX} ${yA}, ${ctrlX} ${yB}, ${xEdge} ${yB}`}
+                    fill="none"
+                    stroke={isSel ? '#EA580C' : col}
+                    strokeWidth={isSel ? 2.6 : 1.5}
+                  />
+                  <circle cx={xEdge} cy={yA} r={2.4} fill={col} />
+                  <circle cx={xEdge} cy={yB} r={2.4} fill={col} />
+                </g>
+              );
+            }
+
+            return null;
           })}
         </svg>
       </div>
@@ -244,7 +382,7 @@ export default function PinoutPanel({
               {col.pins.map((pin) => {
                 const live = pin.gpio !== null ? simState.pins[pin.gpio] : undefined;
                 const isHigh = live?.digital === 1;
-                const conn = wiredTo.get(pin.label);
+                const conn = wiredTo.get(`${pin.side}:${pin.label}`);
                 return (
                   <div
                     key={`${pin.side}-${pin.index}`}

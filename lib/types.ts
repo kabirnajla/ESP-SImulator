@@ -31,8 +31,9 @@ export interface ComponentCatalogItem {
   pins: {
     key: string;
     label: string;
-    kind: 'gpio' | 'power3v3' | 'power5v' | 'gnd' | 'i2c_sda' | 'i2c_scl';
+    kind: 'gpio' | 'power3v3' | 'power5v' | 'gnd' | 'i2c_sda' | 'i2c_scl' | 'bus';
     defaultGpio?: number | string;
+    busGroup?: string;
   }[];
   cutoutHint?: {
     shape: 'circle' | 'rect' | 'dual_circle';
@@ -40,6 +41,7 @@ export interface ComponentCatalogItem {
     lengthMm: number;
     diameterMm?: number;
   };
+  mountingHolesMm?: Array<{ xMm: number; zMm: number; holeDiaMm: number }>;
 }
 
 export interface PlacedComponent {
@@ -51,8 +53,19 @@ export interface PlacedComponent {
   zMm: number;
   yMm: number;
   rotationDeg: number;
-  /** Map of component pin key -> ESP32 pin label (e.g. 'D4', '3V3', 'GND') */
+  /** Map of component pin key -> ESP32 pin label (e.g. 'D4', '3V3', 'GND', 'GND_R') */
   pinMap: Record<string, string>;
+  color?: string;
+}
+
+export type WireEndpointRef =
+  | { kind: 'esp32'; pinLabel: string }
+  | { kind: 'comp'; compId: string; pinKey: string };
+
+export interface WireConnection {
+  id: string;
+  from: WireEndpointRef;
+  to: WireEndpointRef;
   color?: string;
 }
 
@@ -66,6 +79,8 @@ export type SelectionTarget =
   | { kind: 'esp32' }
   | { kind: 'comp'; id: string }
   | { kind: 'wire'; compId: string; pinKey: string }
+  | { kind: 'extra_wire'; id: string }
+  | { kind: 'enclosure' }
   | null;
 
 export type EnclosureStyle =
@@ -73,17 +88,33 @@ export type EnclosureStyle =
   | 'screw_lid'
   | 'flanged_mount'
   | 'sloped_console'
-  | 'open_frame';
+  | 'open_frame'
+  | 'split_ribbed'
+  | 'desk_stand';
 
-export type EnclosureShapeProfile = 'rounded_rect' | 'chamfered_oct';
+export type EnclosureShapeProfile = 'rounded_rect' | 'chamfered_oct' | 'pill_stadium';
 
-export type PcbMountType = 'standoff_m25' | 'snap_rails' | 'slide_cradle';
+export type LidStyle = 'solid' | 'recessed_bezel' | 'perforated_grille' | 'none';
+
+export type PcbMountType = 'standoff_m25' | 'snap_rails' | 'slide_cradle' | 'screw_clamps';
+
+export type PcbScrewSize = 'M2' | 'M2_5' | 'M3';
+
+export type ComponentBracketStyle =
+  | 'auto_cradle'
+  | 'pcb_screw_holes'
+  | 'clip_pillars'
+  | 'cable_channels';
 
 export type MountAccessoryType =
   | 'none'
   | 'wall_tabs'
   | 'din_rail_clip'
-  | 'cable_tie_anchors';
+  | 'cable_tie_anchors'
+  | 'vesa_75'
+  | 'desk_feet';
+
+export type CableExitSide = 'none' | 'back' | 'left' | 'right';
 
 export type ViewPresentation = 'assembled' | 'exploded' | 'print_bed';
 
@@ -103,9 +134,14 @@ export interface CustomCutout {
 export interface EnclosureConfig {
   style: EnclosureStyle;
   shapeProfile: EnclosureShapeProfile;
+  lidStyle: LidStyle;
   pcbMountType: PcbMountType;
+  pcbScrewSize?: PcbScrewSize;
+  componentBracketStyle: ComponentBracketStyle;
   includeComponentBrackets: boolean;
   mountAccessory: MountAccessoryType;
+  cableExitSide: CableExitSide;
+  cableExitWidthMm: number;
   /** User-controlled inner dimensions in mm */
   innerWidthMm: number;
   innerLengthMm: number;
@@ -195,6 +231,7 @@ export interface StarterPreset {
   code: string;
   boardPose: BoardPose;
   components: PlacedComponent[];
+  extraWires?: WireConnection[];
   enclosureOverrides?: Partial<EnclosureConfig>;
 }
 

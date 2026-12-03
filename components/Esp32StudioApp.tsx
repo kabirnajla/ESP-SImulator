@@ -31,12 +31,16 @@ import {
   DEFAULT_ENCLOSURE_CONFIG,
 } from '@/lib/enclosureBuilder';
 import { DEFAULT_LOCALE_DICT, loadLocaleDict, type UiCopy } from '@/lib/i18n/index';
+import type { JumperWireMeta } from '@/lib/esp32Model';
 import {
+  areWireEndpointsEqual,
   clampEnclosureConfigToHardware,
-  connectComponentWire,
+  connectAnyWire,
   disconnectComponentWire,
+  disconnectExtraWire,
   findNonOverlappingSpawn,
   getRotatedHalfExtents,
+  reconnectExtraWireEndpoint,
   reconnectWireEndpoint,
   resolveNonOverlappingPose,
 } from '@/lib/layoutPhysics';
@@ -60,6 +64,7 @@ import {
   SelectionTarget,
   SimulationState,
   ViewPresentation,
+  WireConnection,
   WorkspaceMode,
 } from '@/lib/types';
 
@@ -86,6 +91,9 @@ export default function Esp32StudioApp() {
   const [code, setCode] = useState<string>(STARTER_PRESETS[0].code);
   const [components, setComponents] = useState<PlacedComponent[]>(
     STARTER_PRESETS[0].components,
+  );
+  const [extraWires, setExtraWires] = useState<WireConnection[]>(
+    STARTER_PRESETS[0].extraWires ?? [],
   );
   const [selection, setSelection] = useState<SelectionTarget>(null);
   const [interactionTool, setInteractionTool] = useState<InteractionTool>('move');
@@ -170,6 +178,7 @@ export default function Esp32StudioApp() {
           setBoardPresent(nextPresent);
           setCode(parsed.code);
           setComponents(parsed.components);
+          setExtraWires(Array.isArray(parsed.extraWires) ? parsed.extraWires : []);
           setBoardPose(nextPose);
           if (parsed.projectName) setProjectName(parsed.projectName);
           if (parsed.enclosureConfig) {
@@ -194,12 +203,20 @@ export default function Esp32StudioApp() {
     try {
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ projectName, boardPresent, boardPose, code, components, enclosureConfig }),
+        JSON.stringify({
+          projectName,
+          boardPresent,
+          boardPose,
+          code,
+          components,
+          extraWires,
+          enclosureConfig,
+        }),
       );
     } catch {
       // Ignore quota errors
     }
-  }, [projectName, boardPresent, boardPose, code, components, enclosureConfig]);
+  }, [projectName, boardPresent, boardPose, code, components, extraWires, enclosureConfig]);
 
   useEffect(() => {
     if (!isRunning) {
@@ -262,12 +279,30 @@ export default function Esp32StudioApp() {
         disconnectComponentWire(prev, selection.compId, selection.pinKey),
       );
       setSelection(null);
+    } else if (selection.kind === 'extra_wire') {
+      setExtraWires((prev) => disconnectExtraWire(prev, selection.id));
+      setSelection(null);
     } else if (selection.kind === 'comp') {
-      setComponents((prev) => prev.filter((c) => c.id !== selection.id));
+      const removedId = selection.id;
+      setComponents((prev) => prev.filter((c) => c.id !== removedId));
+      setExtraWires((prev) =>
+        prev.filter(
+          (w) =>
+            !(w.from.kind === 'comp' && w.from.compId === removedId) &&
+            !(w.to.kind === 'comp' && w.to.compId === removedId),
+        ),
+      );
+      setPendingWireFrom(null);
       setSelection(null);
     } else if (selection.kind === 'esp32') {
       setBoardPresent(false);
+      setExtraWires((prev) =>
+        prev.filter((w) => w.from.kind !== 'esp32' && w.to.kind !== 'esp32'),
+      );
       setPendingWireFrom(null);
+      setSelection(null);
+    } else if (selection.kind === 'enclosure') {
+      setShowEnclosureInSim(false);
       setSelection(null);
     }
   }, [selection]);
@@ -297,7 +332,7 @@ export default function Esp32StudioApp() {
 
   const handleRunSimulation = useCallback(() => {
     try {
-      const rt = createSimulatorRuntime(code, components, envInputsRef.current);
+      const rt = createSimulatorRuntime(code, components, envInputsRef.current, extraWires);
       runtimeRef.current = rt;
       const initialStep = stepSimulation(rt, 16, envInputsRef.current);
       setSimState(initialStep);
@@ -313,7 +348,7 @@ export default function Esp32StudioApp() {
       });
       setIsRunning(false);
     }
-  }, [code, components]);
+  }, [code, components, extraWires]);
 
   const handleStopSimulation = useCallback(() => {
     setIsRunning(false);
@@ -342,6 +377,7 @@ export default function Esp32StudioApp() {
       setBoardPose(pose);
       setCode(DEFAULT_FREEFORM_CODE);
       setComponents([]);
+      setExtraWires([]);
       setSelection({ kind: 'esp32' });
       setEnclosureConfig(
         clampEnclosureConfigToHardware(
@@ -367,6 +403,7 @@ export default function Esp32StudioApp() {
     setBoardPose(preset.boardPose);
     setCode(preset.code);
     setComponents(preset.components);
+    setExtraWires(preset.extraWires ?? []);
     setSelection(preset.components[0] ? { kind: 'comp', id: preset.components[0].id } : { kind: 'esp32' });
     setEnclosureConfig(
       clampEnclosureConfigToHardware(
@@ -507,6 +544,13 @@ export default function Esp32StudioApp() {
   const handleRemoveComponent = (id: string) => {
     const next = components.filter((c) => c.id !== id);
     setComponents(next);
+    setExtraWires((prev) =>
+      prev.filter(
+        (w) =>
+          !(w.from.kind === 'comp' && w.from.compId === id) &&
+          !(w.to.kind === 'comp' && w.to.compId === id),
+      ),
+    );
     if (
       (selection?.kind === 'comp' && selection.id === id) ||
       (selection?.kind === 'wire' && selection.compId === id)
@@ -529,32 +573,89 @@ export default function Esp32StudioApp() {
     [selection],
   );
 
-  const handleConnectWire = useCallback((from: WireEndpoint, to: WireEndpoint) => {
-    if (from.kind === 'esp32' && to.kind === 'comp') {
-      setComponents((prev) => connectComponentWire(prev, to.compId, to.pinKey, from.pinLabel));
-      setSelection({ kind: 'wire', compId: to.compId, pinKey: to.pinKey });
+  const handleDisconnectExtraWire = useCallback(
+    (wireId: string) => {
+      setExtraWires((prev) => disconnectExtraWire(prev, wireId));
+      if (selection?.kind === 'extra_wire' && selection.id === wireId) {
+        setSelection(null);
+      }
+    },
+    [selection],
+  );
+
+  const handleConnectWire = useCallback(
+    (from: WireEndpoint, to: WireEndpoint) => {
+      if (areWireEndpointsEqual(from, to)) {
+        setPendingWireFrom(null);
+        return;
+      }
+      const res = connectAnyWire(components, extraWires, from, to);
+      setComponents(res.components);
+      setExtraWires(res.extraWires);
+      if (res.createdExtraWireId) {
+        setSelection({ kind: 'extra_wire', id: res.createdExtraWireId });
+      } else if (from.kind === 'comp') {
+        setSelection({ kind: 'wire', compId: from.compId, pinKey: from.pinKey });
+      } else if (to.kind === 'comp') {
+        setSelection({ kind: 'wire', compId: to.compId, pinKey: to.pinKey });
+      }
       setPendingWireFrom(null);
-    } else if (from.kind === 'comp' && to.kind === 'esp32') {
-      setComponents((prev) => connectComponentWire(prev, from.compId, from.pinKey, to.pinLabel));
-      setSelection({ kind: 'wire', compId: from.compId, pinKey: from.pinKey });
-      setPendingWireFrom(null);
-    }
-  }, []);
+    },
+    [components, extraWires],
+  );
 
   const handleReconnectWire = useCallback(
     (
-      wire: { compId: string; pinKey: string },
-      draggedEnd: 'esp32' | 'comp',
+      wire: JumperWireMeta,
+      draggedEnd: 'from' | 'to',
       target: WireEndpoint,
     ) => {
-      setComponents((prev) => reconnectWireEndpoint(prev, wire, draggedEnd, target));
-      if (draggedEnd === 'esp32' && target.kind === 'esp32') {
-        setSelection({ kind: 'wire', compId: wire.compId, pinKey: wire.pinKey });
-      } else if (draggedEnd === 'comp' && target.kind === 'comp') {
-        setSelection({ kind: 'wire', compId: target.compId, pinKey: target.pinKey });
+      if (wire.kind === 'extra') {
+        setExtraWires((prev) => reconnectExtraWireEndpoint(prev, wire.wireId, draggedEnd, target));
+        setSelection({ kind: 'extra_wire', id: wire.wireId });
+        return;
+      }
+
+      // Direct pinMap wire
+      const anchorEp: WireEndpoint =
+        draggedEnd === 'from'
+          ? { kind: 'comp', compId: wire.compId, pinKey: wire.pinKey }
+          : { kind: 'esp32', pinLabel: wire.esp32PinLabel };
+      if (areWireEndpointsEqual(anchorEp, target)) return;
+
+      const targetComp =
+        target.kind === 'comp' ? components.find((c) => c.id === target.compId) : undefined;
+      const staysInPinMap =
+        (draggedEnd === 'from' && target.kind === 'esp32') ||
+        (draggedEnd === 'to' && target.kind === 'comp' && targetComp?.type !== 'breadboard');
+
+      if (staysInPinMap) {
+        const legacyEnd = draggedEnd === 'from' ? 'esp32' : 'comp';
+        setComponents((prev) =>
+          reconnectWireEndpoint(
+            prev,
+            { compId: wire.compId, pinKey: wire.pinKey },
+            legacyEnd,
+            target,
+          ),
+        );
+        if (legacyEnd === 'esp32') {
+          setSelection({ kind: 'wire', compId: wire.compId, pinKey: wire.pinKey });
+        } else if (target.kind === 'comp') {
+          setSelection({ kind: 'wire', compId: target.compId, pinKey: target.pinKey });
+        }
+      } else {
+        // Convert seamlessly into a point-to-point extraWire (e.g. plugged into Breadboard or another component)
+        const detached = disconnectComponentWire(components, wire.compId, wire.pinKey);
+        const res = connectAnyWire(detached, extraWires, anchorEp, target);
+        setComponents(res.components);
+        setExtraWires(res.extraWires);
+        if (res.createdExtraWireId) {
+          setSelection({ kind: 'extra_wire', id: res.createdExtraWireId });
+        }
       }
     },
-    [],
+    [components, extraWires],
   );
 
   const handleWirePinPick = useCallback(
@@ -563,11 +664,11 @@ export default function Esp32StudioApp() {
         setPendingWireFrom(endpoint);
         return;
       }
-      if (pendingWireFrom.kind !== endpoint.kind) {
-        handleConnectWire(pendingWireFrom, endpoint);
-      } else {
-        setPendingWireFrom(endpoint);
+      if (areWireEndpointsEqual(pendingWireFrom, endpoint)) {
+        setPendingWireFrom(null);
+        return;
       }
+      handleConnectWire(pendingWireFrom, endpoint);
     },
     [pendingWireFrom, handleConnectWire],
   );
@@ -608,6 +709,7 @@ export default function Esp32StudioApp() {
     const hasMounts = (built.mountsGeometry.getAttribute('position')?.count ?? 0) > 0;
     const hasLid =
       enclosureConfig.style !== 'open_frame' &&
+      enclosureConfig.lidStyle !== 'none' &&
       (built.lidGeometry.getAttribute('position')?.count ?? 0) > 0;
 
     if (part === 'base') {
@@ -657,7 +759,7 @@ export default function Esp32StudioApp() {
 
   const handleSaveJson = () => {
     const payload = JSON.stringify(
-      { projectName, boardPresent, boardPose, code, components, enclosureConfig },
+      { projectName, boardPresent, boardPose, code, components, extraWires, enclosureConfig },
       null,
       2,
     );
@@ -686,6 +788,7 @@ export default function Esp32StudioApp() {
           if (parsed.boardPose) setBoardPose(parsed.boardPose);
           setCode(parsed.code);
           setComponents(parsed.components);
+          setExtraWires(Array.isArray(parsed.extraWires) ? parsed.extraWires : []);
           if (parsed.enclosureConfig) {
             setEnclosureConfig((prev) =>
               clampEnclosureConfigToHardware(
@@ -919,6 +1022,7 @@ export default function Esp32StudioApp() {
             boardPresent={boardPresent}
             boardPose={boardPose}
             components={components}
+            extraWires={extraWires}
             selection={selection}
             pendingWireFrom={pendingWireFrom}
             onSelect={(target) => handleSelect(target, false)}
@@ -1011,7 +1115,15 @@ export default function Esp32StudioApp() {
 
                 <button
                   type="button"
-                  onClick={() => setShowEnclosureInSim((v) => !v)}
+                  onClick={() => {
+                    const next = !showEnclosureInSim;
+                    if (next) {
+                      setEnclosureConfig((prev) =>
+                        clampEnclosureConfigToHardware(prev, boardPose, boardPresent, components),
+                      );
+                    }
+                    setShowEnclosureInSim(next);
+                  }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     showEnclosureInSim
                       ? 'bg-[#EA580C] text-white'
@@ -1125,6 +1237,7 @@ export default function Esp32StudioApp() {
                 triggerFocus({ kind: 'esp32' });
               }}
               components={components}
+              extraWires={extraWires}
               selection={selection}
               onSelect={handleSelect}
               onFocusSelected={() => triggerFocus(selection)}
@@ -1133,6 +1246,7 @@ export default function Esp32StudioApp() {
               onUpdateComponent={handleUpdateComponent}
               onRemoveComponent={handleRemoveComponent}
               onDisconnectWire={handleDisconnectWire}
+              onDisconnectExtraWire={handleDisconnectExtraWire}
               interactionTool={interactionTool}
               onChangeTool={(tool) => {
                 setInteractionTool(tool);
@@ -1163,6 +1277,7 @@ export default function Esp32StudioApp() {
               boardPresent={boardPresent}
               simState={simState}
               components={components}
+              extraWires={extraWires}
               selection={selection}
               onSelect={handleSelect}
             />

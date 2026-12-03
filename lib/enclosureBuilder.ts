@@ -18,9 +18,14 @@ export const DEFAULT_BOARD_POSE: BoardPose = {
 export const DEFAULT_ENCLOSURE_CONFIG: EnclosureConfig = {
   style: 'snap_fit',
   shapeProfile: 'rounded_rect',
+  lidStyle: 'solid',
   pcbMountType: 'snap_rails',
+  pcbScrewSize: 'M2_5',
+  componentBracketStyle: 'auto_cradle',
   includeComponentBrackets: true,
   mountAccessory: 'none',
+  cableExitSide: 'none',
+  cableExitWidthMm: 10,
   innerWidthMm: 112,
   innerLengthMm: 94,
   innerHeightMm: 26,
@@ -80,16 +85,18 @@ export function computeAutoFitEnclosurePatch(
   let maxZ = -Infinity;
   let maxCompH = boardPresent ? ESP32_BOARD_DIMS.totalHeightMm : 10;
 
+  const sideClear = current.style === 'screw_lid' ? 6.5 : 5;
+
   if (boardPresent) {
     const bRad = (boardPose.rotationDeg * Math.PI) / 180;
     const bCos = Math.abs(Math.cos(bRad));
     const bSin = Math.abs(Math.sin(bRad));
     const espEffW = ESP32_BOARD_DIMS.widthMm * bCos + ESP32_BOARD_DIMS.lengthMm * bSin;
     const espEffL = ESP32_BOARD_DIMS.widthMm * bSin + ESP32_BOARD_DIMS.lengthMm * bCos;
-    minX = boardPose.xMm - espEffW / 2 - 5;
-    maxX = boardPose.xMm + espEffW / 2 + 5;
-    minZ = boardPose.zMm - espEffL / 2 - 5;
-    maxZ = boardPose.zMm + espEffL / 2 + 5;
+    minX = boardPose.xMm - espEffW / 2 - sideClear;
+    maxX = boardPose.xMm + espEffW / 2 + sideClear;
+    minZ = boardPose.zMm - espEffL / 2 - sideClear;
+    maxZ = boardPose.zMm + espEffL / 2 + sideClear;
   }
 
   for (const comp of components) {
@@ -100,10 +107,10 @@ export function computeAutoFitEnclosurePatch(
     const effW = spec.footprintMm.width * cos + spec.footprintMm.length * sin;
     const effL = spec.footprintMm.width * sin + spec.footprintMm.length * cos;
 
-    minX = Math.min(minX, comp.xMm - effW / 2 - 5);
-    maxX = Math.max(maxX, comp.xMm + effW / 2 + 5);
-    minZ = Math.min(minZ, comp.zMm - effL / 2 - 5);
-    maxZ = Math.max(maxZ, comp.zMm + effL / 2 + 5);
+    minX = Math.min(minX, comp.xMm - effW / 2 - sideClear);
+    maxX = Math.max(maxX, comp.xMm + effW / 2 + sideClear);
+    minZ = Math.min(minZ, comp.zMm - effL / 2 - sideClear);
+    maxZ = Math.max(maxZ, comp.zMm + effL / 2 + sideClear);
     maxCompH = Math.max(maxCompH, spec.footprintMm.height + comp.yMm + 4);
   }
 
@@ -116,7 +123,7 @@ export function computeAutoFitEnclosurePatch(
 
   const innerWidthMm = Math.round(Math.max(38, maxX - minX));
   const innerLengthMm = Math.round(Math.max(56, maxZ - minZ));
-  const slopeExtra = current.style === 'sloped_console' ? current.slopeDropMm * 0.5 : 0;
+  const slopeExtra = current.style === 'sloped_console' ? current.slopeDropMm * 0.75 : 0;
   const innerHeightMm = Math.round(
     Math.max(20, current.standoffHeightMm + maxCompH + 4 + slopeExtra),
   );
@@ -141,7 +148,7 @@ export function computeEnclosureBounds(
   const innerLengthMm = Math.max(50, config.innerLengthMm);
   const rawInnerHeight = Math.max(14, config.innerHeightMm);
   const innerHeightMm =
-    config.style === 'open_frame' ? Math.min(rawInnerHeight, 13) : rawInnerHeight;
+    config.style === 'open_frame' ? Math.min(rawInnerHeight, 18) : rawInnerHeight;
 
   const maxDrop = Math.max(0, innerHeightMm - 10);
   const drop =
@@ -152,7 +159,8 @@ export function computeEnclosureBounds(
 
   const w = Math.max(1.2, config.wallThicknessMm);
   const floorT = Math.max(1.2, config.floorThicknessMm);
-  const lidT = config.style === 'open_frame' ? 0 : Math.max(1.2, config.lidThicknessMm);
+  const hasLid = config.style !== 'open_frame' && config.lidStyle !== 'none';
+  const lidT = hasLid ? Math.max(1.2, config.lidThicknessMm) : 0;
 
   const outerWidthMm = innerWidthMm + 2 * w;
   const outerLengthMm = innerLengthMm + 2 * w;
@@ -183,13 +191,27 @@ export function computeEnclosureBounds(
   };
 }
 
+function resolveEffectiveCornerRadius(
+  cornerRadius: number,
+  width: number,
+  height: number,
+  profile: EnclosureShapeProfile,
+  minWallInset = 2.0,
+): number {
+  const maxR = Math.max(1.5, Math.min(width / 2 - minWallInset, height / 2 - minWallInset));
+  if (profile === 'pill_stadium') {
+    return Math.max(1.5, Math.min(maxR, Math.max(cornerRadius, Math.min(width, height) * 0.42)));
+  }
+  return Math.max(1.0, Math.min(cornerRadius, maxR));
+}
+
 function makePerimeterShape(
   width: number,
   height: number,
   cornerRadius: number,
   profile: EnclosureShapeProfile,
 ): THREE.Shape {
-  const r = Math.max(0.2, Math.min(cornerRadius, width / 2 - 0.5, height / 2 - 0.5));
+  const r = resolveEffectiveCornerRadius(cornerRadius, width, height, profile, 0.5);
   const hw = width / 2;
   const hh = height / 2;
   const s = new THREE.Shape();
@@ -263,6 +285,14 @@ function normalizeGeo(geo: THREE.BufferGeometry): THREE.BufferGeometry {
     nonIndexed.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
   }
   return nonIndexed;
+}
+
+function createEmptyNormalizedGeo(): THREE.BufferGeometry {
+  const empty = new THREE.BufferGeometry();
+  empty.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+  empty.setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
+  empty.setAttribute('uv', new THREE.Float32BufferAttribute([], 2));
+  return empty;
 }
 
 function makeBoxGeo(
@@ -396,7 +426,8 @@ function isPointInsideRect(
 }
 
 /**
- * Builds printable mounts, PCB retention clips, component cradles, and DIN/Wall/Zip-tie accessories.
+ * Builds printable mounts, PCB retention clips/clamps, component cradles, cable channels,
+ * and external mounting hardware (Wall Tabs, DIN Rail, Zip-Tie Anchors, VESA 75, Desk Feet).
  */
 function buildPrintableMountsGeometry(
   config: EnclosureConfig,
@@ -422,51 +453,74 @@ function buildPrintableMountsGeometry(
     };
   };
 
-  // 1. ESP32 PCB Mounts (Standoffs, Snap Rails, or Slide Cradle)
+  const screwDim =
+    config.pcbScrewSize === 'M2'
+      ? { holeR: 0.95, bossR: 2.35, collarR: 3.35 }
+      : config.pcbScrewSize === 'M3'
+        ? { holeR: 1.45, bossR: 3.15, collarR: 4.35 }
+        : { holeR: 1.15, bossR: 2.65, collarR: 3.7 };
+
+  // 1. ESP32 PCB Mounts (Standoffs, Snap Rails, Slide Cradle, or Screw Clamps)
   if (boardPresent && config.includePcbStandoffs && standoffH > 0.5) {
     const bRad = (boardPose.rotationDeg * Math.PI) / 180;
     const espW = ESP32_BOARD_DIMS.widthMm;
     const espL = ESP32_BOARD_DIMS.lengthMm;
     const pcbT = ESP32_BOARD_DIMS.pcbThicknessMm;
 
-    if (config.pcbMountType === 'standoff_m25') {
+    if (config.pcbMountType === 'standoff_m25' || config.pcbMountType === 'screw_clamps') {
       const holeX = espW / 2 - ESP32_BOARD_DIMS.mountingHoleInsetMm;
       const holeZ = espL / 2 - ESP32_BOARD_DIMS.mountingHoleInsetMm;
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
           const p = transformBoardPoint(sx * holeX, sz * holeZ, bRad);
           if (Math.abs(p.x) < innerW / 2 - 2.2 && Math.abs(p.z) < innerL / 2 - 2.2) {
-            // Base flange collar + M2.5 boss
             const collar = new THREE.Shape();
-            collar.absarc(0, 0, 3.6, 0, Math.PI * 2, false);
-            collar.holes.push(makeCirclePath(0, 0, 1.15));
+            collar.absarc(0, 0, screwDim.collarR, 0, Math.PI * 2, false);
+            collar.holes.push(makeCirclePath(0, 0, screwDim.holeR));
             const collarGeo = extrudeXZ(collar, 1.4, floorT);
             collarGeo.translate(p.x, 0, p.z);
             mountParts.push(collarGeo);
 
             const stShape = new THREE.Shape();
-            stShape.absarc(0, 0, 2.5, 0, Math.PI * 2, false);
-            stShape.holes.push(makeCirclePath(0, 0, 1.15));
+            stShape.absarc(0, 0, screwDim.bossR, 0, Math.PI * 2, false);
+            stShape.holes.push(makeCirclePath(0, 0, screwDim.holeR));
             const stGeo = extrudeXZ(stShape, standoffH, floorT);
             stGeo.translate(p.x, 0, p.z);
             mountParts.push(stGeo);
           }
         }
       }
+
+      if (config.pcbMountType === 'screw_clamps') {
+        // Twin lateral clamp ears + bridge bars locking PCB down over standoffs
+        for (const side of [-1, 1]) {
+          const earP = transformBoardPoint(side * (espW / 2 + screwDim.bossR + 0.4), 0, bRad);
+          if (Math.abs(earP.x) < innerW / 2 - 1.8 && Math.abs(earP.z) < innerL / 2 - 3) {
+            const boss = new THREE.Shape();
+            boss.absarc(0, 0, screwDim.bossR + 0.3, 0, Math.PI * 2, false);
+            boss.holes.push(makeCirclePath(0, 0, screwDim.holeR));
+            const bossGeo = extrudeXZ(boss, standoffH + pcbT, floorT);
+            bossGeo.translate(earP.x, 0, earP.z);
+            mountParts.push(bossGeo);
+
+            // Clamp bridge ear overlapping PCB edge by 2mm
+            const bridgeP = transformBoardPoint(side * (espW / 2 + 0.6), 0, bRad);
+            mountParts.push(
+              makeBoxGeo(5.6, 1.8, 7.5, bridgeP.x, floorT + standoffH + pcbT + 0.1, bridgeP.z, bRad),
+            );
+          }
+        }
+      }
     } else if (config.pcbMountType === 'snap_rails') {
-      // Side retention guide rails + overhanging snap-in C-clips holding PCB edges
       for (const side of [-1, 1]) {
         const railOffsetX = side * (espW / 2 + 1.25);
         const p = transformBoardPoint(railOffsetX, 0, bRad);
         if (Math.abs(p.x) < innerW / 2 - 1.5 && Math.abs(p.z) < innerL / 2 - 2) {
-          // Support shelf under board edge
           const shelfP = transformBoardPoint(side * (espW / 2 - 0.5), 0, bRad);
           mountParts.push(makeBoxGeo(2.8, standoffH, espL - 4, shelfP.x, floorT, shelfP.z, bRad));
-          // Vertical guide wall
           mountParts.push(
             makeBoxGeo(2.0, standoffH + pcbT + 1.6, espL - 4, p.x, floorT, p.z, bRad),
           );
-          // 2 snap-over retention hooks along each rail
           for (const zHook of [-14, 14]) {
             const hp = transformBoardPoint(side * (espW / 2 + 0.1), zHook, bRad);
             mountParts.push(
@@ -475,7 +529,6 @@ function buildPrintableMountsGeometry(
           }
         }
       }
-      // Front/Back positioning stops
       for (const endZ of [-1, 1]) {
         const ep = transformBoardPoint(0, endZ * (espL / 2 + 1.1), bRad);
         if (Math.abs(ep.x) < innerW / 2 - 2 && Math.abs(ep.z) < innerL / 2 - 1.2) {
@@ -505,7 +558,8 @@ function buildPrintableMountsGeometry(
     }
   }
 
-  // 2. Per-Component Printable Brackets & Cradles
+  // 2. Per-Component Printable Brackets, PCB Screw-Hole Standoffs, Snap Clip Pillars & Cable Routing Channels
+  const bracketStyle = config.componentBracketStyle ?? 'auto_cradle';
   if (config.includeComponentBrackets) {
     for (const comp of components) {
       const spec = COMPONENT_CATALOG[comp.type];
@@ -523,8 +577,75 @@ function buildPrintableMountsGeometry(
       const halfL = spec.footprintMm.length / 2;
       if (Math.abs(cx) > innerW / 2 - 2 || Math.abs(cz) > innerL / 2 - 2) continue;
 
+      if (bracketStyle === 'pcb_screw_holes') {
+        const holes = spec.mountingHolesMm;
+        const postH =
+          comp.type === 'servo'
+            ? standoffH + comp.yMm + 12.0
+            : Math.max(2.0, standoffH + comp.yMm);
+
+        if (holes && holes.length > 0) {
+          for (const hole of holes) {
+            const p = toLocal(hole.xMm, hole.zMm);
+            if (
+              Math.abs(p.x) < innerW / 2 - screwDim.bossR - 0.5 &&
+              Math.abs(p.z) < innerL / 2 - screwDim.bossR - 0.5
+            ) {
+              const collar = new THREE.Shape();
+              collar.absarc(0, 0, screwDim.collarR, 0, Math.PI * 2, false);
+              collar.holes.push(makeCirclePath(0, 0, screwDim.holeR));
+              const collarGeo = extrudeXZ(collar, 1.3, floorT);
+              collarGeo.translate(p.x, 0, p.z);
+              mountParts.push(collarGeo);
+
+              const boss = new THREE.Shape();
+              boss.absarc(0, 0, screwDim.bossR, 0, Math.PI * 2, false);
+              boss.holes.push(makeCirclePath(0, 0, screwDim.holeR));
+              const bossGeo = extrudeXZ(boss, postH, floorT);
+              bossGeo.translate(p.x, 0, p.z);
+              mountParts.push(bossGeo);
+            }
+          }
+        } else {
+          // Edge screw-down bosses for parts without integrated PCB mounting holes
+          const spanX = halfW + screwDim.bossR + 0.4;
+          for (const sx of [-1, 1]) {
+            const p = toLocal(sx * spanX, 0);
+            if (Math.abs(p.x) < innerW / 2 - 1.5 && Math.abs(p.z) < innerL / 2 - 1.5) {
+              const boss = new THREE.Shape();
+              boss.absarc(0, 0, screwDim.bossR, 0, Math.PI * 2, false);
+              boss.holes.push(makeCirclePath(0, 0, screwDim.holeR));
+              const bossGeo = extrudeXZ(boss, postH + 1.4, floorT);
+              bossGeo.translate(p.x, 0, p.z);
+              mountParts.push(bossGeo);
+            }
+          }
+          mountParts.push(
+            makeBoxGeo(Math.max(4, halfW * 1.4), Math.max(1.2, postH * 0.45), 3.0, cx, floorT, cz, rad),
+          );
+        }
+        continue;
+      }
+
+      if (bracketStyle === 'clip_pillars') {
+        // Universal 4-corner spring clip pillars + overhang retention hooks for tool-less snap-in
+        const postH = Math.min(standoffH + 3.2, Math.max(5.5, spec.footprintMm.height * 0.45 + 3));
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const p = toLocal(sx * (halfW + 0.9), sz * (halfL - 2.0));
+            if (Math.abs(p.x) < innerW / 2 - 1.2 && Math.abs(p.z) < innerL / 2 - 1.2) {
+              mountParts.push(makeBoxGeo(1.8, postH, 4.2, p.x, floorT, p.z, rad));
+              const hook = toLocal(sx * (halfW - 0.1), sz * (halfL - 2.0));
+              mountParts.push(makeBoxGeo(2.2, 1.2, 4.2, hook.x, floorT + postH - 0.2, hook.z, rad));
+            }
+          }
+        }
+        // Under-module support pad rib
+        mountParts.push(makeBoxGeo(Math.max(4, halfW * 1.1), Math.max(1.2, standoffH * 0.4), 2.8, cx, floorT, cz, rad));
+        continue;
+      }
+
       if (comp.type === 'breadboard') {
-        // 4 corner locating L-brackets for the 54.5 x 82mm breadboard
         for (const sx of [-1, 1]) {
           for (const sz of [-1, 1]) {
             const pX = toLocal(sx * (halfW + 1.2), sz * (halfL - 5));
@@ -534,7 +655,6 @@ function buildPrintableMountsGeometry(
           }
         }
       } else if (comp.type === 'hcsr04') {
-        // Dual U-saddle cradle holding the HC-SR04 PCB & barrels
         for (const sx of [-1, 1]) {
           const p = toLocal(sx * 19.5, 0);
           mountParts.push(makeBoxGeo(3.2, standoffH + 3.5, 22, p.x, floorT, p.z, rad));
@@ -542,13 +662,11 @@ function buildPrintableMountsGeometry(
         const backBar = toLocal(0, -10.8);
         mountParts.push(makeBoxGeo(44, standoffH + 2.5, 2.2, backBar.x, floorT, backBar.z, rad));
       } else if (comp.type === 'servo') {
-        // Twin SG90 side flange mounting pillars
         for (const sx of [-1, 1]) {
           const p = toLocal(sx * 13.8, 0);
           mountParts.push(makeBoxGeo(4.2, standoffH + 14.5, 13.0, p.x, floorT, p.z, rad));
         }
       } else if (comp.type === 'battery18650') {
-        // Twin curved-rib snap cradles for 18650 battery pack
         for (const sz of [-24, 24]) {
           for (const sx of [-1, 1]) {
             const p = toLocal(sx * (halfW + 1.1), sz);
@@ -557,8 +675,13 @@ function buildPrintableMountsGeometry(
           const baseBar = toLocal(0, sz);
           mountParts.push(makeBoxGeo(23, 1.4, 8.0, baseBar.x, floorT, baseBar.z, rad));
         }
-      } else if (comp.type === 'oled' || comp.type === 'lcd1602' || comp.type === 'relay' || comp.type === 'pir' || comp.type === 'microsd') {
-        // 4 corner retaining support bosses / cradle posts
+      } else if (
+        comp.type === 'oled' ||
+        comp.type === 'lcd1602' ||
+        comp.type === 'relay' ||
+        comp.type === 'pir' ||
+        comp.type === 'microsd'
+      ) {
         for (const sx of [-1, 1]) {
           for (const sz of [-1, 1]) {
             const p = toLocal(sx * (halfW - 1.2), sz * (halfL - 1.2));
@@ -570,20 +693,40 @@ function buildPrintableMountsGeometry(
           }
         }
       } else {
-        // Compact module locating cradle frame (button, pot, dht22, buzzer, ldr, led, neopixel)
         const cradleW = Math.max(6, spec.footprintMm.width + 2.4);
         const cradleL = Math.max(6, spec.footprintMm.length + 2.4);
         for (const sx of [-1, 1]) {
           const p = toLocal(sx * (cradleW / 2), 0);
           if (Math.abs(p.x) < innerW / 2 - 1.2 && Math.abs(p.z) < innerL / 2 - 1.2) {
-            mountParts.push(makeBoxGeo(1.8, Math.min(standoffH + 2.0, 7.5), Math.min(14, cradleL), p.x, floorT, p.z, rad));
+            mountParts.push(
+              makeBoxGeo(1.8, Math.min(standoffH + 2.0, 7.5), Math.min(14, cradleL), p.x, floorT, p.z, rad),
+            );
           }
+        }
+      }
+
+      // Extra cable-routing U-guides positioned neatly along wire path between module & ESP32
+      if (bracketStyle === 'cable_channels' && boardPresent) {
+        const midX = (cx + bounds.pcbOffsetXMm) / 2;
+        const midZ = (cz + bounds.pcbOffsetZMm) / 2;
+        const dist = Math.hypot(cx - bounds.pcbOffsetXMm, cz - bounds.pcbOffsetZMm);
+        if (
+          dist > 28 &&
+          Math.abs(midX) < innerW / 2 - 5 &&
+          Math.abs(midZ) < innerL / 2 - 5
+        ) {
+          const ang = Math.atan2(bounds.pcbOffsetXMm - cx, bounds.pcbOffsetZMm - cz);
+          const sideX = Math.cos(ang) * 3.2;
+          const sideZ = -Math.sin(ang) * 3.2;
+          mountParts.push(makeBoxGeo(1.6, 5.0, 8.0, midX + sideX, floorT, midZ + sideZ, ang));
+          mountParts.push(makeBoxGeo(1.6, 5.0, 8.0, midX - sideX, floorT, midZ - sideZ, ang));
+          mountParts.push(makeBoxGeo(8.0, 1.4, 3.0, midX, floorT + 5.0, midZ, ang));
         }
       }
     }
   }
 
-  // 3. Enclosure Mounting Accessories (Wall Tabs, 35mm DIN-Rail Clip, or Zip-Tie Anchors)
+  // 3. Enclosure External Mounting Accessories & Feet
   if (config.mountAccessory === 'wall_tabs') {
     const earW = 12;
     const earL = 18;
@@ -601,19 +744,14 @@ function buildPrintableMountsGeometry(
       }
     }
   } else if (config.mountAccessory === 'din_rail_clip') {
-    // TS35 35mm DIN rail snap-on bracket positioned under the enclosure floor
     const clipW = Math.min(44, Math.max(26, outerW * 0.48));
-    // Base bridge plate
     mountParts.push(makeBoxGeo(clipW, 3.2, 46, 0, -3.2, 0));
-    // Upper hook jaw (+Z side of 35mm rail)
     mountParts.push(makeBoxGeo(clipW, 5.2, 4.2, 0, -8.4, 19.6));
     mountParts.push(makeBoxGeo(clipW, 2.4, 6.2, 0, -8.4, 16.5));
-    // Lower spring latch jaw (-Z side of 35mm rail) + release pull tab
     mountParts.push(makeBoxGeo(clipW, 5.2, 3.6, 0, -8.4, -19.2));
     mountParts.push(makeBoxGeo(clipW * 0.72, 2.2, 5.5, 0, -8.4, -16.8));
     mountParts.push(makeBoxGeo(14, 2.4, 8.5, 0, -5.6, -24.5));
   } else if (config.mountAccessory === 'cable_tie_anchors') {
-    // 4 internal zip-tie bridge arches along inner floor perimeter
     const archX = Math.max(10, innerW / 2 - 6);
     const archZ = Math.max(10, innerL / 2 - 6);
     for (const sx of [-1, 1]) {
@@ -625,15 +763,36 @@ function buildPrintableMountsGeometry(
         mountParts.push(makeBoxGeo(8.4, 1.6, 2.4, px, floorT + 3.6, pz));
       }
     }
+  } else if (config.mountAccessory === 'vesa_75') {
+    // Standard 75x75mm VESA M4 mounting X-bracket attached cleanly below enclosure floor
+    const plateShape = makePerimeterShape(86, 86, 6, 'rounded_rect');
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        plateShape.holes.push(makeCirclePath(sx * 37.5, sz * 37.5, 2.25));
+      }
+    }
+    // Center weight-saving cutout
+    plateShape.holes.push(makeRectPath(0, 0, 44, 44, 6));
+    mountParts.push(extrudeXZ(plateShape, 3.4, -3.4));
+  } else if (config.mountAccessory === 'desk_feet') {
+    // 4 non-slip corner stand feet with slightly taller rear feet for ergonomic tilt
+    const footX = Math.max(12, outerW / 2 - 8);
+    const footZ = Math.max(12, outerL / 2 - 8);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const footH = sz < 0 ? 5.0 : 2.8;
+        const pad = new THREE.Shape();
+        pad.absarc(0, 0, 5.2, 0, Math.PI * 2, false);
+        pad.holes.push(makeCirclePath(0, 0, 1.8));
+        const g = extrudeXZ(pad, footH, -footH);
+        g.translate(sx * footX, 0, sz * footZ);
+        mountParts.push(g);
+      }
+    }
   }
 
   if (mountParts.length === 0) {
-    // Return a tiny valid empty-marker box inside the floor thickness? Better: empty BufferGeometry with 0 triangles
-    const empty = new THREE.BufferGeometry();
-    empty.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
-    empty.setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
-    empty.setAttribute('uv', new THREE.Float32BufferAttribute([], 2));
-    return empty;
+    return createEmptyNormalizedGeo();
   }
 
   const merged = mergeGeometries(mountParts, false);
@@ -660,7 +819,8 @@ export function buildEnclosureGeometries(
 
   const w = Math.max(1.2, config.wallThicknessMm);
   const floorT = Math.max(1.2, config.floorThicknessMm);
-  const lidT = config.style === 'open_frame' ? 0 : Math.max(1.2, config.lidThicknessMm);
+  const hasLid = config.style !== 'open_frame' && config.lidStyle !== 'none';
+  const lidT = hasLid ? Math.max(1.2, config.lidThicknessMm) : 0;
   const lipH = Math.max(1.0, config.lipHeightMm);
 
   if (w < 1.6) warnings.push('Wall thickness below 1.6mm may be fragile on FDM printers.');
@@ -675,7 +835,7 @@ export function buildEnclosureGeometries(
   const frontH = bounds.frontInnerHeightMm;
   const cornerR = Math.max(
     w + 0.5,
-    Math.min(config.cornerRadiusMm, outerW / 2 - 4, outerL / 2 - 4),
+    resolveEffectiveCornerRadius(config.cornerRadiusMm, outerW, outerL, config.shapeProfile, 2.2),
   );
 
   const baseParts: THREE.BufferGeometry[] = [];
@@ -715,6 +875,24 @@ export function buildEnclosureGeometries(
     }
   }
 
+  // Optional Desk Stand integrated rear kickstand fins (prints flat on Y=0 bed)
+  if (config.style === 'desk_stand') {
+    const finSpanX = Math.max(10, Math.min(outerW / 2 - 8, 28));
+    const finH = Math.min(backH + floorT - 2, 18);
+    const finShape = new THREE.Shape();
+    finShape.moveTo(0, 0);
+    finShape.lineTo(14, 0);
+    finShape.lineTo(0, finH);
+    finShape.closePath();
+    for (const sx of [-1, 1]) {
+      const fin = new THREE.ExtrudeGeometry(finShape, { depth: 3.2, bevelEnabled: false });
+      fin.rotateY(Math.PI / 2);
+      fin.translate(sx * finSpanX - 1.6, 0, -outerL / 2 - 13.5);
+      baseParts.push(normalizeGeo(fin));
+    }
+    baseParts.push(makeBoxGeo(finSpanX * 2 + 3.2, 2.2, 6, 0, 0, -outerL / 2 - 11));
+  }
+
   // 2. Perimeter Walls
   const collectWallHoles = (surface: CustomCutout['surface']): WallHoleSpec[] => {
     const list: WallHoleSpec[] = [];
@@ -748,7 +926,7 @@ export function buildEnclosureGeometries(
       shape: 'slot',
     });
   }
-  const frontBackW = Math.max(8, outerW - cornerR * 2);
+  const frontBackW = Math.max(4, outerW - cornerR * 2);
   baseParts.push(
     addWallWithHoles(frontBackW, frontH, frontH, w, frontHoles, (g) => {
       g.translate(0, floorT, outerL / 2 - w / 2);
@@ -757,6 +935,11 @@ export function buildEnclosureGeometries(
 
   // Back Wall (-Z)
   const backHoles = collectWallHoles('back');
+  if (config.cableExitSide === 'back') {
+    const cw = Math.max(5, Math.min(frontBackW - 4, config.cableExitWidthMm ?? 10));
+    const ch = Math.max(4.5, Math.min(backH - 4, cw * 0.65));
+    backHoles.push({ cx: 0, cy: ch / 2 + 1.2, w: cw, h: ch, shape: 'slot' });
+  }
   baseParts.push(
     addWallWithHoles(frontBackW, backH, backH, w, backHoles, (g) => {
       g.rotateY(Math.PI);
@@ -765,7 +948,7 @@ export function buildEnclosureGeometries(
   );
 
   // Side Walls (-X Left, +X Right)
-  const sideWallL = Math.max(8, outerL - cornerR * 2);
+  const sideWallL = Math.max(4, outerL - cornerR * 2);
   const leftHoles = collectWallHoles('left');
   const rightHoles = collectWallHoles('right');
 
@@ -776,25 +959,39 @@ export function buildEnclosureGeometries(
   const sideFrontH = frontH + slopeEdgeOffset;
   const sideBackH = backH - slopeEdgeOffset;
 
+  if (config.cableExitSide === 'left') {
+    const cw = Math.max(5, Math.min(sideWallL - 4, config.cableExitWidthMm ?? 10));
+    const ch = Math.max(4.5, Math.min(Math.min(sideFrontH, sideBackH) - 4, cw * 0.65));
+    leftHoles.push({ cx: 0, cy: ch / 2 + 1.2, w: cw, h: ch, shape: 'slot' });
+  } else if (config.cableExitSide === 'right') {
+    const cw = Math.max(5, Math.min(sideWallL - 4, config.cableExitWidthMm ?? 10));
+    const ch = Math.max(4.5, Math.min(Math.min(sideFrontH, sideBackH) - 4, cw * 0.65));
+    rightHoles.push({ cx: 0, cy: ch / 2 + 1.2, w: cw, h: ch, shape: 'slot' });
+  }
+
   if (config.includeVentSlots && config.ventCount > 0 && Math.min(sideFrontH, sideBackH) >= 13) {
     const slots = Math.min(config.ventCount, Math.max(1, Math.floor((sideWallL - 8) / 6.5)));
     const slotH = Math.min(8, Math.min(sideFrontH, sideBackH) * 0.42);
     for (let i = 0; i < slots; i++) {
       const cx = -((slots - 1) * 6.2) / 2 + i * 6.2;
-      leftHoles.push({
-        cx,
-        cy: Math.min(sideFrontH, sideBackH) * 0.6,
-        w: 2.2,
-        h: slotH,
-        shape: 'slot',
-      });
-      rightHoles.push({
-        cx,
-        cy: Math.min(sideFrontH, sideBackH) * 0.6,
-        w: 2.2,
-        h: slotH,
-        shape: 'slot',
-      });
+      if (config.cableExitSide !== 'left' || Math.abs(cx) > 7) {
+        leftHoles.push({
+          cx,
+          cy: Math.min(sideFrontH, sideBackH) * 0.6,
+          w: 2.2,
+          h: slotH,
+          shape: 'slot',
+        });
+      }
+      if (config.cableExitSide !== 'right' || Math.abs(cx) > 7) {
+        rightHoles.push({
+          cx,
+          cy: Math.min(sideFrontH, sideBackH) * 0.6,
+          w: 2.2,
+          h: slotH,
+          shape: 'slot',
+        });
+      }
     }
   }
 
@@ -810,6 +1007,23 @@ export function buildEnclosureGeometries(
       g.translate(outerW / 2 - w / 2, floorT, 0);
     }),
   );
+
+  // Exterior reinforcement ribs for split_ribbed architecture
+  if (config.style === 'split_ribbed') {
+    const ribH = Math.max(6, Math.min(frontH, backH) - 2);
+    const ribCountSide = Math.max(2, Math.floor((sideWallL - 8) / 16));
+    for (let i = 0; i < ribCountSide; i++) {
+      const zPos = -((ribCountSide - 1) * 14) / 2 + i * 14;
+      for (const sx of [-1, 1]) {
+        baseParts.push(makeBoxGeo(1.3, ribH, 2.2, sx * (outerW / 2 + 0.55), floorT + 0.8, zPos));
+      }
+    }
+    const ribCountBack = Math.max(2, Math.floor((frontBackW - 8) / 18));
+    for (let i = 0; i < ribCountBack; i++) {
+      const xPos = -((ribCountBack - 1) * 15) / 2 + i * 15;
+      baseParts.push(makeBoxGeo(2.2, ribH, 1.3, xPos, floorT + 0.8, -(outerL / 2 + 0.55)));
+    }
+  }
 
   // Tangent Corner Walls
   const arcCenterX = outerW / 2 - cornerR;
@@ -870,13 +1084,10 @@ export function buildEnclosureGeometries(
     boardPresent,
   );
 
-  // 5. Top Lid Geometry (omitted for open_frame)
+  // 5. Top Lid Geometry (omitted for open_frame or lidStyle === 'none')
   let lidGeometry: THREE.BufferGeometry;
-  if (config.style === 'open_frame') {
-    lidGeometry = new THREE.BufferGeometry();
-    lidGeometry.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
-    lidGeometry.setAttribute('normal', new THREE.Float32BufferAttribute([], 3));
-    lidGeometry.setAttribute('uv', new THREE.Float32BufferAttribute([], 2));
+  if (!hasLid) {
+    lidGeometry = createEmptyNormalizedGeo();
   } else {
     const lidParts: THREE.BufferGeometry[] = [];
     const lidLen = bounds.lidLengthMm;
@@ -889,7 +1100,7 @@ export function buildEnclosureGeometries(
           const hx = sx * bossInsetX;
           const hy = -sz * bossInsetZ;
           lidShape.holes.push(makeCirclePath(hx, hy, 1.65));
-          occupiedZones.push({ x: hx, y: hy, w: 8, h: 8 });
+          occupiedZones.push({ x: hx, y: hy, w: 9, h: 9 });
         }
       }
     }
@@ -947,7 +1158,25 @@ export function buildEnclosureGeometries(
       }
     }
 
-    if (config.includeVentSlots && config.ventCount > 0) {
+    if (config.lidStyle === 'perforated_grille') {
+      // Ventilated honeycomb-like perforation matrix across safe lid surface
+      const pitch = 7.4;
+      const holeSize = 3.6;
+      const maxCols = Math.floor((innerW - 14) / pitch);
+      const maxRows = Math.floor((lidLen - w * 2 - 14) / pitch);
+      for (let r = 0; r < maxRows; r++) {
+        for (let c = 0; c < maxCols; c++) {
+          const gx = (c - (maxCols - 1) / 2) * pitch;
+          const gy = (r - (maxRows - 1) / 2) * pitch;
+          const blocked = occupiedZones.some((z) =>
+            isPointInsideRect(gx, gy, z.x, z.y, z.w + holeSize + 1.5, z.h + holeSize + 1.5),
+          );
+          if (!blocked) {
+            lidShape.holes.push(makeRectPath(gx, gy, holeSize, holeSize, 1.1));
+          }
+        }
+      }
+    } else if (config.includeVentSlots && config.ventCount > 0) {
       const ventCenterX = bounds.pcbOffsetXMm;
       const ventCenterY = -(bounds.pcbOffsetZMm - 8);
       const slotW = 14;
@@ -970,6 +1199,17 @@ export function buildEnclosureGeometries(
     }
 
     lidParts.push(extrudeXZ(lidShape, lidT, 0, 0.15));
+
+    // Raised perimeter bezel rim for 'recessed_bezel' lid style
+    if (config.lidStyle === 'recessed_bezel' && outerW > 22 && lidLen > 22) {
+      const bezelShape = makePerimeterShape(outerW, lidLen, cornerR, config.shapeProfile);
+      const bezelHoleW = outerW - 7.5;
+      const bezelHoleL = lidLen - 7.5;
+      bezelShape.holes.push(
+        makeRectPath(0, 0, bezelHoleW, bezelHoleL, Math.max(1.0, cornerR - 3.5)),
+      );
+      lidParts.push(extrudeXZ(bezelShape, 1.6, lidT));
+    }
 
     const lipOuterW = innerW - config.toleranceMm * 2;
     const lipOuterL = innerL - config.toleranceMm * 2;
@@ -1011,3 +1251,4 @@ export function buildEnclosureGeometries(
     warnings,
   };
 }
+

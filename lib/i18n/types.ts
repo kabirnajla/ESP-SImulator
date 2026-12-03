@@ -28,9 +28,13 @@ export interface UiCopy {
   restoreEsp32: string;
   caseStyle: string;
   shapeProfile: string;
+  lidStyleLabel: string;
   pcbMountLabel: string;
+  pcbScrewSizeLabel: string;
   compBracketsLabel: string;
+  compBracketStyleLabel: string;
   mountAccessoryLabel: string;
+  cableExitLabel: string;
   autoFitOnce: string;
   innerDims: string;
   boxOffset: string;

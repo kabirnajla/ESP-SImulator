@@ -18,7 +18,7 @@ export const ESP32_BOARD_DIMS = {
   widthMm: 28.3,
   lengthMm: 51.5,
   pcbThicknessMm: 1.6,
-  totalHeightMm: 13.5,
+  totalHeightMm: 14.0,
   headerRowOffsetXMm: 12.7,
   pinPitchMm: 2.54,
   pinStartZMm: -18.85,
@@ -97,22 +97,126 @@ export function extractGpioNumber(pinRef: string | undefined): number | null {
   if (!pinRef) return null;
   const found = findPinByLabel(pinRef);
   if (found && found.gpio !== null) return found.gpio;
+  if (pinRef === 'GND' || pinRef === 'GND_L' || pinRef === 'GND_R' || pinRef === '3V3' || pinRef === 'VIN' || pinRef === 'EN') {
+    return null;
+  }
   const num = Number(pinRef.replace(/[^0-9]/g, ''));
   return Number.isFinite(num) && pinRef.match(/\d+/) ? num : null;
 }
 
 export const SELECTABLE_GPIO_PINS = ESP32_PINS.filter((p) => p.gpio !== null);
 
+export interface BreadboardSocketDef {
+  key: string;
+  label: string;
+  busGroup: string;
+  xMm: number;
+  zMm: number;
+  kind: 'power5v' | 'gnd' | 'bus';
+}
+
+const BB_TERMINAL_COLS: Array<{ letter: string; xMm: number; side: 'L' | 'R' }> = [
+  { letter: 'a', xMm: -13.5, side: 'L' },
+  { letter: 'b', xMm: -11.0, side: 'L' },
+  { letter: 'c', xMm: -8.5, side: 'L' },
+  { letter: 'd', xMm: -6.0, side: 'L' },
+  { letter: 'e', xMm: -3.5, side: 'L' },
+  { letter: 'f', xMm: 3.5, side: 'R' },
+  { letter: 'g', xMm: 6.0, side: 'R' },
+  { letter: 'h', xMm: 8.5, side: 'R' },
+  { letter: 'i', xMm: 11.0, side: 'R' },
+  { letter: 'j', xMm: 13.5, side: 'R' },
+];
+
+function breadboardRailZMm(idx0to24: number): number {
+  const groupIdx = Math.floor(idx0to24 / 5);
+  const inGroup = idx0to24 % 5;
+  return -34.26 + (groupIdx * 6 + inGroup) * 2.54;
+}
+
+export const BREADBOARD_SOCKETS: BreadboardSocketDef[] = [
+  // 4 x 25 Power Rail Sockets (100 rail sockets total)
+  ...Array.from({ length: 25 }, (_, i): BreadboardSocketDef[] => {
+    const zMm = breadboardRailZMm(i);
+    const n = i + 1;
+    return [
+      { key: `pl_${n}`, label: `+Rail L ${n}`, busGroup: 'rail_pos_l', xMm: -22.5, zMm, kind: 'power5v' },
+      { key: `nl_${n}`, label: `-Rail L ${n}`, busGroup: 'rail_neg_l', xMm: -20.0, zMm, kind: 'gnd' },
+      { key: `pr_${n}`, label: `+Rail R ${n}`, busGroup: 'rail_pos_r', xMm: 22.5, zMm, kind: 'power5v' },
+      { key: `nr_${n}`, label: `-Rail R ${n}`, busGroup: 'rail_neg_r', xMm: 20.0, zMm, kind: 'gnd' },
+    ];
+  }).flat(),
+  // 30 Rows x 10 Columns = 300 Terminal Strip Sockets (a1..e30 share rowL_r; f1..j30 share rowR_r)
+  ...Array.from({ length: 30 }, (_, rowIdx) => {
+    const row = rowIdx + 1;
+    const zMm = -36.8 + rowIdx * 2.54;
+    return BB_TERMINAL_COLS.map(
+      (col): BreadboardSocketDef => ({
+        key: `${col.letter}${row}`,
+        label: `Row ${row}${col.letter}`,
+        busGroup: `row${col.side}_${row}`,
+        xMm: col.xMm,
+        zMm,
+        kind: 'bus',
+      }),
+    );
+  }).flat(),
+];
+
+export const BREADBOARD_LEGACY_ALIASES: Record<string, string> = {
+  pos_l_t: 'pl_1',
+  pos_l_m: 'pl_13',
+  pos_l_b: 'pl_25',
+  neg_l_t: 'nl_1',
+  neg_l_m: 'nl_13',
+  neg_l_b: 'nl_25',
+  pos_r_t: 'pr_1',
+  pos_r_m: 'pr_13',
+  pos_r_b: 'pr_25',
+  neg_r_t: 'nr_1',
+  neg_r_m: 'nr_13',
+  neg_r_b: 'nr_25',
+};
+
+const BREADBOARD_SOCKET_MAP = new Map<string, BreadboardSocketDef>(
+  BREADBOARD_SOCKETS.map((s) => [s.key, s]),
+);
+
+export function findBreadboardSocket(key: string): BreadboardSocketDef | undefined {
+  const mapped = BREADBOARD_LEGACY_ALIASES[key] ?? key;
+  return BREADBOARD_SOCKET_MAP.get(mapped);
+}
+
+export function findNearestBreadboardSocket(xMm: number, zMm: number, maxDistMm = 2.0): BreadboardSocketDef | null {
+  let best: BreadboardSocketDef | null = null;
+  let bestD2 = maxDistMm * maxDistMm;
+  for (const s of BREADBOARD_SOCKETS) {
+    const dx = xMm - s.xMm;
+    const dz = zMm - s.zMm;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = s;
+    }
+  }
+  return best;
+}
+
 export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
   breadboard: {
     type: 'breadboard',
     nameTh: 'แผงวงจร Breadboard 400 จุด',
     nameEn: '400-Point Breadboard',
-    descTh: 'แผงทดลองไร้บัดกรีพร้อมรางไฟ +/- สำหรับต่อวงจรอิสระ',
-    descEn: 'Half-size solderless prototyping board with dual power rails.',
+    descTh: 'แผงทดลองไร้บัดกรี 400 จุดเชื่อมต่อจริง พร้อมรางไฟ +/- และแถวสัญญาณต่อวงจรอิสระ',
+    descEn: 'Full 400-point solderless prototyping board with dual power rails and 60 terminal tie strips.',
     category: 'board',
-    footprintMm: { width: 55, length: 82, height: 8.5 },
-    pins: [],
+    footprintMm: { width: 55, length: 82.5, height: 8.8 },
+    pins: BREADBOARD_SOCKETS.map((s) => ({
+      key: s.key,
+      label: s.label,
+      kind: s.kind,
+      busGroup: s.busGroup,
+    })),
   },
   led: {
     type: 'led',
@@ -121,7 +225,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'หลอด LED 5mm พร้อมตัวต้านทานจำกัดกระแส',
     descEn: 'Standard 5mm epoxy dome LED with metallic anode/cathode leads.',
     category: 'output',
-    footprintMm: { width: 8, length: 8, height: 11 },
+    footprintMm: { width: 11, length: 8, height: 12 },
     pins: [
       { key: 'anode', label: 'Anode (+)', kind: 'gpio', defaultGpio: 'D4' },
       { key: 'cathode', label: 'Cathode (-)', kind: 'gnd', defaultGpio: 'GND' },
@@ -135,12 +239,16 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'โมดูลปุ่มกดสวิตช์พร้อมพินต่อสาย',
     descEn: 'Momentary 6x6mm tactile switch mounted on breakout PCB.',
     category: 'input',
-    footprintMm: { width: 12, length: 12, height: 9 },
+    footprintMm: { width: 12.5, length: 12.5, height: 9 },
     pins: [
       { key: 'sig', label: 'Signal', kind: 'gpio', defaultGpio: 'D15' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
     ],
     cutoutHint: { shape: 'circle', widthMm: 7.4, lengthMm: 7.4, diameterMm: 7.4 },
+    mountingHolesMm: [
+      { xMm: -4.4, zMm: -4.4, holeDiaMm: 2.0 },
+      { xMm: 4.4, zMm: -4.4, holeDiaMm: 2.0 },
+    ],
   },
   potentiometer: {
     type: 'potentiometer',
@@ -149,7 +257,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'ตัวต้านทานปรับค่าได้ 10kΩ สำหรับขา Analog ADC',
     descEn: '10kΩ rotary analog dial with pointer cap and threaded bushing.',
     category: 'input',
-    footprintMm: { width: 17, length: 17, height: 22 },
+    footprintMm: { width: 20.5, length: 22.5, height: 22 },
     pins: [
       { key: 'vcc', label: '3V3', kind: 'power3v3', defaultGpio: '3V3' },
       { key: 'sig', label: 'WIPER (ADC)', kind: 'gpio', defaultGpio: 'D34' },
@@ -164,13 +272,14 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'วัดอุณหภูมิและความชื้นสัมพัทธ์ความแม่นยำสูง',
     descEn: 'Digital ambient temperature & humidity sensor module.',
     category: 'sensor',
-    footprintMm: { width: 15.5, length: 20, height: 8 },
+    footprintMm: { width: 16, length: 24.5, height: 8.5 },
     pins: [
       { key: 'vcc', label: 'VCC (3V3)', kind: 'power3v3', defaultGpio: '3V3' },
       { key: 'data', label: 'DATA', kind: 'gpio', defaultGpio: 'D27' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
     ],
     cutoutHint: { shape: 'rect', widthMm: 16, lengthMm: 14 },
+    mountingHolesMm: [{ xMm: 0, zMm: -11.5, holeDiaMm: 3.0 }],
   },
   hcsr04: {
     type: 'hcsr04',
@@ -179,7 +288,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'วัดระยะทางด้วยคลื่นเสียง 2–400 ซม.',
     descEn: 'Dual-transducer ultrasonic distance sensor with crystal oscillator.',
     category: 'sensor',
-    footprintMm: { width: 45, length: 20, height: 15 },
+    footprintMm: { width: 45.5, length: 20.5, height: 15 },
     pins: [
       { key: 'vcc', label: 'VCC (5V)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'trig', label: 'TRIG', kind: 'gpio', defaultGpio: 'D5' },
@@ -187,6 +296,12 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
     ],
     cutoutHint: { shape: 'dual_circle', widthMm: 42, lengthMm: 18, diameterMm: 16.6 },
+    mountingHolesMm: [
+      { xMm: -20.5, zMm: -8.0, holeDiaMm: 2.0 },
+      { xMm: 20.5, zMm: -8.0, holeDiaMm: 2.0 },
+      { xMm: -20.5, zMm: 8.0, holeDiaMm: 2.0 },
+      { xMm: 20.5, zMm: 8.0, holeDiaMm: 2.0 },
+    ],
   },
   servo: {
     type: 'servo',
@@ -195,13 +310,17 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'มอเตอร์กำหนดองศา 0°–180° พร้อมแขน Horn',
     descEn: '9g geared micro servo motor with spline horn.',
     category: 'actuator',
-    footprintMm: { width: 23, length: 12.5, height: 24 },
+    footprintMm: { width: 33, length: 13, height: 29 },
     pins: [
       { key: 'vcc', label: 'VCC (5V)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'sig', label: 'PWM', kind: 'gpio', defaultGpio: 'D13' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
     ],
     cutoutHint: { shape: 'circle', widthMm: 12, lengthMm: 12, diameterMm: 10 },
+    mountingHolesMm: [
+      { xMm: -14.1, zMm: 0, holeDiaMm: 2.2 },
+      { xMm: 14.1, zMm: 0, holeDiaMm: 2.2 },
+    ],
   },
   oled: {
     type: 'oled',
@@ -210,7 +329,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'จอแสดงผลกราฟิก 128×64 พิกเซล',
     descEn: '128×64 monochrome I2C OLED screen module.',
     category: 'display',
-    footprintMm: { width: 27, length: 27, height: 5 },
+    footprintMm: { width: 27.5, length: 27.5, height: 5.5 },
     pins: [
       { key: 'vcc', label: 'VCC (3V3)', kind: 'power3v3', defaultGpio: '3V3' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
@@ -218,6 +337,12 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
       { key: 'sda', label: 'SDA', kind: 'i2c_sda', defaultGpio: 'D21' },
     ],
     cutoutHint: { shape: 'rect', widthMm: 24.5, lengthMm: 14.5 },
+    mountingHolesMm: [
+      { xMm: -11.5, zMm: -11.5, holeDiaMm: 2.2 },
+      { xMm: 11.5, zMm: -11.5, holeDiaMm: 2.2 },
+      { xMm: -11.5, zMm: 11.5, holeDiaMm: 2.2 },
+      { xMm: 11.5, zMm: 11.5, holeDiaMm: 2.2 },
+    ],
   },
   lcd1602: {
     type: 'lcd1602',
@@ -226,7 +351,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'จอข้อความ 2 บรรทัด 16 ตัวอักษร พร้อมแบ็คไลท์',
     descEn: 'Classic 16×2 backlit character LCD with I2C backpack.',
     category: 'display',
-    footprintMm: { width: 80, length: 36, height: 12 },
+    footprintMm: { width: 80.5, length: 36.5, height: 12 },
     pins: [
       { key: 'vcc', label: 'VCC (5V)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
@@ -234,6 +359,12 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
       { key: 'scl', label: 'SCL', kind: 'i2c_scl', defaultGpio: 'D22' },
     ],
     cutoutHint: { shape: 'rect', widthMm: 71.5, lengthMm: 25.0 },
+    mountingHolesMm: [
+      { xMm: -37.5, zMm: -15.5, holeDiaMm: 3.0 },
+      { xMm: 37.5, zMm: -15.5, holeDiaMm: 3.0 },
+      { xMm: -37.5, zMm: 15.5, holeDiaMm: 3.0 },
+      { xMm: 37.5, zMm: 15.5, holeDiaMm: 3.0 },
+    ],
   },
   buzzer: {
     type: 'buzzer',
@@ -242,7 +373,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'ลำโพงสร้างเสียงความถี่จริงด้วย Web Audio',
     descEn: 'Piezo acoustic buzzer playing synthesized frequencies.',
     category: 'output',
-    footprintMm: { width: 12, length: 12, height: 9.5 },
+    footprintMm: { width: 13, length: 13, height: 10 },
     pins: [
       { key: 'sig', label: 'Signal (+)', kind: 'gpio', defaultGpio: 'D14' },
       { key: 'gnd', label: 'GND (-)', kind: 'gnd', defaultGpio: 'GND' },
@@ -256,7 +387,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'หลอด LED RGB ปรับสีอิสระ 8 ดวง',
     descEn: 'Addressable 8-LED WS2812B RGB ring.',
     category: 'output',
-    footprintMm: { width: 26, length: 26, height: 4 },
+    footprintMm: { width: 27.5, length: 27.5, height: 4.5 },
     pins: [
       { key: 'vcc', label: 'VCC (5V)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'din', label: 'DIN', kind: 'gpio', defaultGpio: 'D26' },
@@ -271,11 +402,17 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'สวิตช์ตัดต่อโหลดกำลังสูงพร้อมเทอร์มินัลสกรู',
     descEn: 'Opto-isolated 10A relay breakout with screw terminals.',
     category: 'actuator',
-    footprintMm: { width: 43, length: 17, height: 18 },
+    footprintMm: { width: 43.5, length: 17.5, height: 18 },
     pins: [
       { key: 'vcc', label: 'VCC (5V)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'in', label: 'IN', kind: 'gpio', defaultGpio: 'D25' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+    ],
+    mountingHolesMm: [
+      { xMm: -19.2, zMm: -6.3, holeDiaMm: 3.0 },
+      { xMm: 19.2, zMm: -6.3, holeDiaMm: 3.0 },
+      { xMm: -19.2, zMm: 6.3, holeDiaMm: 3.0 },
+      { xMm: 19.2, zMm: 6.3, holeDiaMm: 3.0 },
     ],
   },
   ldr: {
@@ -285,13 +422,14 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'ตรวจจับความสว่างแสงแวดล้อม (Analog/Digital)',
     descEn: 'CdS photoresistor breakout module with comparator trimmer.',
     category: 'sensor',
-    footprintMm: { width: 14, length: 32, height: 7 },
+    footprintMm: { width: 14.5, length: 32.5, height: 7 },
     pins: [
       { key: 'vcc', label: 'VCC (3V3)', kind: 'power3v3', defaultGpio: '3V3' },
       { key: 'ao', label: 'AO (ADC)', kind: 'gpio', defaultGpio: 'D35' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
     ],
     cutoutHint: { shape: 'circle', widthMm: 6.5, lengthMm: 6.5, diameterMm: 6.5 },
+    mountingHolesMm: [{ xMm: 0, zMm: -5.2, holeDiaMm: 3.0 }],
   },
   pir: {
     type: 'pir',
@@ -300,13 +438,17 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'ตรวจจับการเคลื่อนไหวด้วยรังสีอินฟราเรดพร้อมเลนส์ Fresnel',
     descEn: 'Passive infrared motion detector with dome Fresnel lens.',
     category: 'sensor',
-    footprintMm: { width: 32, length: 24, height: 25 },
+    footprintMm: { width: 32.5, length: 24.5, height: 25 },
     pins: [
       { key: 'vcc', label: 'VCC (5V)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'out', label: 'OUT', kind: 'gpio', defaultGpio: 'D33' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
     ],
     cutoutHint: { shape: 'circle', widthMm: 23.5, lengthMm: 23.5, diameterMm: 23.5 },
+    mountingHolesMm: [
+      { xMm: -14.0, zMm: 0, holeDiaMm: 2.2 },
+      { xMm: 14.0, zMm: 0, holeDiaMm: 2.2 },
+    ],
   },
   microsd: {
     type: 'microsd',
@@ -315,7 +457,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'บันทึกข้อมูล Data Logger ลงการ์ด MicroSD ผ่าน SPI',
     descEn: 'SPI MicroSD card reader/writer with stainless push-push slot.',
     category: 'board',
-    footprintMm: { width: 24, length: 42, height: 6 },
+    footprintMm: { width: 24.5, length: 42.5, height: 6 },
     pins: [
       { key: 'vcc', label: 'VCC (5V)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'cs', label: 'CS', kind: 'gpio', defaultGpio: 'D5' },
@@ -323,6 +465,12 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
       { key: 'mosi', label: 'MOSI', kind: 'gpio', defaultGpio: 'D23' },
       { key: 'miso', label: 'MISO', kind: 'gpio', defaultGpio: 'D19' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+    ],
+    mountingHolesMm: [
+      { xMm: -9.8, zMm: -18.5, holeDiaMm: 2.5 },
+      { xMm: 9.8, zMm: -18.5, holeDiaMm: 2.5 },
+      { xMm: -9.8, zMm: 18.5, holeDiaMm: 2.5 },
+      { xMm: 9.8, zMm: 18.5, holeDiaMm: 2.5 },
     ],
   },
   battery18650: {
@@ -332,7 +480,7 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     descTh: 'แหล่งจ่ายไฟพกพา Li-Ion 18650 สำหรับงานโปรเจกต์ไร้สาย',
     descEn: 'Single-cell 18650 Li-Ion battery cradle with power leads.',
     category: 'power',
-    footprintMm: { width: 21, length: 76, height: 21 },
+    footprintMm: { width: 21.5, length: 80.5, height: 21 },
     pins: [
       { key: 'vcc', label: 'POS (+)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'gnd', label: 'NEG (-)', kind: 'gnd', defaultGpio: 'GND' },

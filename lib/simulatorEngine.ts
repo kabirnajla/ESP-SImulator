@@ -5,8 +5,9 @@ import {
   PlacedComponent,
   SerialLogEntry,
   SimulationState,
+  WireConnection,
 } from './types';
-import { extractGpioNumber } from './esp32Pinout';
+import { resolveEffectiveGpio } from './layoutPhysics';
 
 // ---------------------------------------------------------------------------
 // Safe Pure-TypeScript Arduino / ESP32 C++ Subset Interpreter
@@ -677,6 +678,7 @@ export interface SimulatorRuntime {
   stack: ExecFrame[];
   error: string | null;
   components: PlacedComponent[];
+  extraWires: WireConnection[];
   envInputs: EnvironmentInputs;
 }
 
@@ -725,6 +727,7 @@ export function createSimulatorRuntime(
   code: string,
   components: PlacedComponent[],
   envInputs: EnvironmentInputs,
+  extraWires: WireConnection[] = [],
 ): SimulatorRuntime {
   const tokens = tokenize(code);
   const ast = new Parser(tokens).parseProgram();
@@ -760,13 +763,14 @@ export function createSimulatorRuntime(
     stack: [],
     error: null,
     components,
+    extraWires,
     envInputs,
   };
 
   // Pre-seed Servo / NeoPixel bindings from placed components in case code skips constructor args
   for (const c of components) {
     if (c.type === 'neopixel') {
-      const gpio = extractGpioNumber(c.pinMap.din);
+      const gpio = resolveEffectiveGpio(c.id, 'din', components, extraWires);
       if (gpio !== null) {
         runtime.neopixelOutput[gpio] = Array(8).fill('#18181B');
       }
@@ -1174,7 +1178,7 @@ function evalCall(
       const pState = runtime.pins[pin];
       for (const comp of runtime.components) {
         if (comp.type === 'button') {
-          const sigGpio = extractGpioNumber(comp.pinMap.sig);
+          const sigGpio = resolveEffectiveGpio(comp.id, 'sig', runtime.components, runtime.extraWires);
           if (sigGpio === pin) {
             const pressed = Boolean(runtime.envInputs.buttonStates[comp.id]);
             if (pState?.mode === 'INPUT_PULLUP') return pressed ? 0 : 1;
@@ -1182,7 +1186,7 @@ function evalCall(
           }
         }
         if (comp.type === 'pir') {
-          const outGpio = extractGpioNumber(comp.pinMap.out);
+          const outGpio = resolveEffectiveGpio(comp.id, 'out', runtime.components, runtime.extraWires);
           if (outGpio === pin) {
             return runtime.envInputs.motionDetected ? 1 : 0;
           }
@@ -1194,13 +1198,13 @@ function evalCall(
       const pin = Number(args[0]);
       for (const comp of runtime.components) {
         if (comp.type === 'potentiometer') {
-          const sigGpio = extractGpioNumber(comp.pinMap.sig);
+          const sigGpio = resolveEffectiveGpio(comp.id, 'sig', runtime.components, runtime.extraWires);
           if (sigGpio === pin) {
             return Math.round(runtime.envInputs.potValues[comp.id] ?? 2048);
           }
         }
         if (comp.type === 'ldr') {
-          const aoGpio = extractGpioNumber(comp.pinMap.ao);
+          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
           if (aoGpio === pin) {
             return Math.round(Math.max(0, Math.min(4095, (runtime.envInputs.lightLux / 1000) * 4095)));
           }
@@ -1394,6 +1398,7 @@ export function stepSimulation(
   }
 
   let opsBudget = 2500;
+  let loopSpins = 0;
 
   while (opsBudget > 0 && runtime.elapsedMs >= runtime.waitUntilMs) {
     if (runtime.stack.length === 0) {
@@ -1402,14 +1407,16 @@ export function stepSimulation(
       }
       const loopFn = runtime.ast.functions.get('loop');
       if (!loopFn) break;
+      loopSpins++;
+      // Prevent tight infinite spin if loop() is empty or has zero delay()
+      if (loopSpins > 1 && opsBudget < 2400) break;
+      if (loopSpins > 8) break;
       runtime.stack.push({
         kind: 'block',
         stmts: getBlockStmts(loopFn.body),
         index: 0,
         scope: new Map(),
       });
-      // Prevent tight spin if loop() has zero delay()
-      if (opsBudget < 2000) break;
     }
 
     const top = runtime.stack[runtime.stack.length - 1];
@@ -1420,6 +1427,7 @@ export function stepSimulation(
       const stmts = top.stmts ?? [];
       if (idx >= stmts.length) {
         runtime.stack.pop();
+        opsBudget--;
         continue;
       }
       const stmt = stmts[idx];

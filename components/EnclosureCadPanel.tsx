@@ -14,17 +14,24 @@ import {
 } from 'lucide-react';
 import { computeAutoFitEnclosurePatch } from '@/lib/enclosureBuilder';
 import type { UiCopy } from '@/lib/i18n/index';
-import { getRequiredHardwareEnvelope } from '@/lib/layoutPhysics';
+import {
+  computeRequiredInnerHeightMm,
+  getRequiredHardwareEnvelope,
+} from '@/lib/layoutPhysics';
 import {
   BoardPose,
+  CableExitSide,
+  ComponentBracketStyle,
   CustomCutout,
   EnclosureConfig,
   EnclosureMetrics,
   EnclosureShapeProfile,
   EnclosureStyle,
   Language,
+  LidStyle,
   MountAccessoryType,
   PcbMountType,
+  PcbScrewSize,
   PlacedComponent,
 } from '@/lib/types';
 
@@ -46,6 +53,8 @@ const CASE_STYLES: Array<{ id: EnclosureStyle; labelTh: string; labelEn: string 
   { id: 'screw_lid', labelTh: 'ขันสกรู M3 มุมกล่อง', labelEn: 'M3 Screw Bosses' },
   { id: 'flanged_mount', labelTh: 'มีหูยึดผนัง Flange', labelEn: 'Flanged Mount' },
   { id: 'sloped_console', labelTh: 'คอนโซลหน้าเอียง', labelEn: 'Sloped Console' },
+  { id: 'split_ribbed', labelTh: 'กล่องเสริมครีบแข็งแรง', labelEn: 'Ribbed Heavy-Duty' },
+  { id: 'desk_stand', labelTh: 'ขาตั้งโต๊ะ Desk Stand', labelEn: 'Desk Kickstand' },
   { id: 'open_frame', labelTh: 'ถาดเฟรมเปิด Open-Tray', labelEn: 'Open-Frame Tray' },
 ];
 
@@ -54,14 +63,36 @@ const SHAPE_PROFILES: Array<{
   labelTh: string;
   labelEn: string;
 }> = [
-  { id: 'rounded_rect', labelTh: 'มุมโค้งมน (Rounded)', labelEn: 'Rounded Corners' },
-  { id: 'chamfered_oct', labelTh: 'มุมตัด 45° (Chamfer)', labelEn: '45° Chamfered' },
+  { id: 'rounded_rect', labelTh: 'มุมโค้งมน', labelEn: 'Rounded' },
+  { id: 'chamfered_oct', labelTh: 'มุมตัด 45°', labelEn: 'Chamfer 45°' },
+  { id: 'pill_stadium', labelTh: 'ทรงแคปซูล', labelEn: 'Pill / Stadium' },
+];
+
+const LID_STYLES: Array<{ id: LidStyle; labelTh: string; labelEn: string }> = [
+  { id: 'solid', labelTh: 'ฝาเรียบมาตรฐาน', labelEn: 'Solid Flush' },
+  { id: 'recessed_bezel', labelTh: 'กรอบขอบนูน Bezel', labelEn: 'Recessed Bezel' },
+  { id: 'perforated_grille', labelTh: 'ตะแกรงระบายลม', labelEn: 'Perforated Grille' },
+  { id: 'none', labelTh: 'ไม่สร้างฝา (เปิดบน)', labelEn: 'No Top Lid' },
 ];
 
 const PCB_MOUNTS: Array<{ id: PcbMountType; labelTh: string; labelEn: string }> = [
   { id: 'snap_rails', labelTh: 'รางคลิป Snap Rails', labelEn: 'Snap-In Rails' },
-  { id: 'standoff_m25', labelTh: 'เสาสกรู M2.5', labelEn: 'M2.5 Standoffs' },
+  { id: 'standoff_m25', labelTh: 'เสาน็อตตามรู PCB', labelEn: 'PCB Screw Holes' },
   { id: 'slide_cradle', labelTh: 'รางสไลด์ Slide Cradle', labelEn: 'Slide Cradle' },
+  { id: 'screw_clamps', labelTh: 'เสาน็อต + แคลมป์ล็อก', labelEn: 'Screw + Clamps' },
+];
+
+const SCREW_SIZES: Array<{ id: PcbScrewSize; label: string }> = [
+  { id: 'M2', label: 'M2 (Ø1.9mm)' },
+  { id: 'M2_5', label: 'M2.5 (Ø2.3mm)' },
+  { id: 'M3', label: 'M3 (Ø2.9mm)' },
+];
+
+const BRACKET_STYLES: Array<{ id: ComponentBracketStyle; labelTh: string; labelEn: string }> = [
+  { id: 'auto_cradle', labelTh: 'แท่นจับเฉพาะรุ่น', labelEn: 'Auto Cradles' },
+  { id: 'pcb_screw_holes', labelTh: 'เสาน็อตตามรู PCB', labelEn: 'PCB Screw Holes' },
+  { id: 'clip_pillars', labelTh: 'เสาคลิปล็อก 4 มุม', labelEn: 'Snap Pillars' },
+  { id: 'cable_channels', labelTh: 'แท่น + รางเก็บสาย', labelEn: 'Cradle + Channels' },
 ];
 
 const MOUNT_ACCESSORIES: Array<{
@@ -73,6 +104,15 @@ const MOUNT_ACCESSORIES: Array<{
   { id: 'wall_tabs', labelTh: 'หูยึดผนัง', labelEn: 'Wall Tabs' },
   { id: 'din_rail_clip', labelTh: 'คลิป DIN 35mm', labelEn: 'DIN Rail' },
   { id: 'cable_tie_anchors', labelTh: 'ห่วงรัดสายไฟ', labelEn: 'Zip-Tie Anchors' },
+  { id: 'vesa_75', labelTh: 'จานยึด VESA 75', labelEn: 'VESA 75×75' },
+  { id: 'desk_feet', labelTh: 'ขาตั้งเอียง 4 มุม', labelEn: 'Angled Desk Feet' },
+];
+
+const CABLE_EXITS: Array<{ id: CableExitSide; labelTh: string; labelEn: string }> = [
+  { id: 'none', labelTh: 'ปิด', labelEn: 'None' },
+  { id: 'back', labelTh: 'ด้านหลัง', labelEn: 'Back' },
+  { id: 'left', labelTh: 'ซ้าย', labelEn: 'Left' },
+  { id: 'right', labelTh: 'ขวา', labelEn: 'Right' },
 ];
 
 const CASE_COLORS = ['#334155', '#18181B', '#E2E8F0', '#EA580C', '#0F766E', '#2563EB'];
@@ -91,12 +131,11 @@ export default function EnclosureCadPanel({
 }: EnclosureCadPanelProps) {
   const [tab, setTab] = useState<'shell' | 'mounts' | 'cutouts'>('shell');
 
-  const env = getRequiredHardwareEnvelope(boardPose, boardPresent, components, 2.0);
-  const standoffH = config.includePcbStandoffs ? config.standoffHeightMm : 0.5;
-  const slopeExtra = config.style === 'sloped_console' ? Math.max(0, config.slopeDropMm) : 0;
+  const cornerClearance = config.style === 'screw_lid' ? 5.2 : 2.5;
+  const env = getRequiredHardwareEnvelope(boardPose, boardPresent, components, cornerClearance);
   const minW = Math.max(36, env.empty ? 36 : env.minInnerWidthMm);
   const minL = Math.max(52, env.empty ? 52 : env.minInnerLengthMm);
-  const minH = Math.max(16, env.empty ? 16 : Math.ceil(env.maxHeightMm + standoffH + 1.5 + slopeExtra * 0.5));
+  const minH = computeRequiredInnerHeightMm(config, env);
 
   const minOffX = env.empty ? -80 : Math.ceil(env.maxX - config.innerWidthMm / 2);
   const maxOffX = env.empty ? 80 : Math.floor(env.minX + config.innerWidthMm / 2);
@@ -199,13 +238,13 @@ export default function EnclosureCadPanel({
               ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 pt-1">
+            <div className="grid grid-cols-3 gap-1.5 pt-1">
               {SHAPE_PROFILES.map((p) => (
                 <button
                   key={p.id}
                   type="button"
                   onClick={() => onChangeConfig({ shapeProfile: p.id })}
-                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium text-center transition-colors cursor-pointer ${
+                  className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium text-center transition-colors cursor-pointer ${
                     config.shapeProfile === p.id
                       ? 'border-stone-900 bg-stone-900 text-white font-semibold'
                       : 'border-[#E5E0D5] bg-white text-stone-700 hover:border-stone-300'
@@ -215,6 +254,28 @@ export default function EnclosureCadPanel({
                 </button>
               ))}
             </div>
+
+            {config.style !== 'open_frame' && (
+              <div className="pt-1 space-y-1.5">
+                <div className="text-xs font-semibold text-stone-700">{t.lidStyleLabel}</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {LID_STYLES.map((ls) => (
+                    <button
+                      key={ls.id}
+                      type="button"
+                      onClick={() => onChangeConfig({ lidStyle: ls.id })}
+                      className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium text-center transition-colors cursor-pointer ${
+                        (config.lidStyle ?? 'solid') === ls.id
+                          ? 'border-[#EA580C] bg-orange-50 text-[#C2410C] font-semibold'
+                          : 'border-[#E5E0D5] bg-white text-stone-700 hover:border-stone-300'
+                      }`}
+                    >
+                      {lang === 'th' ? ls.labelTh : ls.labelEn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Hardware-Clamped Inner Dimensions + Box Center Offset */}
@@ -482,7 +543,7 @@ export default function EnclosureCadPanel({
 
             {config.includePcbStandoffs && (
               <>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   {PCB_MOUNTS.map((pm) => (
                     <button
                       key={pm.id}
@@ -518,7 +579,7 @@ export default function EnclosureCadPanel({
           </div>
 
           {/* Per-Component Printable Brackets */}
-          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2">
+          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2.5">
             <label className="flex items-center justify-between gap-2 text-xs font-semibold text-stone-800 cursor-pointer">
               <span>{t.compBracketsLabel}</span>
               <input
@@ -528,10 +589,58 @@ export default function EnclosureCadPanel({
                 className="w-4 h-4 accent-[#EA580C]"
               />
             </label>
+            {config.includeComponentBrackets && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-stone-600">
+                  {t.compBracketStyleLabel}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {BRACKET_STYLES.map((bs) => (
+                    <button
+                      key={bs.id}
+                      type="button"
+                      onClick={() => onChangeConfig({ componentBracketStyle: bs.id })}
+                      className={`px-2 py-1.5 rounded-lg border text-[10px] font-medium text-center transition-colors cursor-pointer ${
+                        (config.componentBracketStyle ?? 'auto_cradle') === bs.id
+                          ? 'border-[#0F766E] bg-teal-50 text-[#0F766E] font-semibold'
+                          : 'border-[#E5E0D5] bg-[#FAF8F3] text-stone-700 hover:border-stone-300'
+                      }`}
+                    >
+                      {lang === 'th' ? bs.labelTh : bs.labelEn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {(config.pcbMountType === 'standoff_m25' ||
+              config.pcbMountType === 'screw_clamps' ||
+              (config.componentBracketStyle ?? 'auto_cradle') === 'pcb_screw_holes') && (
+              <div className="space-y-1.5 pt-1 border-t border-[#F0ECE1]">
+                <div className="text-[11px] font-medium text-stone-600">
+                  {t.pcbScrewSizeLabel}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SCREW_SIZES.map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onClick={() => onChangeConfig({ pcbScrewSize: sc.id })}
+                      className={`px-1.5 py-1.5 rounded-lg border text-[10px] font-mono font-medium text-center transition-colors cursor-pointer ${
+                        (config.pcbScrewSize ?? 'M2_5') === sc.id
+                          ? 'border-[#EA580C] bg-orange-50 text-[#C2410C] font-semibold'
+                          : 'border-[#E5E0D5] bg-[#FAF8F3] text-stone-700 hover:border-stone-300'
+                      }`}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <p className="text-[11px] text-stone-500 leading-relaxed">
               {lang === 'th'
-                ? 'สร้างแท่นล็อกเฉพาะรุ่นอัตโนมัติ (รางจับ Breadboard, แท่นเซนเซอร์ HC-SR04, เสา Servo SG90, คลิปถ่าน 18650, เสาจอ OLED/LCD) สีเขียวอมฟ้าในภาพ 3 มิติ'
-                : 'Generates custom cradles & brackets matched to every placed module (Breadboard corner L-brackets, HC-SR04 saddles, SG90 servo pillars, 18650 clips, OLED/LCD bosses).'}
+                ? 'เลือกยึดด้วยเสาน็อตตรงตามรู PCB จริง (M2 / M2.5 / M3), แท่นจับเฉพาะรุ่น, เสาคลิปล็อก 4 มุม หรือรางเก็บสายไฟ'
+                : 'Mount modules via true PCB screw-hole standoffs (M2/M2.5/M3), custom cradles, snap pillars, or wire channels.'}
             </p>
           </div>
 
@@ -644,6 +753,44 @@ export default function EnclosureCadPanel({
                 />
               </label>
             )}
+
+            {/* Side Cable Pass-Through Slot */}
+            <div className="pt-2 border-t border-[#F0ECE1] space-y-1.5">
+              <div className="text-[11px] font-semibold text-stone-700">{t.cableExitLabel}</div>
+              <div className="grid grid-cols-4 gap-1">
+                {CABLE_EXITS.map((ce) => (
+                  <button
+                    key={ce.id}
+                    type="button"
+                    onClick={() => onChangeConfig({ cableExitSide: ce.id })}
+                    className={`py-1 px-1.5 rounded border text-[10px] font-medium cursor-pointer ${
+                      (config.cableExitSide ?? 'none') === ce.id
+                        ? 'border-[#EA580C] bg-orange-50 text-[#C2410C] font-semibold'
+                        : 'border-[#E5E0D5] bg-[#FAF8F3] text-stone-700'
+                    }`}
+                  >
+                    {lang === 'th' ? ce.labelTh : ce.labelEn}
+                  </button>
+                ))}
+              </div>
+              {(config.cableExitSide ?? 'none') !== 'none' && (
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[11px] text-stone-600">
+                    <span>{lang === 'th' ? 'ความกว้างช่องสาย' : 'Slot Width'}</span>
+                    <span className="font-mono tabular-nums">{config.cableExitWidthMm ?? 10}mm</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={6}
+                    max={28}
+                    step={1}
+                    value={config.cableExitWidthMm ?? 10}
+                    onChange={(e) => onChangeConfig({ cableExitWidthMm: Number(e.target.value) })}
+                    className="w-full accent-[#EA580C]"
+                  />
+                </label>
+              )}
+            </div>
           </div>
 
           {/* Custom Cutouts on All 6 Surfaces */}
@@ -846,7 +993,7 @@ export default function EnclosureCadPanel({
               </button>
               <button
                 type="button"
-                disabled={config.style === 'open_frame'}
+                disabled={config.style === 'open_frame' || config.lidStyle === 'none'}
                 onClick={() => onExportStl('lid')}
                 className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-stone-100 disabled:opacity-40 text-stone-800 text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >

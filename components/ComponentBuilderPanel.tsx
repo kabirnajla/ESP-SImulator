@@ -21,6 +21,8 @@ import {
   Language,
   PlacedComponent,
   SelectionTarget,
+  WireConnection,
+  WireEndpointRef,
 } from '@/lib/types';
 import type { InteractionTool, WireEndpoint } from './Workbench3D';
 
@@ -32,6 +34,7 @@ interface ComponentBuilderPanelProps {
   onUpdateBoardPose: (pose: BoardPose) => void;
   onRestoreBoard: () => void;
   components: PlacedComponent[];
+  extraWires: WireConnection[];
   selection: SelectionTarget;
   onSelect: (target: SelectionTarget, focusCamera?: boolean) => void;
   onFocusSelected: () => void;
@@ -40,6 +43,7 @@ interface ComponentBuilderPanelProps {
   onUpdateComponent: (id: string, patch: Partial<PlacedComponent>) => void;
   onRemoveComponent: (id: string) => void;
   onDisconnectWire: (compId: string, pinKey: string) => void;
+  onDisconnectExtraWire: (wireId: string) => void;
   interactionTool: InteractionTool;
   onChangeTool: (tool: InteractionTool) => void;
   pendingWireFrom: WireEndpoint | null;
@@ -58,6 +62,14 @@ const CATEGORIES = [
   { id: 'power', th: 'พลังงาน', en: 'Power' },
 ] as const;
 
+function formatWireEndpoint(ep: WireEndpointRef, components: PlacedComponent[]): string {
+  if (ep.kind === 'esp32') {
+    return `ESP32.${ep.pinLabel}`;
+  }
+  const comp = components.find((c) => c.id === ep.compId);
+  return `${comp?.label ?? ep.compId}.${ep.pinKey}`;
+}
+
 export default function ComponentBuilderPanel({
   lang,
   t,
@@ -66,6 +78,7 @@ export default function ComponentBuilderPanel({
   onUpdateBoardPose,
   onRestoreBoard,
   components,
+  extraWires,
   selection,
   onSelect,
   onFocusSelected,
@@ -74,6 +87,7 @@ export default function ComponentBuilderPanel({
   onUpdateComponent,
   onRemoveComponent,
   onDisconnectWire,
+  onDisconnectExtraWire,
   interactionTool,
   onChangeTool,
   pendingWireFrom,
@@ -94,8 +108,12 @@ export default function ComponentBuilderPanel({
 
   const isBoardSelected = selection?.kind === 'esp32';
   const isWireSelected = selection?.kind === 'wire';
+  const isExtraWireSelected = selection?.kind === 'extra_wire';
   const selectedWireComp = isWireSelected
     ? components.find((c) => c.id === selection.compId) ?? null
+    : null;
+  const selectedExtraWire = isExtraWireSelected
+    ? extraWires.find((w) => w.id === selection.id) ?? null
     : null;
   const selectedComp =
     selection?.kind === 'comp'
@@ -156,19 +174,15 @@ export default function ComponentBuilderPanel({
         <div className="text-[11px] text-stone-600 px-1 leading-snug">
           {interactionTool === 'wire'
             ? pendingWireFrom
-              ? pendingWireFrom.kind === 'esp32'
-                ? lang === 'th'
-                  ? `เลือกขา ${pendingWireFrom.pinLabel} แล้ว — คลิกขาอุปกรณ์เพื่อเชื่อมสาย`
-                  : `Picked ESP32 ${pendingWireFrom.pinLabel} — click a component pin.`
-                : lang === 'th'
-                  ? `เลือกขา ${pendingWireFrom.pinKey} แล้ว — คลิกขา ESP32 เพื่อเชื่อมสาย`
-                  : `Picked ${pendingWireFrom.pinKey} — click an ESP32 pin.`
+              ? lang === 'th'
+                ? `เลือกต้นทาง ${formatWireEndpoint(pendingWireFrom, components)} แล้ว — คลิกขาใดก็ได้บน ESP32, Breadboard หรืออุปกรณ์เพื่อเชื่อมสาย`
+                : `Picked ${formatWireEndpoint(pendingWireFrom, components)} — click any pin on ESP32, Breadboard, or modules to connect.`
               : lang === 'th'
-                ? 'คลิก หรือ กดลากจากขาหนึ่งไปอีกขา และลากปลั๊กสายเดิมเพื่อเปลี่ยนขาได้ทันที'
-                : 'Click or drag from pin to pin, or drag an existing DuPont plug to rewire.'
+                ? 'คลิก หรือ กดลากระหว่างขาใดก็ได้ (ESP32, Breadboard, อุปกรณ์) และลากปลั๊กสายเดิมเพื่อเปลี่ยนขาได้ทันที'
+                : 'Click or drag between any pins (ESP32, Breadboard, or modules), or drag an existing DuPont plug to rewire.'
             : lang === 'th'
-              ? 'คลิกที่วัตถุ/สายไฟเพื่อเลือกและโฟกัส · ดับเบิลคลิกเพื่อซูมโฟกัส · ลากปลั๊กสายไฟได้ในโหมดย้าย'
-              : 'Click any part or wire to select · Double-click to focus camera · Drag plugs to rewire.'}
+              ? 'คลิกวัตถุ กล่อง หรือสายไฟเพื่อโฟกัสกล้อง · กด Delete เพื่อลบที่เลือก · ลากปลั๊กสายไฟเพื่อย้ายขาได้ทันที'
+              : 'Click any part, case, or wire to focus camera · Press Delete to remove selected · Drag plugs to rewire.'}
         </div>
       </div>
 
@@ -350,13 +364,15 @@ export default function ComponentBuilderPanel({
         </div>
       </div>
 
-      {/* Connected Wires List */}
-      {wireList.length > 0 && (
+      {/* Connected Wires List (Direct pinMap + Breadboard / Component-to-Component extraWires) */}
+      {(wireList.length > 0 || extraWires.length > 0) && (
         <div className="border-t border-[#E5E0D5] pt-3 space-y-1.5">
           <div className="text-xs font-semibold text-stone-700">
-            {lang === 'th' ? `สายไฟที่เชื่อมอยู่ (${wireList.length} เส้น)` : `Active Jumper Wires (${wireList.length})`}
+            {lang === 'th'
+              ? `สายไฟที่เชื่อมอยู่ (${wireList.length + extraWires.length} เส้น)`
+              : `Active Jumper Wires (${wireList.length + extraWires.length})`}
           </div>
-          <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+          <div className="max-h-40 overflow-y-auto space-y-1 pr-0.5">
             {wireList.map((w) => {
               const active =
                 selection?.kind === 'wire' &&
@@ -384,6 +400,37 @@ export default function ComponentBuilderPanel({
                     type="button"
                     onClick={() => onDisconnectWire(w.compId, w.pinKey)}
                     aria-label={`Delete wire ${w.compLabel} ${w.pinKey}`}
+                    className="p-1 text-stone-400 hover:text-red-600 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+            {extraWires.map((ew) => {
+              const active = selection?.kind === 'extra_wire' && selection.id === ew.id;
+              const fromLabel = formatWireEndpoint(ew.from, components);
+              const toLabel = formatWireEndpoint(ew.to, components);
+              return (
+                <div
+                  key={ew.id}
+                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] ${
+                    active
+                      ? 'border-[#EA580C] bg-orange-50/70'
+                      : 'border-[#E5E0D5] bg-white hover:border-stone-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelect({ kind: 'extra_wire', id: ew.id }, true)}
+                    className="flex-1 text-left font-mono truncate cursor-pointer text-stone-800"
+                  >
+                    {fromLabel} <span className="text-[#EA580C]">↔</span> {toLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDisconnectExtraWire(ew.id)}
+                    aria-label={`Delete wire ${fromLabel} to ${toLabel}`}
                     className="p-1 text-stone-400 hover:text-red-600 cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -434,6 +481,8 @@ export default function ComponentBuilderPanel({
             >
               <option value="">-- {lang === 'th' ? 'ถอดสาย' : 'Disconnected'} --</option>
               <option value="GND">GND</option>
+              <option value="GND_L">GND_L (Left)</option>
+              <option value="GND_R">GND_R (Right)</option>
               <option value="3V3">3V3 (3.3V)</option>
               <option value="VIN">VIN (5V)</option>
               {SELECTABLE_GPIO_PINS.map((gp) => (
@@ -443,6 +492,35 @@ export default function ComponentBuilderPanel({
               ))}
             </select>
           </label>
+        </div>
+      )}
+
+      {/* Selected Extra Point-to-Point Wire Inspector */}
+      {isExtraWireSelected && selectedExtraWire && (
+        <div className="border-t border-[#E5E0D5] pt-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-stone-800 truncate">
+              {lang === 'th' ? 'สายเชื่อมอิสระที่เลือก' : 'Selected Point-to-Point Wire'}
+            </div>
+            <button
+              type="button"
+              onClick={() => onDisconnectExtraWire(selectedExtraWire.id)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 cursor-pointer shrink-0"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>{t.deleteSelected}</span>
+            </button>
+          </div>
+          <div className="px-2.5 py-2 rounded-lg border border-[#E5E0D5] bg-white font-mono text-xs text-stone-800">
+            {formatWireEndpoint(selectedExtraWire.from, components)}{' '}
+            <span className="text-[#EA580C]">↔</span>{' '}
+            {formatWireEndpoint(selectedExtraWire.to, components)}
+          </div>
+          <p className="text-[11px] text-stone-500">
+            {lang === 'th'
+              ? 'สามารถลากหัวปลั๊กสายสีส้ม/ดำในมุมมอง 3D เพื่อย้ายขาต่อได้ทันที'
+              : 'Drag either DuPont plug in the 3D viewport to move this wire to another pin or breadboard socket.'}
+          </p>
         </div>
       )}
 
@@ -610,44 +688,108 @@ export default function ComponentBuilderPanel({
               </div>
             )}
 
-            {COMPONENT_CATALOG[selectedComp.type].pins.length > 0 && (
+            {selectedComp.type === 'breadboard' ? (
               <div className="space-y-2">
-                <div className="text-xs font-semibold text-stone-700">{t.pinWiring}</div>
-                <div className="grid grid-cols-2 gap-2">
-                  {COMPONENT_CATALOG[selectedComp.type].pins.map((p) => {
-                    const currentPin = selectedComp.pinMap[p.key] ?? '';
-                    return (
-                      <label key={p.key} className="block space-y-1">
-                        <span className="text-[11px] text-stone-500">{p.label}</span>
-                        <select
-                          value={String(currentPin)}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (!val) {
-                              onDisconnectWire(selectedComp.id, p.key);
-                            } else {
-                              onUpdateComponent(selectedComp.id, {
-                                pinMap: { ...selectedComp.pinMap, [p.key]: val },
-                              });
-                            }
-                          }}
-                          className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs font-mono text-stone-800 focus:outline-none focus:border-[#EA580C]"
-                        >
-                          <option value="">-- {lang === 'th' ? 'ไม่ต่อสาย' : 'Unconnected'} --</option>
-                          <option value="GND">GND</option>
-                          <option value="3V3">3V3 (3.3V)</option>
-                          <option value="VIN">VIN (5V)</option>
-                          {SELECTABLE_GPIO_PINS.map((gp) => (
-                            <option key={`${gp.side}-${gp.label}`} value={gp.label}>
-                              {gp.label} (GPIO{gp.gpio})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    );
-                  })}
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-stone-700">
+                    {lang === 'th' ? 'ช่องเสียบบน Breadboard (36 จุดต่อ)' : 'Breadboard Sockets (36 Tie Points)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTool('wire')}
+                    className="text-[10px] font-semibold text-[#EA580C] hover:underline cursor-pointer"
+                  >
+                    {lang === 'th' ? 'เปิดโหมดต่อสาย →' : 'Open Wire Tool →'}
+                  </button>
                 </div>
+                <p className="text-[11px] text-stone-500 leading-snug">
+                  {lang === 'th'
+                    ? 'แถว a–e และ f–j เชื่อมไฟฟ้าถึงกันตามแนวนอน ส่วนราง +/- เชื่อมตลอดแนวตั้ง คลิกที่รูทองเหลืองบน 3D เพื่อต่อสายได้ทันที'
+                    : 'Rows a–e and f–j share internal tie strips; +/- rails run vertically. Click any brass socket in 3D Wire mode to connect.'}
+                </p>
+                {(() => {
+                  const bbWires = extraWires.filter(
+                    (w) =>
+                      (w.from.kind === 'comp' && w.from.compId === selectedComp.id) ||
+                      (w.to.kind === 'comp' && w.to.compId === selectedComp.id),
+                  );
+                  if (bbWires.length === 0) {
+                    return (
+                      <div className="p-2.5 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-[11px] text-stone-500 text-center">
+                        {lang === 'th' ? 'ยังไม่มีสายเสียบบน Breadboard นี้' : 'No wires plugged into this breadboard yet.'}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-1 max-h-32 overflow-y-auto">
+                      {bbWires.map((w) => (
+                        <div
+                          key={w.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-[#E5E0D5] bg-white text-[11px] font-mono"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelect({ kind: 'extra_wire', id: w.id }, true)}
+                            className="flex-1 text-left truncate cursor-pointer text-stone-800"
+                          >
+                            {formatWireEndpoint(w.from, components)} ↔ {formatWireEndpoint(w.to, components)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDisconnectExtraWire(w.id)}
+                            aria-label="Remove breadboard wire"
+                            className="p-0.5 text-stone-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
+            ) : (
+              COMPONENT_CATALOG[selectedComp.type].pins.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-stone-700">{t.pinWiring}</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {COMPONENT_CATALOG[selectedComp.type].pins.map((p) => {
+                      const currentPin = selectedComp.pinMap[p.key] ?? '';
+                      return (
+                        <label key={p.key} className="block space-y-1">
+                          <span className="text-[11px] text-stone-500">{p.label}</span>
+                          <select
+                            value={String(currentPin)}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (!val) {
+                                onDisconnectWire(selectedComp.id, p.key);
+                              } else {
+                                onUpdateComponent(selectedComp.id, {
+                                  pinMap: { ...selectedComp.pinMap, [p.key]: val },
+                                });
+                              }
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs font-mono text-stone-800 focus:outline-none focus:border-[#EA580C]"
+                          >
+                            <option value="">-- {lang === 'th' ? 'ไม่ต่อสาย' : 'Unconnected'} --</option>
+                            <option value="GND">GND</option>
+                            <option value="GND_L">GND_L (Left)</option>
+                            <option value="GND_R">GND_R (Right)</option>
+                            <option value="3V3">3V3 (3.3V)</option>
+                            <option value="VIN">VIN (5V)</option>
+                            {SELECTABLE_GPIO_PINS.map((gp) => (
+                              <option key={`${gp.side}-${gp.label}`} value={gp.label}>
+                                {gp.label} (GPIO{gp.gpio})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )
             )}
           </div>
         )
