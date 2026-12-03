@@ -1,0 +1,1580 @@
+import {
+  EnvironmentInputs,
+  OledCommand,
+  PinRuntimeState,
+  PlacedComponent,
+  SerialLogEntry,
+  SimulationState,
+} from './types';
+import { extractGpioNumber } from './esp32Pinout';
+
+// ---------------------------------------------------------------------------
+// Safe Pure-TypeScript Arduino / ESP32 C++ Subset Interpreter
+// No eval() or new Function() is used.
+// ---------------------------------------------------------------------------
+
+type TokenType =
+  | 'num'
+  | 'str'
+  | 'id'
+  | 'op'
+  | 'punc'
+  | 'eof';
+
+interface Token {
+  type: TokenType;
+  val: string;
+  line: number;
+}
+
+const MULTI_OPS = ['==', '!=', '<=', '>=', '&&', '||', '++', '--', '+=', '-=', '*=', '/=', '<<', '>>'];
+const SINGLE_OPS = new Set(['+', '-', '*', '/', '%', '=', '<', '>', '!', '&', '|', '^', '~', '?', ':']);
+const PUNCS = new Set(['(', ')', '{', '}', '[', ']', ';', ',', '.']);
+
+function preprocessDefines(src: string): string {
+  const lines = src.split('\n');
+  const defines = new Map<string, string>();
+  const kept: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.startsWith('#include')) {
+      kept.push('');
+      continue;
+    }
+    const defMatch = line.match(/^#define\s+([A-Za-z_]\w*)\s+(.+)$/);
+    if (defMatch) {
+      defines.set(defMatch[1], defMatch[2].replace(/\/\/.*$/, '').trim());
+      kept.push('');
+      continue;
+    }
+    let processed = rawLine;
+    for (const [k, v] of defines.entries()) {
+      processed = processed.replace(new RegExp(`\\b${k}\\b`, 'g'), v);
+    }
+    kept.push(processed);
+  }
+  return kept.join('\n');
+}
+
+function tokenize(code: string): Token[] {
+  const src = preprocessDefines(code);
+  const tokens: Token[] = [];
+  let i = 0;
+  let line = 1;
+
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\n') {
+      line++;
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    // Line comment
+    if (ch === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') i++;
+      continue;
+    }
+    // Block comment
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') line++;
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    // String or char literal
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i++;
+      let str = '';
+      while (i < src.length && src[i] !== quote) {
+        if (src[i] === '\\' && i + 1 < src.length) {
+          const next = src[i + 1];
+          if (next === 'n') str += '\n';
+          else if (next === 't') str += '\t';
+          else str += next;
+          i += 2;
+        } else {
+          if (src[i] === '\n') line++;
+          str += src[i++];
+        }
+      }
+      i++; // closing quote
+      tokens.push({ type: 'str', val: str, line });
+      continue;
+    }
+    // Hex or decimal number
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(src[i + 1] ?? ''))) {
+      let numStr = '';
+      if (ch === '0' && (src[i + 1] === 'x' || src[i + 1] === 'X')) {
+        numStr = src.slice(i, i + 2);
+        i += 2;
+        while (i < src.length && /[0-9a-fA-F]/.test(src[i])) numStr += src[i++];
+      } else {
+        while (i < src.length && /[0-9.]/.test(src[i])) numStr += src[i++];
+        if (src[i] === 'L' || src[i] === 'l' || src[i] === 'f' || src[i] === 'F') i++;
+      }
+      tokens.push({ type: 'num', val: numStr, line });
+      continue;
+    }
+    // Identifier
+    if (/[A-Za-z_]/.test(ch)) {
+      let id = '';
+      while (i < src.length && /[A-Za-z0-9_]/.test(src[i])) id += src[i++];
+      tokens.push({ type: 'id', val: id, line });
+      continue;
+    }
+    // Multi-char operator
+    const two = src.slice(i, i + 2);
+    if (MULTI_OPS.includes(two)) {
+      tokens.push({ type: 'op', val: two, line });
+      i += 2;
+      continue;
+    }
+    if (SINGLE_OPS.has(ch)) {
+      tokens.push({ type: 'op', val: ch, line });
+      i++;
+      continue;
+    }
+    if (PUNCS.has(ch)) {
+      tokens.push({ type: 'punc', val: ch, line });
+      i++;
+      continue;
+    }
+    i++;
+  }
+  tokens.push({ type: 'eof', val: '', line });
+  return tokens;
+}
+
+// AST Nodes
+type ExprNode =
+  | { kind: 'lit'; value: number | string | boolean }
+  | { kind: 'var'; name: string }
+  | { kind: 'member'; object: string; prop: string }
+  | { kind: 'index'; target: ExprNode; index: ExprNode }
+  | { kind: 'unary'; op: string; arg: ExprNode }
+  | { kind: 'update'; op: '++' | '--'; name: string; prefix: boolean }
+  | { kind: 'binary'; op: string; left: ExprNode; right: ExprNode }
+  | { kind: 'assign'; op: string; target: ExprNode; right: ExprNode }
+  | { kind: 'ternary'; test: ExprNode; cons: ExprNode; alt: ExprNode }
+  | { kind: 'call'; object?: string; callee: string; args: ExprNode[] };
+
+type StmtNode =
+  | { kind: 'block'; body: StmtNode[] }
+  | { kind: 'varDecl'; name: string; init?: ExprNode; arrayInit?: ExprNode[] }
+  | { kind: 'expr'; expr: ExprNode }
+  | { kind: 'if'; test: ExprNode; cons: StmtNode; alt?: StmtNode }
+  | { kind: 'for'; init?: StmtNode; test?: ExprNode; update?: ExprNode; body: StmtNode }
+  | { kind: 'while'; test: ExprNode; body: StmtNode }
+  | { kind: 'return'; arg?: ExprNode }
+  | { kind: 'break' }
+  | { kind: 'continue' }
+  | { kind: 'empty' };
+
+interface FunctionDef {
+  name: string;
+  params: string[];
+  body: StmtNode;
+}
+
+interface ProgramAST {
+  globals: StmtNode[];
+  functions: Map<string, FunctionDef>;
+}
+
+const TYPE_KEYWORDS = new Set([
+  'void', 'int', 'long', 'short', 'byte', 'float', 'double', 'bool', 'boolean',
+  'char', 'String', 'unsigned', 'uint8_t', 'uint16_t', 'uint32_t', 'int32_t',
+  'Servo', 'DHT', 'Adafruit_SSD1306', 'Adafruit_NeoPixel', 'LiquidCrystal_I2C',
+]);
+
+class Parser {
+  private pos = 0;
+  constructor(private tokens: Token[]) {}
+
+  private peek(offset = 0): Token {
+    return this.tokens[this.pos + offset] ?? this.tokens[this.tokens.length - 1];
+  }
+  private next(): Token {
+    return this.tokens[this.pos++] ?? this.tokens[this.tokens.length - 1];
+  }
+  private match(val: string): boolean {
+    if (this.peek().val === val) {
+      this.next();
+      return true;
+    }
+    return false;
+  }
+  private expect(val: string): void {
+    const t = this.peek();
+    if (t.val !== val) {
+      throw new Error(`Syntax error on line ${t.line}: expected '${val}', got '${t.val || 'EOF'}'`);
+    }
+    this.next();
+  }
+
+  private isTypeStart(): boolean {
+    const t = this.peek();
+    if (t.type !== 'id') return false;
+    if (t.val === 'const' || t.val === 'static') return true;
+    return TYPE_KEYWORDS.has(t.val);
+  }
+
+  private consumeTypePrefix(): string {
+    while (this.peek().val === 'const' || this.peek().val === 'static' || this.peek().val === 'unsigned') {
+      this.next();
+    }
+    const base = this.next().val;
+    if (this.peek().val === '*' || this.peek().val === '&') this.next();
+    return base;
+  }
+
+  parseProgram(): ProgramAST {
+    const globals: StmtNode[] = [];
+    const functions = new Map<string, FunctionDef>();
+
+    while (this.peek().type !== 'eof') {
+      if (this.isTypeStart()) {
+        // Distinguish function def vs global var decl
+        let look = this.pos;
+        while (
+          this.tokens[look] &&
+          (this.tokens[look].val === 'const' ||
+            this.tokens[look].val === 'static' ||
+            this.tokens[look].val === 'unsigned' ||
+            TYPE_KEYWORDS.has(this.tokens[look].val))
+        ) {
+          look++;
+        }
+        if (this.tokens[look]?.val === '*' || this.tokens[look]?.val === '&') look++;
+        const nameTok = this.tokens[look];
+        const afterName = this.tokens[look + 1];
+
+        if (nameTok?.type === 'id' && afterName?.val === '(') {
+          // Could be object constructor like `DHT dht(PIN, DHT22);` OR function `void setup() { ... }`
+          // Scan past matching `)` to see if `{` follows
+          let scan = look + 2;
+          let depth = 1;
+          while (scan < this.tokens.length && depth > 0) {
+            if (this.tokens[scan].val === '(') depth++;
+            else if (this.tokens[scan].val === ')') depth--;
+            scan++;
+          }
+          if (this.tokens[scan]?.val === '{') {
+            const fn = this.parseFunction();
+            functions.set(fn.name, fn);
+            continue;
+          }
+        }
+      }
+      globals.push(this.parseStatement());
+    }
+    return { globals, functions };
+  }
+
+  private parseFunction(): FunctionDef {
+    this.consumeTypePrefix();
+    const name = this.next().val;
+    this.expect('(');
+    const params: string[] = [];
+    while (this.peek().val !== ')' && this.peek().type !== 'eof') {
+      if (this.isTypeStart()) this.consumeTypePrefix();
+      const paramName = this.next().val;
+      if (this.match('[')) {
+        while (this.peek().val !== ']' && this.peek().type !== 'eof') this.next();
+        this.match(']');
+      }
+      params.push(paramName);
+      if (!this.match(',')) break;
+    }
+    this.expect(')');
+    const body = this.parseBlock();
+    return { name, params, body };
+  }
+
+  private parseBlock(): StmtNode {
+    this.expect('{');
+    const body: StmtNode[] = [];
+    while (this.peek().val !== '}' && this.peek().type !== 'eof') {
+      body.push(this.parseStatement());
+    }
+    this.expect('}');
+    return { kind: 'block', body };
+  }
+
+  private parseStatement(): StmtNode {
+    const t = this.peek();
+    if (t.val === ';') {
+      this.next();
+      return { kind: 'empty' };
+    }
+    if (t.val === '{') return this.parseBlock();
+    if (t.val === 'if') return this.parseIf();
+    if (t.val === 'for') return this.parseFor();
+    if (t.val === 'while') return this.parseWhile();
+    if (t.val === 'return') {
+      this.next();
+      const arg = this.peek().val !== ';' ? this.parseExpr() : undefined;
+      this.match(';');
+      return { kind: 'return', arg };
+    }
+    if (t.val === 'break') {
+      this.next();
+      this.match(';');
+      return { kind: 'break' };
+    }
+    if (t.val === 'continue') {
+      this.next();
+      this.match(';');
+      return { kind: 'continue' };
+    }
+    if (this.isTypeStart()) {
+      return this.parseVarDecl(true);
+    }
+    const expr = this.parseExpr();
+    this.match(';');
+    return { kind: 'expr', expr };
+  }
+
+  private parseVarDecl(consumeSemi: boolean): StmtNode {
+    const typeName = this.consumeTypePrefix();
+    const name = this.next().val;
+    // Object constructor syntax: DHT dht(27, DHT22);
+    if (this.match('(')) {
+      const ctorArgs: ExprNode[] = [];
+      while (this.peek().val !== ')' && this.peek().type !== 'eof') {
+        ctorArgs.push(this.parseExpr());
+        if (!this.match(',')) break;
+      }
+      this.expect(')');
+      if (consumeSemi) this.match(';');
+      return {
+        kind: 'varDecl',
+        name,
+        init: { kind: 'call', callee: `__ctor_${typeName}`, args: ctorArgs },
+      };
+    }
+    // Array syntax: int pins[] = {2, 4};
+    if (this.match('[')) {
+      if (this.peek().val !== ']') this.parseExpr();
+      this.expect(']');
+      let arrayInit: ExprNode[] = [];
+      if (this.match('=')) {
+        this.expect('{');
+        while (this.peek().val !== '}' && this.peek().type !== 'eof') {
+          arrayInit.push(this.parseExpr());
+          if (!this.match(',')) break;
+        }
+        this.expect('}');
+      }
+      if (consumeSemi) this.match(';');
+      return { kind: 'varDecl', name, arrayInit };
+    }
+    let init: ExprNode | undefined;
+    if (this.match('=')) {
+      init = this.parseExpr();
+    }
+    // Support comma-separated declarations like int a = 1, b = 2;
+    if (this.match(',')) {
+      const first: StmtNode = { kind: 'varDecl', name, init };
+      const rest: StmtNode[] = [first];
+      do {
+        const extraName = this.next().val;
+        const extraInit = this.match('=') ? this.parseExpr() : undefined;
+        rest.push({ kind: 'varDecl', name: extraName, init: extraInit });
+      } while (this.match(','));
+      if (consumeSemi) this.match(';');
+      return { kind: 'block', body: rest };
+    }
+    if (consumeSemi) this.match(';');
+    return { kind: 'varDecl', name, init };
+  }
+
+  private parseIf(): StmtNode {
+    this.expect('if');
+    this.expect('(');
+    const test = this.parseExpr();
+    this.expect(')');
+    const cons = this.parseStatement();
+    const alt = this.match('else') ? this.parseStatement() : undefined;
+    return { kind: 'if', test, cons, alt };
+  }
+
+  private parseFor(): StmtNode {
+    this.expect('for');
+    this.expect('(');
+    let init: StmtNode | undefined;
+    if (this.peek().val !== ';') {
+      init = this.isTypeStart() ? this.parseVarDecl(false) : { kind: 'expr', expr: this.parseExpr() };
+    }
+    this.expect(';');
+    const test = this.peek().val !== ';' ? this.parseExpr() : undefined;
+    this.expect(';');
+    const update = this.peek().val !== ')' ? this.parseExpr() : undefined;
+    this.expect(')');
+    const body = this.parseStatement();
+    return { kind: 'for', init, test, update, body };
+  }
+
+  private parseWhile(): StmtNode {
+    this.expect('while');
+    this.expect('(');
+    const test = this.parseExpr();
+    this.expect(')');
+    const body = this.parseStatement();
+    return { kind: 'while', test, body };
+  }
+
+  private parseExpr(): ExprNode {
+    return this.parseAssign();
+  }
+
+  private parseAssign(): ExprNode {
+    const left = this.parseTernary();
+    const t = this.peek();
+    if (t.type === 'op' && ['=', '+=', '-=', '*=', '/='].includes(t.val)) {
+      this.next();
+      const right = this.parseAssign();
+      return { kind: 'assign', op: t.val, target: left, right };
+    }
+    return left;
+  }
+
+  private parseTernary(): ExprNode {
+    const test = this.parseLogicalOr();
+    if (this.match('?')) {
+      const cons = this.parseExpr();
+      this.expect(':');
+      const alt = this.parseTernary();
+      return { kind: 'ternary', test, cons, alt };
+    }
+    return test;
+  }
+
+  private parseLogicalOr(): ExprNode {
+    let left = this.parseLogicalAnd();
+    while (this.peek().val === '||') {
+      this.next();
+      left = { kind: 'binary', op: '||', left, right: this.parseLogicalAnd() };
+    }
+    return left;
+  }
+
+  private parseLogicalAnd(): ExprNode {
+    let left = this.parseBitwiseOr();
+    while (this.peek().val === '&&') {
+      this.next();
+      left = { kind: 'binary', op: '&&', left, right: this.parseBitwiseOr() };
+    }
+    return left;
+  }
+
+  private parseBitwiseOr(): ExprNode {
+    let left = this.parseBitwiseAnd();
+    while (this.peek().val === '|') {
+      this.next();
+      left = { kind: 'binary', op: '|', left, right: this.parseBitwiseAnd() };
+    }
+    return left;
+  }
+
+  private parseBitwiseAnd(): ExprNode {
+    let left = this.parseEquality();
+    while (this.peek().val === '&') {
+      this.next();
+      left = { kind: 'binary', op: '&', left, right: this.parseEquality() };
+    }
+    return left;
+  }
+
+  private parseEquality(): ExprNode {
+    let left = this.parseRelational();
+    while (this.peek().val === '==' || this.peek().val === '!=') {
+      const op = this.next().val;
+      left = { kind: 'binary', op, left, right: this.parseRelational() };
+    }
+    return left;
+  }
+
+  private parseRelational(): ExprNode {
+    let left = this.parseShift();
+    while (['<', '>', '<=', '>='].includes(this.peek().val)) {
+      const op = this.next().val;
+      left = { kind: 'binary', op, left, right: this.parseShift() };
+    }
+    return left;
+  }
+
+  private parseShift(): ExprNode {
+    let left = this.parseAdditive();
+    while (this.peek().val === '<<' || this.peek().val === '>>') {
+      const op = this.next().val;
+      left = { kind: 'binary', op, left, right: this.parseAdditive() };
+    }
+    return left;
+  }
+
+  private parseAdditive(): ExprNode {
+    let left = this.parseMultiplicative();
+    while (this.peek().val === '+' || this.peek().val === '-') {
+      const op = this.next().val;
+      left = { kind: 'binary', op, left, right: this.parseMultiplicative() };
+    }
+    return left;
+  }
+
+  private parseMultiplicative(): ExprNode {
+    let left = this.parseUnary();
+    while (['*', '/', '%'].includes(this.peek().val)) {
+      const op = this.next().val;
+      left = { kind: 'binary', op, left, right: this.parseUnary() };
+    }
+    return left;
+  }
+
+  private parseUnary(): ExprNode {
+    const t = this.peek();
+    if (t.val === '++' || t.val === '--') {
+      const op = this.next().val as '++' | '--';
+      const target = this.next().val;
+      return { kind: 'update', op, name: target, prefix: true };
+    }
+    if (t.val === '!' || t.val === '-' || t.val === '+' || t.val === '~') {
+      const op = this.next().val;
+      return { kind: 'unary', op, arg: this.parseUnary() };
+    }
+    // C-style cast e.g. (int)val
+    if (t.val === '(' && TYPE_KEYWORDS.has(this.peek(1).val) && this.peek(2).val === ')') {
+      this.next();
+      this.next();
+      this.next();
+      return this.parseUnary();
+    }
+    return this.parsePostfix();
+  }
+
+  private parsePostfix(): ExprNode {
+    let node = this.parsePrimary();
+    while (true) {
+      if (this.match('.')) {
+        const prop = this.next().val;
+        if (this.match('(')) {
+          const args = this.parseArgList();
+          const objName = node.kind === 'var' ? node.name : undefined;
+          node = { kind: 'call', object: objName, callee: prop, args };
+        } else {
+          const objName = node.kind === 'var' ? node.name : '';
+          node = { kind: 'member', object: objName, prop };
+        }
+      } else if (this.match('[')) {
+        const index = this.parseExpr();
+        this.expect(']');
+        node = { kind: 'index', target: node, index };
+      } else if (this.peek().val === '++' || this.peek().val === '--') {
+        const op = this.next().val as '++' | '--';
+        if (node.kind === 'var') {
+          node = { kind: 'update', op, name: node.name, prefix: false };
+        }
+      } else {
+        break;
+      }
+    }
+    return node;
+  }
+
+  private parseArgList(): ExprNode[] {
+    const args: ExprNode[] = [];
+    while (this.peek().val !== ')' && this.peek().type !== 'eof') {
+      args.push(this.parseExpr());
+      if (!this.match(',')) break;
+    }
+    this.expect(')');
+    return args;
+  }
+
+  private parsePrimary(): ExprNode {
+    const t = this.peek();
+    if (t.type === 'num') {
+      this.next();
+      const val = t.val.startsWith('0x') || t.val.startsWith('0X')
+        ? parseInt(t.val, 16)
+        : parseFloat(t.val);
+      return { kind: 'lit', value: val };
+    }
+    if (t.type === 'str') {
+      this.next();
+      return { kind: 'lit', value: t.val };
+    }
+    if (t.val === '(') {
+      this.next();
+      const expr = this.parseExpr();
+      this.expect(')');
+      return expr;
+    }
+    if (t.type === 'id') {
+      this.next();
+      if (t.val === 'true') return { kind: 'lit', value: true };
+      if (t.val === 'false') return { kind: 'lit', value: false };
+      if (this.match('(')) {
+        const args = this.parseArgList();
+        return { kind: 'call', callee: t.val, args };
+      }
+      return { kind: 'var', name: t.val };
+    }
+    throw new Error(`Unexpected token '${t.val}' on line ${t.line}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cooperative / Yielding Runtime Frame Stack for non-blocking delay()
+// ---------------------------------------------------------------------------
+
+interface ExecFrame {
+  kind: 'block' | 'for' | 'while';
+  stmts?: StmtNode[];
+  index?: number;
+  stmt?: StmtNode;
+  scope: Map<string, any>;
+  forPhase?: 'init' | 'test' | 'body' | 'update';
+}
+
+export interface SimulatorRuntime {
+  ast: ProgramAST;
+  globals: Map<string, any>;
+  pins: Record<number, PinRuntimeState>;
+  ledcChannels: Record<number, number>; // channel -> gpio
+  servoPinByVar: Record<string, number>;
+  servoAngles: Record<number, number>;
+  neopixelPinByVar: Record<string, number>;
+  neopixelCountByVar: Record<string, number>;
+  neopixelBuffers: Record<number, string[]>;
+  neopixelOutput: Record<number, string[]>;
+  oledPending: OledCommand[];
+  oledDisplay: OledCommand[];
+  oledCursorX: number;
+  oledCursorY: number;
+  oledTextSize: number;
+  lcdLines: [string, string];
+  lcdCursorCol: number;
+  lcdCursorRow: number;
+  lcdVarNames: Set<string>;
+  serialLogs: SerialLogEntry[];
+  serialCounter: number;
+  serialBuffer: string;
+  buzzerFreq: number;
+  buzzerUntilMs: number;
+  elapsedMs: number;
+  waitUntilMs: number;
+  phase: 'setup' | 'loop' | 'error';
+  stack: ExecFrame[];
+  error: string | null;
+  components: PlacedComponent[];
+  envInputs: EnvironmentInputs;
+}
+
+const CONSTANTS: Record<string, number> = {
+  HIGH: 1,
+  LOW: 0,
+  INPUT: 0,
+  OUTPUT: 1,
+  INPUT_PULLUP: 2,
+  LED_BUILTIN: 2,
+  SSD1306_SWITCHCAPVCC: 2,
+  WHITE: 1,
+  BLACK: 0,
+  NEO_GRB: 1,
+  NEO_KHZ800: 1,
+  DHT11: 11,
+  DHT22: 22,
+  PI: Math.PI,
+};
+
+function createDefaultPins(): Record<number, PinRuntimeState> {
+  const pins: Record<number, PinRuntimeState> = {};
+  const validGpios = [0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39];
+  for (const g of validGpios) {
+    pins[g] = { gpio: g, mode: 'UNSET', digital: 0, pwmDuty: 0, toneFreq: 0 };
+  }
+  return pins;
+}
+
+export function createInitialSimulationState(): SimulationState {
+  return {
+    running: false,
+    elapsedMs: 0,
+    pins: createDefaultPins(),
+    serialLogs: [],
+    oledCommands: [],
+    lcdLines: ['', ''],
+    servoAngles: {},
+    neopixelColors: {},
+    buzzerFreq: 0,
+    error: null,
+  };
+}
+
+export function createSimulatorRuntime(
+  code: string,
+  components: PlacedComponent[],
+  envInputs: EnvironmentInputs,
+): SimulatorRuntime {
+  const tokens = tokenize(code);
+  const ast = new Parser(tokens).parseProgram();
+
+  const runtime: SimulatorRuntime = {
+    ast,
+    globals: new Map<string, any>(),
+    pins: createDefaultPins(),
+    ledcChannels: {},
+    servoPinByVar: {},
+    servoAngles: {},
+    neopixelPinByVar: {},
+    neopixelCountByVar: {},
+    neopixelBuffers: {},
+    neopixelOutput: {},
+    oledPending: [],
+    oledDisplay: [],
+    oledCursorX: 0,
+    oledCursorY: 0,
+    oledTextSize: 1,
+    lcdLines: ['', ''],
+    lcdCursorCol: 0,
+    lcdCursorRow: 0,
+    lcdVarNames: new Set(['lcd']),
+    serialLogs: [],
+    serialCounter: 1,
+    serialBuffer: '',
+    buzzerFreq: 0,
+    buzzerUntilMs: 0,
+    elapsedMs: 0,
+    waitUntilMs: 0,
+    phase: 'setup',
+    stack: [],
+    error: null,
+    components,
+    envInputs,
+  };
+
+  // Pre-seed Servo / NeoPixel bindings from placed components in case code skips constructor args
+  for (const c of components) {
+    if (c.type === 'neopixel') {
+      const gpio = extractGpioNumber(c.pinMap.din);
+      if (gpio !== null) {
+        runtime.neopixelOutput[gpio] = Array(8).fill('#18181B');
+      }
+    }
+  }
+
+  // Evaluate global declarations
+  for (const g of ast.globals) {
+    execSyncStmt(runtime, g, runtime.globals);
+  }
+
+  const setupFn = ast.functions.get('setup');
+  if (setupFn) {
+    runtime.stack = [{ kind: 'block', stmts: getBlockStmts(setupFn.body), index: 0, scope: new Map() }];
+  } else {
+    runtime.phase = 'loop';
+    const loopFn = ast.functions.get('loop');
+    if (loopFn) {
+      runtime.stack = [{ kind: 'block', stmts: getBlockStmts(loopFn.body), index: 0, scope: new Map() }];
+    }
+  }
+
+  return runtime;
+}
+
+function getBlockStmts(s: StmtNode): StmtNode[] {
+  return s.kind === 'block' ? s.body : [s];
+}
+
+function lookupVar(runtime: SimulatorRuntime, name: string, scopes: Map<string, any>[]): any {
+  for (let i = scopes.length - 1; i >= 0; i--) {
+    if (scopes[i].has(name)) return scopes[i].get(name);
+  }
+  if (runtime.globals.has(name)) return runtime.globals.get(name);
+  if (name in CONSTANTS) return CONSTANTS[name];
+  return 0;
+}
+
+function setVar(runtime: SimulatorRuntime, name: string, val: any, scopes: Map<string, any>[]): void {
+  for (let i = scopes.length - 1; i >= 0; i--) {
+    if (scopes[i].has(name)) {
+      scopes[i].set(name, val);
+      return;
+    }
+  }
+  runtime.globals.set(name, val);
+}
+
+function execSyncStmt(runtime: SimulatorRuntime, stmt: StmtNode, scope: Map<string, any>): void {
+  if (stmt.kind === 'block') {
+    for (const s of stmt.body) execSyncStmt(runtime, s, scope);
+  } else if (stmt.kind === 'varDecl') {
+    if (stmt.arrayInit) {
+      scope.set(stmt.name, stmt.arrayInit.map((e) => evalExpr(runtime, e, [scope])));
+    } else if (stmt.init) {
+      const val = evalExpr(runtime, stmt.init, [scope], stmt.name);
+      scope.set(stmt.name, val);
+    } else {
+      scope.set(stmt.name, 0);
+    }
+  } else if (stmt.kind === 'expr') {
+    evalExpr(runtime, stmt.expr, [scope]);
+  }
+}
+
+function evalExpr(
+  runtime: SimulatorRuntime,
+  expr: ExprNode,
+  scopes: Map<string, any>[],
+  assignedName?: string,
+): any {
+  switch (expr.kind) {
+    case 'lit':
+      return expr.value;
+    case 'var':
+      return lookupVar(runtime, expr.name, scopes);
+    case 'member':
+      return lookupVar(runtime, `${expr.object}.${expr.prop}`, scopes);
+    case 'index': {
+      const arr = evalExpr(runtime, expr.target, scopes);
+      const idx = Number(evalExpr(runtime, expr.index, scopes));
+      return Array.isArray(arr) ? arr[idx] ?? 0 : 0;
+    }
+    case 'unary': {
+      const v = evalExpr(runtime, expr.arg, scopes);
+      if (expr.op === '!') return !v;
+      if (expr.op === '-') return -Number(v);
+      if (expr.op === '+') return +Number(v);
+      if (expr.op === '~') return ~Number(v);
+      return v;
+    }
+    case 'update': {
+      const cur = Number(lookupVar(runtime, expr.name, scopes));
+      const next = expr.op === '++' ? cur + 1 : cur - 1;
+      setVar(runtime, expr.name, next, scopes);
+      return expr.prefix ? next : cur;
+    }
+    case 'assign': {
+      const rightVal = evalExpr(runtime, expr.right, scopes);
+      if (expr.target.kind === 'var') {
+        const cur = Number(lookupVar(runtime, expr.target.name, scopes));
+        let finalVal = rightVal;
+        if (expr.op === '+=') finalVal = typeof cur === 'string' || typeof rightVal === 'string' ? String(lookupVar(runtime, expr.target.name, scopes)) + String(rightVal) : cur + Number(rightVal);
+        else if (expr.op === '-=') finalVal = cur - Number(rightVal);
+        else if (expr.op === '*=') finalVal = cur * Number(rightVal);
+        else if (expr.op === '/=') finalVal = Number(rightVal) === 0 ? 0 : cur / Number(rightVal);
+        setVar(runtime, expr.target.name, finalVal, scopes);
+        return finalVal;
+      }
+      if (expr.target.kind === 'index' && expr.target.target.kind === 'var') {
+        const arr = lookupVar(runtime, expr.target.target.name, scopes);
+        const idx = Number(evalExpr(runtime, expr.target.index, scopes));
+        if (Array.isArray(arr)) arr[idx] = rightVal;
+        return rightVal;
+      }
+      return rightVal;
+    }
+    case 'ternary':
+      return evalExpr(runtime, expr.test, scopes)
+        ? evalExpr(runtime, expr.cons, scopes)
+        : evalExpr(runtime, expr.alt, scopes);
+    case 'binary': {
+      if (expr.op === '&&') {
+        return Boolean(evalExpr(runtime, expr.left, scopes)) && Boolean(evalExpr(runtime, expr.right, scopes));
+      }
+      if (expr.op === '||') {
+        return Boolean(evalExpr(runtime, expr.left, scopes)) || Boolean(evalExpr(runtime, expr.right, scopes));
+      }
+      const l = evalExpr(runtime, expr.left, scopes);
+      const r = evalExpr(runtime, expr.right, scopes);
+      switch (expr.op) {
+        case '+':
+          return typeof l === 'string' || typeof r === 'string' ? `${l}${r}` : Number(l) + Number(r);
+        case '-':
+          return Number(l) - Number(r);
+        case '*':
+          return Number(l) * Number(r);
+        case '/':
+          return Number(r) === 0 ? 0 : Number(l) / Number(r);
+        case '%':
+          return Number(r) === 0 ? 0 : Number(l) % Number(r);
+        case '==':
+          return l == r;
+        case '!=':
+          return l != r;
+        case '<':
+          return Number(l) < Number(r);
+        case '>':
+          return Number(l) > Number(r);
+        case '<=':
+          return Number(l) <= Number(r);
+        case '>=':
+          return Number(l) >= Number(r);
+        case '&':
+          return Number(l) & Number(r);
+        case '|':
+          return Number(l) | Number(r);
+        case '<<':
+          return Number(l) << Number(r);
+        case '>>':
+          return Number(l) >> Number(r);
+        default:
+          return 0;
+      }
+    }
+    case 'call':
+      return evalCall(runtime, expr.object, expr.callee, expr.args, scopes, assignedName);
+  }
+}
+
+function formatPrintArg(v: any): string {
+  if (typeof v === 'number') {
+    if (!Number.isInteger(v)) return v.toFixed(1);
+    return String(v);
+  }
+  return String(v);
+}
+
+function evalCall(
+  runtime: SimulatorRuntime,
+  obj: string | undefined,
+  callee: string,
+  argExprs: ExprNode[],
+  scopes: Map<string, any>[],
+  assignedName?: string,
+): any {
+  const args = argExprs.map((a) => evalExpr(runtime, a, scopes));
+
+  // Object constructors
+  if (callee.startsWith('__ctor_')) {
+    if (callee === '__ctor_Adafruit_NeoPixel' && assignedName) {
+      const count = Number(args[0] ?? 8);
+      const pin = Number(args[1] ?? 26);
+      runtime.neopixelCountByVar[assignedName] = count;
+      runtime.neopixelPinByVar[assignedName] = pin;
+      runtime.neopixelBuffers[pin] = Array(count).fill('#18181B');
+      runtime.neopixelOutput[pin] = Array(count).fill('#18181B');
+    }
+    return { __type: callee.replace('__ctor_', ''), args };
+  }
+
+  // Serial
+  if (obj === 'Serial') {
+    if (callee === 'begin') return 0;
+    if (callee === 'print') {
+      runtime.serialBuffer += args.map(formatPrintArg).join('');
+      return 0;
+    }
+    if (callee === 'println') {
+      const line = runtime.serialBuffer + args.map(formatPrintArg).join('');
+      runtime.serialBuffer = '';
+      runtime.serialLogs.push({
+        id: runtime.serialCounter++,
+        timeMs: Math.round(runtime.elapsedMs),
+        text: line,
+      });
+      if (runtime.serialLogs.length > 80) runtime.serialLogs.shift();
+      return 0;
+    }
+  }
+
+  // Object constructors
+  if (callee === '__ctor_LiquidCrystal_I2C' && assignedName) {
+    runtime.lcdVarNames.add(assignedName);
+    return { __type: 'LiquidCrystal_I2C', args };
+  }
+
+  // Object methods (Servo, DHT, OLED display, LCD 16x2, NeoPixel strip)
+  if (obj) {
+    if (runtime.lcdVarNames.has(obj)) {
+      if (callee === 'init' || callee === 'begin' || callee === 'backlight') return 0;
+      if (callee === 'clear') {
+        runtime.lcdLines = ['', ''];
+        runtime.lcdCursorCol = 0;
+        runtime.lcdCursorRow = 0;
+        return 0;
+      }
+      if (callee === 'setCursor') {
+        runtime.lcdCursorCol = Math.max(0, Math.min(15, Number(args[0] ?? 0)));
+        runtime.lcdCursorRow = Math.max(0, Math.min(1, Number(args[1] ?? 0)));
+        return 0;
+      }
+      if (callee === 'print' || callee === 'println') {
+        const txt = args.map(formatPrintArg).join('');
+        const row = runtime.lcdCursorRow;
+        const col = runtime.lcdCursorCol;
+        const existing = runtime.lcdLines[row].padEnd(16, ' ');
+        const updated = (existing.slice(0, col) + txt + existing.slice(col + txt.length)).slice(0, 16);
+        runtime.lcdLines[row] = updated;
+        runtime.lcdCursorCol = Math.min(16, col + txt.length);
+        return 0;
+      }
+    }
+    // Servo
+    if (callee === 'attach') {
+      const pin = Number(args[0] ?? 13);
+      runtime.servoPinByVar[obj] = pin;
+      runtime.servoAngles[pin] = runtime.servoAngles[pin] ?? 90;
+      return 0;
+    }
+    if (callee === 'write') {
+      const pin = runtime.servoPinByVar[obj] ?? 13;
+      const angle = Math.max(0, Math.min(180, Number(args[0] ?? 90)));
+      runtime.servoAngles[pin] = angle;
+      return 0;
+    }
+    if (callee === 'read') {
+      const pin = runtime.servoPinByVar[obj] ?? 13;
+      return runtime.servoAngles[pin] ?? 90;
+    }
+
+    // DHT
+    if (callee === 'readTemperature') return runtime.envInputs.temperatureC;
+    if (callee === 'readHumidity') return runtime.envInputs.humidityPct;
+
+    // OLED SSD1306
+    if (callee === 'begin') return true;
+    if (callee === 'clearDisplay') {
+      runtime.oledPending = [];
+      return 0;
+    }
+    if (callee === 'setTextSize') {
+      runtime.oledTextSize = Math.max(1, Number(args[0] ?? 1));
+      return 0;
+    }
+    if (callee === 'setTextColor') return 0;
+    if (callee === 'setCursor') {
+      runtime.oledCursorX = Number(args[0] ?? 0);
+      runtime.oledCursorY = Number(args[1] ?? 0);
+      return 0;
+    }
+    if (callee === 'print' || callee === 'println') {
+      const txt = args.map(formatPrintArg).join('');
+      runtime.oledPending.push({
+        type: 'text',
+        x: runtime.oledCursorX,
+        y: runtime.oledCursorY,
+        size: runtime.oledTextSize,
+        text: txt,
+      });
+      if (callee === 'println') {
+        runtime.oledCursorY += runtime.oledTextSize * 10;
+      }
+      return 0;
+    }
+    if (callee === 'drawRect' || callee === 'fillRect') {
+      runtime.oledPending.push({
+        type: callee === 'drawRect' ? 'rect' : 'fillRect',
+        x: Number(args[0] ?? 0),
+        y: Number(args[1] ?? 0),
+        w: Number(args[2] ?? 10),
+        h: Number(args[3] ?? 10),
+      });
+      return 0;
+    }
+    if (callee === 'drawCircle' || callee === 'fillCircle') {
+      runtime.oledPending.push({
+        type: callee === 'drawCircle' ? 'circle' : 'fillCircle',
+        x: Number(args[0] ?? 0),
+        y: Number(args[1] ?? 0),
+        r: Number(args[2] ?? 5),
+      });
+      return 0;
+    }
+    if (callee === 'drawLine') {
+      runtime.oledPending.push({
+        type: 'line',
+        x: Number(args[0] ?? 0),
+        y: Number(args[1] ?? 0),
+        x2: Number(args[2] ?? 10),
+        y2: Number(args[3] ?? 10),
+      });
+      return 0;
+    }
+    if (callee === 'display') {
+      runtime.oledDisplay = [...runtime.oledPending];
+      return 0;
+    }
+
+    // NeoPixel
+    if (callee === 'Color') {
+      const r = Math.max(0, Math.min(255, Math.round(Number(args[0] ?? 0))));
+      const g = Math.max(0, Math.min(255, Math.round(Number(args[1] ?? 0))));
+      const b = Math.max(0, Math.min(255, Math.round(Number(args[2] ?? 0))));
+      return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+    }
+    if (callee === 'setPixelColor') {
+      const pin = runtime.neopixelPinByVar[obj] ?? 26;
+      const idx = Number(args[0] ?? 0);
+      if (!runtime.neopixelBuffers[pin]) runtime.neopixelBuffers[pin] = Array(8).fill('#18181B');
+      let hex = '#18181B';
+      if (typeof args[1] === 'string') {
+        hex = args[1];
+      } else {
+        const r = Math.max(0, Math.min(255, Math.round(Number(args[1] ?? 0))));
+        const g = Math.max(0, Math.min(255, Math.round(Number(args[2] ?? 0))));
+        const b = Math.max(0, Math.min(255, Math.round(Number(args[3] ?? 0))));
+        hex = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+      }
+      if (idx >= 0 && idx < runtime.neopixelBuffers[pin].length) {
+        runtime.neopixelBuffers[pin][idx] = hex;
+      }
+      return 0;
+    }
+    if (callee === 'clear') {
+      const pin = runtime.neopixelPinByVar[obj] ?? 26;
+      const len = runtime.neopixelCountByVar[obj] ?? 8;
+      runtime.neopixelBuffers[pin] = Array(len).fill('#18181B');
+      return 0;
+    }
+    if (callee === 'show') {
+      const pin = runtime.neopixelPinByVar[obj] ?? 26;
+      if (runtime.neopixelBuffers[pin]) {
+        runtime.neopixelOutput[pin] = [...runtime.neopixelBuffers[pin]];
+      }
+      return 0;
+    }
+    if (callee === 'setBrightness') return 0;
+    if (callee === 'numPixels') return runtime.neopixelCountByVar[obj] ?? 8;
+  }
+
+  // Global Arduino/ESP32 functions
+  switch (callee) {
+    case 'pinMode': {
+      const pin = Number(args[0]);
+      const modeVal = Number(args[1]);
+      if (runtime.pins[pin]) {
+        runtime.pins[pin].mode =
+          modeVal === 1 ? 'OUTPUT' : modeVal === 2 ? 'INPUT_PULLUP' : 'INPUT';
+        if (modeVal === 2) runtime.pins[pin].digital = 1;
+      }
+      return 0;
+    }
+    case 'digitalWrite': {
+      const pin = Number(args[0]);
+      const val = Number(args[1]) ? 1 : 0;
+      if (runtime.pins[pin]) {
+        runtime.pins[pin].digital = val;
+        runtime.pins[pin].pwmDuty = val ? 255 : 0;
+      }
+      return 0;
+    }
+    case 'digitalRead': {
+      const pin = Number(args[0]);
+      const pState = runtime.pins[pin];
+      for (const comp of runtime.components) {
+        if (comp.type === 'button') {
+          const sigGpio = extractGpioNumber(comp.pinMap.sig);
+          if (sigGpio === pin) {
+            const pressed = Boolean(runtime.envInputs.buttonStates[comp.id]);
+            if (pState?.mode === 'INPUT_PULLUP') return pressed ? 0 : 1;
+            return pressed ? 1 : 0;
+          }
+        }
+        if (comp.type === 'pir') {
+          const outGpio = extractGpioNumber(comp.pinMap.out);
+          if (outGpio === pin) {
+            return runtime.envInputs.motionDetected ? 1 : 0;
+          }
+        }
+      }
+      return pState ? pState.digital : 0;
+    }
+    case 'analogRead': {
+      const pin = Number(args[0]);
+      for (const comp of runtime.components) {
+        if (comp.type === 'potentiometer') {
+          const sigGpio = extractGpioNumber(comp.pinMap.sig);
+          if (sigGpio === pin) {
+            return Math.round(runtime.envInputs.potValues[comp.id] ?? 2048);
+          }
+        }
+        if (comp.type === 'ldr') {
+          const aoGpio = extractGpioNumber(comp.pinMap.ao);
+          if (aoGpio === pin) {
+            return Math.round(Math.max(0, Math.min(4095, (runtime.envInputs.lightLux / 1000) * 4095)));
+          }
+        }
+      }
+      return 0;
+    }
+    case 'analogWrite': {
+      const pin = Number(args[0]);
+      const duty = Math.max(0, Math.min(255, Math.round(Number(args[1] ?? 0))));
+      if (runtime.pins[pin]) {
+        runtime.pins[pin].mode = 'PWM';
+        runtime.pins[pin].pwmDuty = duty;
+        runtime.pins[pin].digital = duty > 127 ? 1 : 0;
+      }
+      return 0;
+    }
+    case 'ledcSetup':
+      return 0;
+    case 'ledcAttachPin': {
+      const pin = Number(args[0]);
+      const ch = Number(args[1]);
+      runtime.ledcChannels[ch] = pin;
+      return 0;
+    }
+    case 'ledcWrite': {
+      const ch = Number(args[0]);
+      const duty = Math.max(0, Math.min(255, Math.round(Number(args[1] ?? 0))));
+      const pin = runtime.ledcChannels[ch];
+      if (pin !== undefined && runtime.pins[pin]) {
+        runtime.pins[pin].mode = 'PWM';
+        runtime.pins[pin].pwmDuty = duty;
+        runtime.pins[pin].digital = duty > 0 ? 1 : 0;
+      }
+      return 0;
+    }
+    case 'ledcWriteTone': {
+      const ch = Number(args[0]);
+      const freq = Math.max(0, Number(args[1] ?? 0));
+      const pin = runtime.ledcChannels[ch];
+      if (pin !== undefined && runtime.pins[pin]) {
+        runtime.pins[pin].toneFreq = freq;
+      }
+      runtime.buzzerFreq = freq;
+      runtime.buzzerUntilMs = freq > 0 ? runtime.elapsedMs + 5000 : 0;
+      return 0;
+    }
+    case 'tone': {
+      const pin = Number(args[0]);
+      const freq = Math.max(0, Number(args[1] ?? 440));
+      const dur = args[2] !== undefined ? Number(args[2]) : 5000;
+      if (runtime.pins[pin]) runtime.pins[pin].toneFreq = freq;
+      runtime.buzzerFreq = freq;
+      runtime.buzzerUntilMs = runtime.elapsedMs + dur;
+      return 0;
+    }
+    case 'noTone': {
+      const pin = Number(args[0]);
+      if (runtime.pins[pin]) runtime.pins[pin].toneFreq = 0;
+      runtime.buzzerFreq = 0;
+      runtime.buzzerUntilMs = 0;
+      return 0;
+    }
+    case 'pulseIn': {
+      // Simulate HC-SR04 echo pulse duration in microseconds (~58.2 us per cm)
+      return Math.round(runtime.envInputs.distanceCm * 58.2);
+    }
+    case 'delay': {
+      const ms = Math.max(0, Number(args[0] ?? 0));
+      runtime.waitUntilMs = runtime.elapsedMs + ms;
+      return '__YIELD_DELAY__';
+    }
+    case 'delayMicroseconds':
+      return 0;
+    case 'millis':
+      return Math.round(runtime.elapsedMs);
+    case 'micros':
+      return Math.round(runtime.elapsedMs * 1000);
+    case 'map': {
+      const [x, inMin, inMax, outMin, outMax] = args.map(Number);
+      if (inMax === inMin) return outMin;
+      return Math.round(((x - inMin) * (outMax - outMin)) / (inMax - inMin) + outMin);
+    }
+    case 'constrain': {
+      const [x, a, b] = args.map(Number);
+      return Math.max(a, Math.min(b, x));
+    }
+    case 'min':
+      return Math.min(Number(args[0]), Number(args[1]));
+    case 'max':
+      return Math.max(Number(args[0]), Number(args[1]));
+    case 'abs':
+      return Math.abs(Number(args[0]));
+    case 'sin':
+      return Math.sin(Number(args[0]));
+    case 'cos':
+      return Math.cos(Number(args[0]));
+    case 'sqrt':
+      return Math.sqrt(Math.max(0, Number(args[0])));
+    case 'pow':
+      return Math.pow(Number(args[0]), Number(args[1]));
+    case 'random': {
+      if (args.length === 1) return Math.floor(Math.random() * Number(args[0]));
+      const minV = Number(args[0]);
+      const maxV = Number(args[1]);
+      return Math.floor(minV + Math.random() * (maxV - minV));
+    }
+    case 'String':
+      return formatPrintArg(args[0] ?? '');
+    default: {
+      // User-defined helper function
+      const fn = runtime.ast.functions.get(callee);
+      if (fn) {
+        const local = new Map<string, any>();
+        fn.params.forEach((p, idx) => local.set(p, args[idx] ?? 0));
+        return execFnSync(runtime, fn.body, local);
+      }
+      return 0;
+    }
+  }
+}
+
+function execFnSync(runtime: SimulatorRuntime, stmt: StmtNode, scope: Map<string, any>): any {
+  const scopes = [scope];
+  const runStmt = (s: StmtNode): { ret?: boolean; val?: any } => {
+    switch (s.kind) {
+      case 'empty':
+        return {};
+      case 'block': {
+        for (const inner of s.body) {
+          const r = runStmt(inner);
+          if (r.ret) return r;
+        }
+        return {};
+      }
+      case 'varDecl': {
+        scope.set(s.name, s.init ? evalExpr(runtime, s.init, scopes, s.name) : 0);
+        return {};
+      }
+      case 'expr': {
+        evalExpr(runtime, s.expr, scopes);
+        return {};
+      }
+      case 'return':
+        return { ret: true, val: s.arg ? evalExpr(runtime, s.arg, scopes) : 0 };
+      case 'if': {
+        if (evalExpr(runtime, s.test, scopes)) return runStmt(s.cons);
+        if (s.alt) return runStmt(s.alt);
+        return {};
+      }
+      case 'for': {
+        if (s.init) runStmt(s.init);
+        let guard = 0;
+        while ((!s.test || evalExpr(runtime, s.test, scopes)) && guard++ < 500) {
+          const r = runStmt(s.body);
+          if (r.ret) return r;
+          if (s.update) evalExpr(runtime, s.update, scopes);
+        }
+        return {};
+      }
+      case 'while': {
+        let guard = 0;
+        while (evalExpr(runtime, s.test, scopes) && guard++ < 500) {
+          const r = runStmt(s.body);
+          if (r.ret) return r;
+        }
+        return {};
+      }
+      default:
+        return {};
+    }
+  };
+  return runStmt(stmt).val ?? 0;
+}
+
+export function stepSimulation(
+  runtime: SimulatorRuntime,
+  dtMs: number,
+  envInputs?: EnvironmentInputs,
+): SimulationState {
+  if (envInputs) runtime.envInputs = envInputs;
+  runtime.elapsedMs += dtMs;
+
+  if (runtime.buzzerUntilMs > 0 && runtime.elapsedMs >= runtime.buzzerUntilMs) {
+    runtime.buzzerFreq = 0;
+    runtime.buzzerUntilMs = 0;
+  }
+
+  if (runtime.phase === 'error') {
+    return snapshotState(runtime);
+  }
+
+  let opsBudget = 2500;
+
+  while (opsBudget > 0 && runtime.elapsedMs >= runtime.waitUntilMs) {
+    if (runtime.stack.length === 0) {
+      if (runtime.phase === 'setup') {
+        runtime.phase = 'loop';
+      }
+      const loopFn = runtime.ast.functions.get('loop');
+      if (!loopFn) break;
+      runtime.stack.push({
+        kind: 'block',
+        stmts: getBlockStmts(loopFn.body),
+        index: 0,
+        scope: new Map(),
+      });
+      // Prevent tight spin if loop() has zero delay()
+      if (opsBudget < 2000) break;
+    }
+
+    const top = runtime.stack[runtime.stack.length - 1];
+    const scopes = runtime.stack.map((f) => f.scope);
+
+    if (top.kind === 'block') {
+      const idx = top.index ?? 0;
+      const stmts = top.stmts ?? [];
+      if (idx >= stmts.length) {
+        runtime.stack.pop();
+        continue;
+      }
+      const stmt = stmts[idx];
+      top.index = idx + 1;
+      opsBudget--;
+
+      try {
+        const yielded = dispatchStatement(runtime, stmt, scopes, top.scope);
+        if (yielded) break;
+      } catch (err: any) {
+        runtime.phase = 'error';
+        runtime.error = err?.message || 'Runtime execution error';
+        break;
+      }
+    } else if (top.kind === 'for') {
+      const forStmt = top.stmt as Extract<StmtNode, { kind: 'for' }>;
+      opsBudget--;
+      if (top.forPhase === 'init') {
+        if (forStmt.init) dispatchStatement(runtime, forStmt.init, scopes, top.scope);
+        top.forPhase = 'test';
+      } else if (top.forPhase === 'test') {
+        const cond = forStmt.test ? Boolean(evalExpr(runtime, forStmt.test, scopes)) : true;
+        if (!cond) {
+          runtime.stack.pop();
+        } else {
+          top.forPhase = 'update';
+          runtime.stack.push({
+            kind: 'block',
+            stmts: getBlockStmts(forStmt.body),
+            index: 0,
+            scope: new Map(),
+          });
+        }
+      } else if (top.forPhase === 'update') {
+        if (forStmt.update) evalExpr(runtime, forStmt.update, scopes);
+        top.forPhase = 'test';
+      }
+    } else if (top.kind === 'while') {
+      const whileStmt = top.stmt as Extract<StmtNode, { kind: 'while' }>;
+      opsBudget--;
+      const cond = Boolean(evalExpr(runtime, whileStmt.test, scopes));
+      if (!cond) {
+        runtime.stack.pop();
+      } else {
+        runtime.stack.push({
+          kind: 'block',
+          stmts: getBlockStmts(whileStmt.body),
+          index: 0,
+          scope: new Map(),
+        });
+      }
+    }
+  }
+
+  return snapshotState(runtime);
+}
+
+function dispatchStatement(
+  runtime: SimulatorRuntime,
+  stmt: StmtNode,
+  scopes: Map<string, any>[],
+  currentScope: Map<string, any>,
+): boolean {
+  switch (stmt.kind) {
+    case 'empty':
+      return false;
+    case 'block':
+      runtime.stack.push({
+        kind: 'block',
+        stmts: stmt.body,
+        index: 0,
+        scope: new Map(),
+      });
+      return false;
+    case 'varDecl':
+      if (stmt.arrayInit) {
+        currentScope.set(stmt.name, stmt.arrayInit.map((e) => evalExpr(runtime, e, scopes)));
+      } else {
+        currentScope.set(stmt.name, stmt.init ? evalExpr(runtime, stmt.init, scopes, stmt.name) : 0);
+      }
+      return false;
+    case 'expr': {
+      const res = evalExpr(runtime, stmt.expr, scopes);
+      return res === '__YIELD_DELAY__';
+    }
+    case 'if': {
+      const cond = Boolean(evalExpr(runtime, stmt.test, scopes));
+      if (cond) {
+        runtime.stack.push({
+          kind: 'block',
+          stmts: getBlockStmts(stmt.cons),
+          index: 0,
+          scope: new Map(),
+        });
+      } else if (stmt.alt) {
+        runtime.stack.push({
+          kind: 'block',
+          stmts: getBlockStmts(stmt.alt),
+          index: 0,
+          scope: new Map(),
+        });
+      }
+      return false;
+    }
+    case 'for':
+      runtime.stack.push({
+        kind: 'for',
+        stmt,
+        forPhase: 'init',
+        scope: new Map(),
+      });
+      return false;
+    case 'while':
+      runtime.stack.push({
+        kind: 'while',
+        stmt,
+        scope: new Map(),
+      });
+      return false;
+    case 'break': {
+      while (runtime.stack.length > 0) {
+        const popped = runtime.stack.pop();
+        if (popped?.kind === 'for' || popped?.kind === 'while') break;
+      }
+      return false;
+    }
+    case 'continue': {
+      while (runtime.stack.length > 0) {
+        const peeked = runtime.stack[runtime.stack.length - 1];
+        if (peeked.kind === 'for' || peeked.kind === 'while') break;
+        runtime.stack.pop();
+      }
+      return false;
+    }
+    case 'return':
+      runtime.stack.length = 0;
+      return false;
+  }
+}
+
+function snapshotState(runtime: SimulatorRuntime): SimulationState {
+  const pinsCopy: Record<number, PinRuntimeState> = {};
+  for (const [k, v] of Object.entries(runtime.pins)) {
+    pinsCopy[Number(k)] = { ...v };
+  }
+  return {
+    running: runtime.phase !== 'error',
+    elapsedMs: Math.round(runtime.elapsedMs),
+    pins: pinsCopy,
+    serialLogs: [...runtime.serialLogs],
+    oledCommands: [...runtime.oledDisplay],
+    lcdLines: [runtime.lcdLines[0], runtime.lcdLines[1]],
+    servoAngles: { ...runtime.servoAngles },
+    neopixelColors: { ...runtime.neopixelOutput },
+    buzzerFreq: runtime.buzzerFreq,
+    error: runtime.error,
+  };
+}

@@ -1,0 +1,290 @@
+'use client';
+
+import React from 'react';
+import { ESP32_PINS, findPinByLabel } from '@/lib/esp32Pinout';
+import { Language, PlacedComponent, SelectionTarget, SimulationState } from '@/lib/types';
+
+interface PinoutPanelProps {
+  lang: Language;
+  boardPresent: boolean;
+  simState: SimulationState;
+  components: PlacedComponent[];
+  selection: SelectionTarget;
+  onSelect: (target: SelectionTarget, focusCamera?: boolean) => void;
+}
+
+export default function PinoutPanel({
+  lang,
+  boardPresent,
+  simState,
+  components,
+  selection,
+  onSelect,
+}: PinoutPanelProps) {
+  const leftPins = ESP32_PINS.filter((p) => p.side === 'left');
+  const rightPins = ESP32_PINS.filter((p) => p.side === 'right');
+
+  const wiredTo = new Map<string, string[]>();
+  for (const c of components) {
+    for (const [key, pinLabel] of Object.entries(c.pinMap)) {
+      if (!pinLabel) continue;
+      const list = wiredTo.get(pinLabel) ?? [];
+      list.push(`${c.label} (${key})`);
+      wiredTo.set(pinLabel, list);
+    }
+  }
+
+  // Vector SVG Schematic layout coordinates
+  const svgW = 400;
+  const svgH = Math.max(220, 40 + components.length * 44);
+  const mcuX = 22;
+  const mcuY = 26;
+  const mcuW = 104;
+  const mcuH = svgH - 52;
+
+  return (
+    <div className="flex flex-col h-full gap-4 overflow-y-auto pr-0.5">
+      <div className="text-xs text-stone-600 leading-relaxed">
+        {lang === 'th'
+          ? 'ผังวงจรเวกเตอร์ SVG คมชัดทุกระดับการซูม (คลิกสายไฟหรืออุปกรณ์เพื่อโฟกัส) — ESP32 ใช้แรงดันลอจิก 3.3V ทุกขา GPIO'
+          : 'Vector SVG wiring schematic & pinout callouts (click any wire or node to focus in 3D) — all ESP32 GPIOs use 3.3V logic.'}
+      </div>
+
+      {/* Crisp Vector SVG Circuit Schematic & Leader Lines */}
+      <div className="rounded-xl border border-[#E5E0D5] bg-white p-2.5">
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-[11px] font-semibold text-stone-800">
+            {lang === 'th' ? 'ผังการเชื่อมต่อสายสัญญาณ (Vector SVG)' : 'Vector SVG Schematic & Leader Lines'}
+          </span>
+          <span className="text-[10px] font-mono text-stone-400">
+            {boardPresent ? 'ESP32 DevKit V1' : 'No MCU'}
+          </span>
+        </div>
+
+        <svg
+          viewBox={`0 0 ${svgW} ${svgH}`}
+          className="w-full h-auto rounded-lg bg-[#FAF8F3] border border-[#EFECE3]"
+          role="img"
+          aria-label="Circuit Schematic Diagram"
+        >
+          <defs>
+            <pattern id="schemGrid" width="16" height="16" patternUnits="userSpaceOnUse">
+              <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#E5E0D5" strokeWidth="0.6" />
+            </pattern>
+          </defs>
+          <rect width={svgW} height={svgH} fill="url(#schemGrid)" />
+
+          {/* ESP32 Vector Outline */}
+          {boardPresent && (
+            <g
+              onClick={() => onSelect({ kind: 'esp32' }, true)}
+              className="cursor-pointer"
+            >
+              <rect
+                x={mcuX}
+                y={mcuY}
+                width={mcuW}
+                height={mcuH}
+                rx={6}
+                fill="#24262e"
+                stroke={selection?.kind === 'esp32' ? '#EA580C' : '#475569'}
+                strokeWidth={selection?.kind === 'esp32' ? 2.2 : 1.2}
+              />
+              <rect
+                x={mcuX + 18}
+                y={mcuY + 12}
+                width={mcuW - 36}
+                height={42}
+                rx={3}
+                fill="#d3d2cc"
+                stroke="#64748B"
+                strokeWidth={0.8}
+              />
+              <text
+                x={mcuX + mcuW / 2}
+                y={mcuY + 37}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="700"
+                fill="#1e293b"
+                fontFamily="monospace"
+              >
+                ESP32
+              </text>
+              <text
+                x={mcuX + mcuW / 2}
+                y={mcuY + mcuH - 12}
+                textAnchor="middle"
+                fontSize="8.5"
+                fontWeight="600"
+                fill="#94a3b8"
+                fontFamily="monospace"
+              >
+                WROOM-32
+              </text>
+            </g>
+          )}
+
+          {/* Component Blocks + Vector Leader Wires */}
+          {components.map((comp, idx) => {
+            const boxX = 258;
+            const boxY = 26 + idx * 42;
+            const boxW = 122;
+            const boxH = 32;
+            const isCompSel = selection?.kind === 'comp' && selection.id === comp.id;
+            const pins = Object.entries(comp.pinMap).filter(([, v]) => Boolean(v));
+
+            return (
+              <g key={comp.id}>
+                {boardPresent &&
+                  pins.map(([pinKey, espPin], pIdx) => {
+                    const pinMeta = findPinByLabel(espPin);
+                    const strokeCol =
+                      pinKey === 'gnd' || pinKey === 'cathode'
+                        ? '#1e293b'
+                        : pinKey === 'vcc'
+                          ? '#dc2626'
+                          : pinMeta?.defaultColor || '#EA580C';
+                    const startX = mcuX + mcuW;
+                    const startY = Math.min(
+                      mcuY + mcuH - 16,
+                      mcuY + 24 + ((pinMeta?.index ?? pIdx) * (mcuH - 44)) / 14,
+                    );
+                    const endX = boxX;
+                    const endY = boxY + 9 + pIdx * Math.min(8, 18 / Math.max(1, pins.length));
+                    const isWireSel =
+                      selection?.kind === 'wire' &&
+                      selection.compId === comp.id &&
+                      selection.pinKey === pinKey;
+                    const midX = (startX + endX) / 2 + (pIdx - 1) * 7;
+
+                    return (
+                      <g
+                        key={`${comp.id}-${pinKey}`}
+                        onClick={() =>
+                          onSelect({ kind: 'wire', compId: comp.id, pinKey }, true)
+                        }
+                        className="cursor-pointer"
+                      >
+                        <path
+                          d={`M ${startX} ${startY} C ${midX} ${startY}, ${midX} ${endY}, ${endX} ${endY}`}
+                          fill="none"
+                          stroke={isWireSel ? '#EA580C' : strokeCol}
+                          strokeWidth={isWireSel ? 2.6 : 1.5}
+                          strokeOpacity={isWireSel ? 1 : 0.85}
+                        />
+                        <circle cx={startX} cy={startY} r={2.4} fill={strokeCol} />
+                        <circle cx={endX} cy={endY} r={2.4} fill={strokeCol} />
+                        <text
+                          x={startX + 4}
+                          y={startY - 3}
+                          fontSize="7.5"
+                          fontWeight="700"
+                          fill="#334155"
+                          fontFamily="monospace"
+                        >
+                          {espPin}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                <g
+                  onClick={() => onSelect({ kind: 'comp', id: comp.id }, true)}
+                  className="cursor-pointer"
+                >
+                  <rect
+                    x={boxX}
+                    y={boxY}
+                    width={boxW}
+                    height={boxH}
+                    rx={5}
+                    fill="#ffffff"
+                    stroke={isCompSel ? '#EA580C' : '#cbd5e1'}
+                    strokeWidth={isCompSel ? 2 : 1.1}
+                  />
+                  <text
+                    x={boxX + 8}
+                    y={boxY + 13}
+                    fontSize="9.5"
+                    fontWeight="700"
+                    fill="#1c1917"
+                  >
+                    {comp.label.slice(0, 18)}
+                  </text>
+                  <text
+                    x={boxX + 8}
+                    y={boxY + 25}
+                    fontSize="8"
+                    fill="#64748b"
+                    fontFamily="monospace"
+                  >
+                    {pins.length > 0
+                      ? pins.map(([k, v]) => `${k}:${v}`).join(' ').slice(0, 22)
+                      : comp.type}
+                  </text>
+                </g>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Live Pinout Matrix */}
+      <div className="grid grid-cols-2 gap-2">
+        {[
+          { title: lang === 'th' ? 'แถวซ้าย (15 ขา)' : 'Left Header', pins: leftPins },
+          { title: lang === 'th' ? 'แถวขวา (15 ขา)' : 'Right Header', pins: rightPins },
+        ].map((col) => (
+          <div key={col.title} className="rounded-xl border border-[#E5E0D5] bg-white overflow-hidden">
+            <div className="px-2.5 py-1.5 bg-[#F5F2EA] border-b border-[#E5E0D5] text-[11px] font-semibold text-stone-700">
+              {col.title}
+            </div>
+            <div className="divide-y divide-[#F0ECE1]">
+              {col.pins.map((pin) => {
+                const live = pin.gpio !== null ? simState.pins[pin.gpio] : undefined;
+                const isHigh = live?.digital === 1;
+                const conn = wiredTo.get(pin.label);
+                return (
+                  <div
+                    key={`${pin.side}-${pin.index}`}
+                    className="flex items-center justify-between px-2.5 py-1.5 text-[11px] gap-1"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-semibold text-stone-900">{pin.label}</span>
+                        {pin.gpio !== null && (
+                          <span className="text-[10px] text-stone-400 font-mono">
+                            {pin.adc || pin.notes || `IO${pin.gpio}`}
+                          </span>
+                        )}
+                      </div>
+                      {conn && (
+                        <div className="text-[10px] text-[#EA580C] truncate">{conn.join(', ')}</div>
+                      )}
+                    </div>
+                    {pin.gpio !== null ? (
+                      <span
+                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                          isHigh
+                            ? 'bg-emerald-100 text-emerald-800 font-semibold'
+                            : 'bg-stone-100 text-stone-500'
+                        }`}
+                      >
+                        {isHigh ? 'HIGH' : 'LOW'}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[10px] text-stone-400 shrink-0">
+                        {pin.role.toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
