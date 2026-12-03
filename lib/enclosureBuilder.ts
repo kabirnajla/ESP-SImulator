@@ -91,27 +91,36 @@ export function computeAutoFitEnclosurePatch(
     const bRad = (boardPose.rotationDeg * Math.PI) / 180;
     const bCos = Math.abs(Math.cos(bRad));
     const bSin = Math.abs(Math.sin(bRad));
-    const espEffW = ESP32_BOARD_DIMS.widthMm * bCos + ESP32_BOARD_DIMS.lengthMm * bSin;
-    const espEffL = ESP32_BOARD_DIMS.widthMm * bSin + ESP32_BOARD_DIMS.lengthMm * bCos;
+    const bLen = boardPose.standVertical
+      ? Math.max(12, ESP32_BOARD_DIMS.totalHeightMm)
+      : ESP32_BOARD_DIMS.lengthMm;
+    const espEffW = ESP32_BOARD_DIMS.widthMm * bCos + bLen * bSin;
+    const espEffL = ESP32_BOARD_DIMS.widthMm * bSin + bLen * bCos;
     minX = boardPose.xMm - espEffW / 2 - sideClear;
     maxX = boardPose.xMm + espEffW / 2 + sideClear;
     minZ = boardPose.zMm - espEffL / 2 - sideClear;
     maxZ = boardPose.zMm + espEffL / 2 + sideClear;
+    if (boardPose.standVertical) {
+      maxCompH = Math.max(maxCompH, ESP32_BOARD_DIMS.lengthMm);
+    }
   }
 
   for (const comp of components) {
     const spec = COMPONENT_CATALOG[comp.type];
+    if (spec.category === 'prop') continue;
     const rad = (comp.rotationDeg * Math.PI) / 180;
     const cos = Math.abs(Math.cos(rad));
     const sin = Math.abs(Math.sin(rad));
-    const effW = spec.footprintMm.width * cos + spec.footprintMm.length * sin;
-    const effL = spec.footprintMm.width * sin + spec.footprintMm.length * cos;
+    const effLen = comp.standVertical ? Math.max(8, spec.footprintMm.height) : spec.footprintMm.length;
+    const effH = comp.standVertical ? spec.footprintMm.length : spec.footprintMm.height;
+    const effW = spec.footprintMm.width * cos + effLen * sin;
+    const effL = spec.footprintMm.width * sin + effLen * cos;
 
     minX = Math.min(minX, comp.xMm - effW / 2 - sideClear);
     maxX = Math.max(maxX, comp.xMm + effW / 2 + sideClear);
     minZ = Math.min(minZ, comp.zMm - effL / 2 - sideClear);
     maxZ = Math.max(maxZ, comp.zMm + effL / 2 + sideClear);
-    maxCompH = Math.max(maxCompH, spec.footprintMm.height + comp.yMm + 4);
+    maxCompH = Math.max(maxCompH, effH + comp.yMm + 4);
   }
 
   if (!Number.isFinite(minX)) {
@@ -563,6 +572,7 @@ function buildPrintableMountsGeometry(
   if (config.includeComponentBrackets) {
     for (const comp of components) {
       const spec = COMPONENT_CATALOG[comp.type];
+      if (spec.category === 'prop') continue;
       const cx = comp.xMm - bounds.centerXMm;
       const cz = comp.zMm - bounds.centerZMm;
       const rad = (comp.rotationDeg * Math.PI) / 180;
@@ -1108,7 +1118,7 @@ export function buildEnclosureGeometries(
     if (config.autoComponentCutouts) {
       for (const comp of components) {
         const spec = COMPONENT_CATALOG[comp.type];
-        if (!spec.cutoutHint) continue;
+        if (spec.category === 'prop' || !spec.cutoutHint) continue;
 
         const lx = comp.xMm - bounds.centerXMm;
         const lz = comp.zMm - bounds.centerZMm;

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import * as THREE from 'three';
 import {
@@ -19,13 +19,20 @@ import {
   X,
   Crosshair,
   Trash2,
+  PanelRightClose,
+  PanelRightOpen,
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
+  Eye,
+  Info,
 } from 'lucide-react';
 import type { CameraPreset, InteractionTool, WireEndpoint } from './Workbench3D';
 import CodeSimulatorPanel from './CodeSimulatorPanel';
 import ComponentBuilderPanel from './ComponentBuilderPanel';
 import EnclosureCadPanel from './EnclosureCadPanel';
 import PinoutPanel from './PinoutPanel';
-import { COMPONENT_CATALOG, ESP32_BOARD_DIMS } from '@/lib/esp32Pinout';
+import { COMPONENT_CATALOG } from '@/lib/esp32Pinout';
 import {
   BuiltEnclosureGeometries,
   DEFAULT_ENCLOSURE_CONFIG,
@@ -35,11 +42,14 @@ import type { JumperWireMeta } from '@/lib/esp32Model';
 import {
   areWireEndpointsEqual,
   clampEnclosureConfigToHardware,
+  compute3DSpatialSensorReadings,
   connectAnyWire,
   disconnectComponentWire,
   disconnectExtraWire,
   findNonOverlappingSpawn,
-  getRotatedHalfExtents,
+  getComponentFootprint,
+  getEsp32Footprint,
+  isPropComponent,
   reconnectExtraWireEndpoint,
   reconnectWireEndpoint,
   resolveNonOverlappingPose,
@@ -52,6 +62,13 @@ import {
   stepSimulation,
 } from '@/lib/simulatorEngine';
 import { exportPartsToBinaryStl, triggerStlDownload } from '@/lib/stlExporter';
+import {
+  buildSmartInsertForComponent,
+  generateCircuitStarterSketch,
+  insertAtCursor,
+  smartInsertIntoSketch,
+  SmartInsertSpec,
+} from '@/lib/codeGenerator';
 import { DEFAULT_FREEFORM_CODE, STARTER_PRESETS } from '@/lib/templates';
 import {
   BoardPose,
@@ -99,6 +116,14 @@ export default function Esp32StudioApp() {
   const [interactionTool, setInteractionTool] = useState<InteractionTool>('move');
   const [pendingWireFrom, setPendingWireFrom] = useState<WireEndpoint | null>(null);
   const [presetsOpen, setPresetsOpen] = useState<boolean>(false);
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState<boolean>(false);
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(460);
+  const [bottomDockCollapsed, setBottomDockCollapsed] = useState<boolean>(false);
+  const [inspectSubparts, setInspectSubparts] = useState<boolean>(false);
+  const [highlightedPinLabel, setHighlightedPinLabel] = useState<string | null>(null);
+  const [highlightedCompId, setHighlightedCompId] = useState<string | null>(null);
+  const [codeFeedback, setCodeFeedback] = useState<string | null>(null);
+  const [boardInfoOpen, setBoardInfoOpen] = useState<boolean>(false);
 
   const [enclosureConfig, setEnclosureConfig] = useState<EnclosureConfig>(() =>
     clampEnclosureConfigToHardware(
@@ -128,9 +153,29 @@ export default function Esp32StudioApp() {
     distanceCm: 35,
     lightLux: 450,
     motionDetected: false,
+    radarDetected: false,
+    waterLevelPct: 25,
     potValues: {},
     buttonStates: {},
   });
+
+  const spatialSensorInfo = useMemo(
+    () => compute3DSpatialSensorReadings(components),
+    [components],
+  );
+
+  const effectiveEnvInputs = useMemo<EnvironmentInputs>(() => {
+    if (!spatialSensorInfo.hasProps) return envInputs;
+    return {
+      ...envInputs,
+      distanceCm:
+        spatialSensorInfo.ultrasonicCm !== null
+          ? spatialSensorInfo.ultrasonicCm
+          : envInputs.distanceCm,
+      radarDetected: spatialSensorInfo.radarDetected || Boolean(envInputs.radarDetected),
+      motionDetected: spatialSensorInfo.pirDetected || envInputs.motionDetected,
+    };
+  }, [envInputs, spatialSensorInfo]);
 
   const [cameraPresetTrigger, setCameraPresetTrigger] = useState<{
     preset: CameraPreset;
@@ -143,13 +188,15 @@ export default function Esp32StudioApp() {
   } | null>(null);
 
   const runtimeRef = useRef<SimulatorRuntime | null>(null);
-  const envInputsRef = useRef(envInputs);
+  const envInputsRef = useRef(effectiveEnvInputs);
   useEffect(() => {
-    envInputsRef.current = envInputs;
-  }, [envInputs]);
+    envInputsRef.current = effectiveEnvInputs;
+  }, [effectiveEnvInputs]);
 
   const builtEnclosureRef = useRef<BuiltEnclosureGeometries | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const editorCursorRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const feedbackTimerRef = useRef<number | null>(null);
 
   const workspaceMode: WorkspaceMode =
     activeSection === 'enclosure' ? 'enclosure' : 'simulator';
@@ -252,7 +299,22 @@ export default function Esp32StudioApp() {
   }, [muted]);
 
   useEffect(() => {
-    return () => piezoSynth.dispose();
+    return () => {
+      piezoSynth.dispose();
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showCodeFeedback = useCallback((message: string) => {
+    setCodeFeedback(message);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setCodeFeedback(null);
+    }, 2400);
   }, []);
 
   const triggerFocus = useCallback((target: SelectionTarget) => {
@@ -262,28 +324,50 @@ export default function Esp32StudioApp() {
   const handleSelect = useCallback(
     (target: SelectionTarget, focusCamera = false) => {
       setSelection(target);
-      if (target && activeSection === 'simulator') {
-        setActiveSection('components');
-      }
       if (focusCamera) {
         triggerFocus(target);
       }
     },
-    [activeSection, triggerFocus],
+    [triggerFocus],
   );
 
-  const handleDeleteSelected = useCallback(() => {
-    if (!selection) return;
-    if (selection.kind === 'wire') {
+  const handleStartResizeRightPanel = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = rightPanelWidth;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: PointerEvent) => {
+        const delta = startX - ev.clientX;
+        const maxW = Math.min(720, Math.max(420, window.innerWidth - 360));
+        setRightPanelWidth(Math.max(320, Math.min(maxW, Math.round(startW + delta))));
+      };
+      const onUp = () => {
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [rightPanelWidth],
+  );
+
+  const handleDeleteTarget = useCallback((target: SelectionTarget) => {
+    if (!target) return;
+    if (target.kind === 'wire') {
       setComponents((prev) =>
-        disconnectComponentWire(prev, selection.compId, selection.pinKey),
+        disconnectComponentWire(prev, target.compId, target.pinKey),
       );
       setSelection(null);
-    } else if (selection.kind === 'extra_wire') {
-      setExtraWires((prev) => disconnectExtraWire(prev, selection.id));
+    } else if (target.kind === 'extra_wire') {
+      setExtraWires((prev) => disconnectExtraWire(prev, target.id));
       setSelection(null);
-    } else if (selection.kind === 'comp') {
-      const removedId = selection.id;
+    } else if (target.kind === 'comp') {
+      const removedId = target.id;
       setComponents((prev) => prev.filter((c) => c.id !== removedId));
       setExtraWires((prev) =>
         prev.filter(
@@ -294,23 +378,81 @@ export default function Esp32StudioApp() {
       );
       setPendingWireFrom(null);
       setSelection(null);
-    } else if (selection.kind === 'esp32') {
+    } else if (target.kind === 'esp32') {
       setBoardPresent(false);
       setExtraWires((prev) =>
         prev.filter((w) => w.from.kind !== 'esp32' && w.to.kind !== 'esp32'),
       );
       setPendingWireFrom(null);
       setSelection(null);
-    } else if (selection.kind === 'enclosure') {
+    } else if (target.kind === 'enclosure') {
       setShowEnclosureInSim(false);
       setSelection(null);
     }
-  }, [selection]);
+  }, []);
 
-  // Delete / Backspace keyboard shortcut outside editable controls
+  const handleDeleteSelected = useCallback(() => {
+    handleDeleteTarget(selection);
+  }, [selection, handleDeleteTarget]);
+
+  const handleSmartInsertCode = useCallback(
+    (spec: SmartInsertSpec) => {
+      setCode((prev) => smartInsertIntoSketch(prev, spec));
+      setRightPanelCollapsed(false);
+      setActiveSection('simulator');
+      showCodeFeedback(
+        lang === 'th' ? `แทรกโค้ด: ${spec.summaryTh}` : `Inserted: ${spec.summaryEn}`,
+      );
+    },
+    [lang, showCodeFeedback],
+  );
+
+  const handleCursorInsertCode = useCallback(
+    (snippet: string, label: string) => {
+      setCode((prev) => {
+        const cur = editorCursorRef.current;
+        const pos =
+          cur.start === 0 && cur.end === 0
+            ? { start: prev.length, end: prev.length }
+            : cur;
+        const res = insertAtCursor(prev, snippet, pos.start, pos.end);
+        editorCursorRef.current = { start: res.cursor, end: res.cursor };
+        return res.code;
+      });
+      setRightPanelCollapsed(false);
+      setActiveSection('simulator');
+      showCodeFeedback(
+        lang === 'th' ? `แทรกตรงเคอร์เซอร์: ${label}` : `Inserted at cursor: ${label}`,
+      );
+    },
+    [lang, showCodeFeedback],
+  );
+
+  const handleSmartInsertComponent = useCallback(
+    (comp: PlacedComponent) => {
+      const spec = buildSmartInsertForComponent(comp, components, extraWires);
+      handleSmartInsertCode(spec);
+    },
+    [components, extraWires, handleSmartInsertCode],
+  );
+
+  const handleAutoGenerateSketch = useCallback(() => {
+    setIsRunning(false);
+    piezoSynth.stop();
+    runtimeRef.current = null;
+    setSimState(createInitialSimulationState());
+    const generated = generateCircuitStarterSketch(components, extraWires, lang);
+    setCode(generated);
+    showCodeFeedback(
+      lang === 'th'
+        ? 'สร้างโค้ดอัตโนมัติจากวงจรปัจจุบันแล้ว'
+        : 'Generated starter sketch from current circuit',
+    );
+  }, [components, extraWires, lang, showCodeFeedback]);
+
+  // Delete / Backspace + H (toggle bottom dock) keyboard shortcuts outside editable controls
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       const el = e.target as HTMLElement | null;
       if (
         el &&
@@ -321,6 +463,12 @@ export default function Esp32StudioApp() {
       ) {
         return;
       }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyH') {
+        e.preventDefault();
+        setBottomDockCollapsed((prev) => !prev);
+        return;
+      }
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       if (selection) {
         e.preventDefault();
         handleDeleteSelected();
@@ -394,6 +542,7 @@ export default function Esp32StudioApp() {
         ),
       );
       setPresetsOpen(false);
+      triggerCamera('iso');
       return;
     }
 
@@ -418,6 +567,7 @@ export default function Esp32StudioApp() {
       ),
     );
     setPresetsOpen(false);
+    triggerCamera('iso');
   };
 
   const handleAddComponent = (type: ComponentType) => {
@@ -432,7 +582,9 @@ export default function Esp32StudioApp() {
 
     const pinMap: Record<string, string> = {};
     for (const p of spec.pins) {
-      pinMap[p.key] = String(p.defaultGpio ?? 'D4');
+      if (p.defaultGpio !== undefined) {
+        pinMap[p.key] = String(p.defaultGpio);
+      }
     }
 
     const newComp: PlacedComponent = {
@@ -458,11 +610,7 @@ export default function Esp32StudioApp() {
 
   const handleUpdateBoardPose = useCallback(
     (nextPose: BoardPose) => {
-      const { halfW, halfL } = getRotatedHalfExtents(
-        ESP32_BOARD_DIMS.widthMm,
-        ESP32_BOARD_DIMS.lengthMm,
-        nextPose.rotationDeg,
-      );
+      const { halfW, halfL } = getEsp32Footprint(nextPose);
       const resolved = resolveNonOverlappingPose({
         movingId: '__esp32__',
         targetX: nextPose.xMm,
@@ -493,18 +641,20 @@ export default function Esp32StudioApp() {
         let nextX = patch.xMm ?? current.xMm;
         let nextZ = patch.zMm ?? current.zMm;
         const nextRot = patch.rotationDeg ?? current.rotationDeg;
+        const nextVertical =
+          patch.standVertical !== undefined ? patch.standVertical : current.standVertical;
 
         if (
           patch.xMm !== undefined ||
           patch.zMm !== undefined ||
-          patch.rotationDeg !== undefined
+          patch.rotationDeg !== undefined ||
+          patch.standVertical !== undefined
         ) {
-          const spec = COMPONENT_CATALOG[current.type];
-          const { halfW, halfL } = getRotatedHalfExtents(
-            spec.footprintMm.width,
-            spec.footprintMm.length,
-            nextRot,
-          );
+          const { halfW, halfL } = getComponentFootprint({
+            ...current,
+            rotationDeg: nextRot,
+            standVertical: nextVertical,
+          });
           const resolved = resolveNonOverlappingPose({
             movingId: id,
             targetX: nextX,
@@ -516,14 +666,24 @@ export default function Esp32StudioApp() {
             boardPose,
             boardPresent,
             components: prev,
-            enclosureConfig: enclosureActive ? enclosureConfig : null,
+            enclosureConfig:
+              enclosureActive && !isPropComponent(current.type) ? enclosureConfig : null,
           });
           nextX = resolved.xMm;
           nextZ = resolved.zMm;
         }
 
         const nextList = prev.map((c) =>
-          c.id === id ? { ...c, ...patch, xMm: nextX, zMm: nextZ, rotationDeg: nextRot } : c,
+          c.id === id
+            ? {
+                ...c,
+                ...patch,
+                xMm: nextX,
+                zMm: nextZ,
+                rotationDeg: nextRot,
+                standVertical: nextVertical,
+              }
+            : c,
         );
         setEnclosureConfig((cfg) =>
           clampEnclosureConfigToHardware(cfg, boardPose, boardPresent, nextList),
@@ -910,7 +1070,7 @@ export default function Esp32StudioApp() {
         >
           {/* Floating Top Bar Inside Stage */}
           <div className="pointer-events-none absolute top-4 left-4 right-4 flex items-start justify-between gap-4 z-10">
-            <div className="max-w-md pointer-events-auto">
+            <div className="max-w-md pointer-events-auto relative">
               <input
                 type="text"
                 aria-label="Project Name"
@@ -918,12 +1078,76 @@ export default function Esp32StudioApp() {
                 onChange={(e) => setProjectName(e.target.value)}
                 className="bg-transparent text-base sm:text-lg font-bold text-stone-900 leading-tight focus:outline-none focus:border-b focus:border-[#EA580C] w-full"
               />
-              <p className="text-xs text-stone-600 mt-0.5">
-                {boardPresent ? 'ESP32 DevKit V1' : 'No MCU'} · {components.length} Parts
-                {enclosureMetrics
-                  ? ` · Case ${enclosureMetrics.outerWidthMm}×${enclosureMetrics.outerLengthMm}×${enclosureMetrics.outerHeightMm} mm`
-                  : ''}
-              </p>
+              <div className="flex items-center flex-wrap gap-2 mt-0.5">
+                <p className="text-xs text-stone-600">
+                  {boardPresent ? 'ESP32 DevKit V1' : 'No MCU'} · {components.length} Parts
+                  {enclosureMetrics
+                    ? ` · Case ${enclosureMetrics.outerWidthMm}×${enclosureMetrics.outerLengthMm}×${enclosureMetrics.outerHeightMm} mm`
+                    : ''}
+                </p>
+                {boardPresent && (
+                  <button
+                    type="button"
+                    data-testid="board-info-btn"
+                    onClick={() => setBoardInfoOpen((o) => !o)}
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                      boardInfoOpen
+                        ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
+                        : 'border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white text-stone-700'
+                    }`}
+                  >
+                    <Info className="w-3 h-3 text-[#EA580C]" />
+                    <span>{lang === 'th' ? 'ข้อมูลบอร์ด' : 'Board Specs'}</span>
+                  </button>
+                )}
+              </div>
+
+              {boardInfoOpen && boardPresent && (
+                <div
+                  data-testid="board-info-popover"
+                  className="mt-2 w-72 sm:w-80 rounded-xl border border-[#D6D0C4] bg-[#FAF8F3] shadow-lg p-3 space-y-2 text-xs"
+                >
+                  <div className="flex items-center justify-between border-b border-[#E5E0D5] pb-1.5">
+                    <div className="flex items-center gap-1.5 font-bold text-stone-900">
+                      <Cpu className="w-3.5 h-3.5 text-[#EA580C]" />
+                      <span>ESP32 DevKit V1 (30-Pin)</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBoardInfoOpen(false)}
+                      aria-label="Close board info"
+                      className="p-0.5 text-stone-500 hover:text-stone-900 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-stone-700">
+                    <div>
+                      <span className="font-semibold text-stone-900">CPU:</span> Xtensa Dual 240MHz
+                    </div>
+                    <div>
+                      <span className="font-semibold text-stone-900">Wireless:</span> Wi-Fi + BLE
+                    </div>
+                    <div>
+                      <span className="font-semibold text-stone-900">Logic / VIN:</span> 3.3V / 5V USB
+                    </div>
+                    <div>
+                      <span className="font-semibold text-stone-900">LED Builtin:</span> GPIO 2 (D2)
+                    </div>
+                    <div>
+                      <span className="font-semibold text-stone-900">I2C:</span> D21 (SDA), D22 (SCL)
+                    </div>
+                    <div>
+                      <span className="font-semibold text-stone-900">SPI:</span> D5, D18, D19, D23
+                    </div>
+                    <div className="col-span-2 text-stone-500 pt-1 border-t border-[#E5E0D5]">
+                      {lang === 'th'
+                        ? 'เอาเมาส์ชี้ชิ้นส่วน SMD บนบอร์ด (ชิป, ทรานซิสเตอร์, R, C, ปุ่ม) เพื่อยกดูคำอธิบายทีละชิ้นได้โดยตรง'
+                        : 'Hover individual SMD components on the PCB (ICs, transistors, R, C, buttons) to lift & inspect each part.'}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="pointer-events-auto flex items-center gap-1.5">
@@ -966,10 +1190,48 @@ export default function Esp32StudioApp() {
                 type="button"
                 onClick={() => setLang((prev) => (prev === 'th' ? 'en' : 'th'))}
                 aria-label="Toggle Language"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white text-xs font-semibold text-stone-800 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white text-xs font-semibold text-stone-800 cursor-pointer whitespace-nowrap"
               >
                 <Globe className="w-3.5 h-3.5 text-[#EA580C]" />
                 <span>{lang.toUpperCase()}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightPanelCollapsed((c) => !c)}
+                aria-label={
+                  rightPanelCollapsed
+                    ? lang === 'th'
+                      ? 'ขยายเมนูขวา'
+                      : 'Expand right panel'
+                    : lang === 'th'
+                      ? 'หุบเมนูขวา'
+                      : 'Collapse right panel'
+                }
+                title={
+                  rightPanelCollapsed
+                    ? lang === 'th'
+                      ? 'ขยายเมนูขวา'
+                      : 'Expand right panel'
+                    : lang === 'th'
+                      ? 'หุบเมนูขวา'
+                      : 'Collapse right panel'
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  rightPanelCollapsed
+                    ? 'border-[#EA580C] bg-[#EA580C] text-white hover:bg-[#C2410C]'
+                    : 'border-[#D6D0C4] bg-[#FAF8F3] text-stone-800 hover:bg-white'
+                }`}
+              >
+                {rightPanelCollapsed ? (
+                  <>
+                    <PanelRightOpen className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">
+                      {lang === 'th' ? 'เปิดเมนูขวา' : 'Panel'}
+                    </span>
+                  </>
+                ) : (
+                  <PanelRightClose className="w-3.5 h-3.5 text-stone-600" />
+                )}
               </button>
             </div>
           </div>
@@ -1017,6 +1279,7 @@ export default function Esp32StudioApp() {
 
           {/* Lazy-Loaded 3D Canvas */}
           <Workbench3D
+            lang={lang}
             mode={workspaceMode}
             interactionTool={interactionTool}
             boardPresent={boardPresent}
@@ -1033,256 +1296,341 @@ export default function Esp32StudioApp() {
             onReconnectWire={handleReconnectWire}
             onToggleButton3D={handleToggleButton3D}
             simState={simState}
-            envInputs={envInputs}
+            envInputs={effectiveEnvInputs}
             enclosureConfig={enclosureConfig}
             showEnclosureInSim={showEnclosureInSim}
             viewPresentation={viewPresentation}
             explodeAmount={explodeAmount}
             cameraPresetTrigger={cameraPresetTrigger}
             focusTargetTrigger={focusTargetTrigger}
+            inspectSubparts={inspectSubparts}
+            highlightedPinLabel={highlightedPinLabel}
+            highlightedCompId={highlightedCompId}
+            onSmartInsertCode={handleSmartInsertCode}
+            onCursorInsertCode={handleCursorInsertCode}
+            onDeleteTarget={handleDeleteTarget}
             onEnclosureBuilt={handleEnclosureBuilt}
           />
 
-          {/* Bottom-Center Viewport Control Dock */}
-          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex flex-wrap lg:flex-nowrap items-center justify-center gap-2 px-3 py-2 rounded-xl border border-[#D6D0C4] bg-[#FAF8F3] shadow-sm max-w-[96%]">
-            <div className="flex items-center gap-1 pr-2 border-r border-[#E5E0D5]">
-              {(['iso', 'top', 'front', 'side'] as CameraPreset[]).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => triggerCamera(preset)}
-                  className="px-2 py-1 rounded text-[11px] font-medium text-stone-700 hover:bg-stone-200/70 uppercase cursor-pointer whitespace-nowrap"
-                >
-                  {preset}
-                </button>
-              ))}
+          {/* Bottom-Center Viewport Control Dock (Collapsible via button or H key) */}
+          {bottomDockCollapsed ? (
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10">
+              <button
+                type="button"
+                onClick={() => setBottomDockCollapsed(false)}
+                aria-label={lang === 'th' ? 'ขยายเมนูด้านล่าง' : 'Expand bottom toolbar'}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white shadow-sm text-xs font-semibold text-stone-700 cursor-pointer whitespace-nowrap"
+              >
+                <ChevronUp className="w-3.5 h-3.5 text-[#EA580C]" />
+                <span>{lang === 'th' ? 'แสดงแถบเครื่องมือ' : 'Show Toolbar'}</span>
+              </button>
             </div>
+          ) : (
+            <div
+              data-testid="bottom-viewport-dock"
+              className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#D6D0C4] bg-[#FAF8F3] shadow-sm max-w-[96%] overflow-x-auto"
+            >
+              <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E5E0D5] shrink-0">
+                {(['iso', 'top', 'front', 'side'] as CameraPreset[]).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => triggerCamera(preset)}
+                    className="px-1.5 py-1 rounded text-[11px] font-medium text-stone-700 hover:bg-stone-200/70 uppercase cursor-pointer whitespace-nowrap"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
 
-            {workspaceMode === 'simulator' ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#EFECE3]">
-                  {(
-                    [
-                      { id: 'orbit', icon: MousePointer2, label: 'Orbit' },
-                      { id: 'move', icon: Move, label: 'Drag' },
-                      { id: 'wire', icon: Cable, label: 'Wire' },
-                    ] as const
-                  ).map((tl) => {
-                    const Icon = tl.icon;
-                    return (
+              {workspaceMode === 'simulator' ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#EFECE3] shrink-0">
+                    {(
+                      [
+                        { id: 'orbit', icon: MousePointer2, label: 'Orbit' },
+                        { id: 'move', icon: Move, label: 'Drag' },
+                        { id: 'wire', icon: Cable, label: 'Wire' },
+                      ] as const
+                    ).map((tl) => {
+                      const Icon = tl.icon;
+                      return (
+                        <button
+                          key={tl.id}
+                          type="button"
+                          onClick={() => {
+                            setInteractionTool(tl.id);
+                            setPendingWireFrom(null);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                            interactionTool === tl.id
+                              ? 'bg-white text-[#EA580C] shadow-sm'
+                              : 'text-stone-600 hover:text-stone-900'
+                          }`}
+                        >
+                          <Icon className="w-3 h-3" />
+                          <span>{tl.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="inspect-subparts-toggle"
+                    onClick={() => setInspectSubparts((v) => !v)}
+                    aria-label={lang === 'th' ? 'โหมดสำรวจชิ้นส่วนบนบอร์ด' : 'Inspect ESP32 sub-parts'}
+                    title={
+                      lang === 'th'
+                        ? 'เปิดการยกและอธิบายชิ้นส่วนย่อยบนบอร์ด ESP32 ในทุกเครื่องมือ (เปิดอัตโนมัติในโหมด Orbit)'
+                        : 'Enable lifting & explaining ESP32 sub-parts in all modes (auto-on in Orbit)'
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      inspectSubparts || interactionTool === 'orbit'
+                        ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0369A1]'
+                        : 'border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span className="hidden 2xl:inline">
+                      {lang === 'th' ? 'ส่องชิ้นส่วน' : 'Inspect'}
+                    </span>
+                  </button>
+
+                  {selection && (
+                    <>
                       <button
-                        key={tl.id}
+                        type="button"
+                        onClick={() => triggerFocus(selection)}
+                        aria-label={t.focusSelected}
+                        title={t.focusSelected}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-[11px] font-semibold text-stone-800 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Crosshair className="w-3.5 h-3.5 text-[#EA580C]" />
+                        <span className="hidden 2xl:inline">{t.focusSelected}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDeleteSelected}
+                        aria-label={t.deleteSelected}
+                        title={t.deleteSelected}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-[11px] font-semibold text-red-700 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span className="hidden 2xl:inline">{t.deleteSelected}</span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !showEnclosureInSim;
+                      if (next) {
+                        setEnclosureConfig((prev) =>
+                          clampEnclosureConfigToHardware(prev, boardPose, boardPresent, components),
+                        );
+                      }
+                      setShowEnclosureInSim(next);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      showEnclosureInSim
+                        ? 'bg-[#EA580C] text-white'
+                        : 'bg-white border border-[#D6D0C4] text-stone-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    <Box className="w-3.5 h-3.5" />
+                    <span>{t.showCaseOverlay}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMuted((m) => !m)}
+                    aria-label={muted ? t.unmuteBuzzer : t.muteBuzzer}
+                    title={muted ? t.unmuteBuzzer : t.muteBuzzer}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-[11px] font-medium text-stone-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {muted ? (
+                      <VolumeX className="w-3.5 h-3.5 text-stone-400" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-[#EA580C]" />
+                    )}
+                    <span className="hidden 2xl:inline">{muted ? 'Muted' : 'Audio'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#EFECE3]">
+                    {(
+                      [
+                        { id: 'assembled', label: t.assembled },
+                        { id: 'exploded', label: t.exploded },
+                        { id: 'print_bed', label: t.printBed },
+                      ] as const
+                    ).map((vp) => (
+                      <button
+                        key={vp.id}
                         type="button"
                         onClick={() => {
-                          setInteractionTool(tl.id);
-                          setPendingWireFrom(null);
+                          setViewPresentation(vp.id);
+                          if (vp.id === 'exploded' && explodeAmount < 0.4) setExplodeAmount(0.75);
+                          if (vp.id === 'assembled') setExplodeAmount(0);
                         }}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                          interactionTool === tl.id
-                            ? 'bg-white text-[#EA580C] shadow-sm'
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          viewPresentation === vp.id
+                            ? 'bg-white text-stone-900 shadow-sm'
                             : 'text-stone-600 hover:text-stone-900'
                         }`}
                       >
-                        <Icon className="w-3 h-3" />
-                        <span>{tl.label}</span>
+                        {vp.label}
                       </button>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
 
-                {selection && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => triggerFocus(selection)}
-                      title={t.focusSelected}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-[11px] font-semibold text-stone-800 cursor-pointer whitespace-nowrap"
-                    >
-                      <Crosshair className="w-3 h-3 text-[#EA580C]" />
-                      <span className="hidden sm:inline">{t.focusSelected}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDeleteSelected}
-                      title={t.deleteSelected}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-[11px] font-semibold text-red-700 cursor-pointer whitespace-nowrap"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span className="hidden sm:inline">{t.deleteSelected}</span>
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !showEnclosureInSim;
-                    if (next) {
-                      setEnclosureConfig((prev) =>
-                        clampEnclosureConfigToHardware(prev, boardPose, boardPresent, components),
-                      );
-                    }
-                    setShowEnclosureInSim(next);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    showEnclosureInSim
-                      ? 'bg-[#EA580C] text-white'
-                      : 'bg-white border border-[#D6D0C4] text-stone-700 hover:bg-stone-50'
-                  }`}
-                >
-                  <Box className="w-3.5 h-3.5" />
-                  <span>{t.showCaseOverlay}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMuted((m) => !m)}
-                  aria-label={muted ? t.unmuteBuzzer : t.muteBuzzer}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer whitespace-nowrap"
-                >
-                  {muted ? (
-                    <VolumeX className="w-3.5 h-3.5 text-stone-400" />
-                  ) : (
-                    <Volume2 className="w-3.5 h-3.5 text-[#EA580C]" />
+                  {viewPresentation !== 'print_bed' && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-stone-700 whitespace-nowrap">
+                      <span>Explode</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={explodeAmount}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setExplodeAmount(v);
+                          setViewPresentation(v > 0.05 ? 'exploded' : 'assembled');
+                        }}
+                        className="w-20 accent-[#EA580C]"
+                      />
+                    </label>
                   )}
-                  <span className="hidden sm:inline">{muted ? 'Muted' : 'Audio'}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#EFECE3]">
-                  {(
-                    [
-                      { id: 'assembled', label: t.assembled },
-                      { id: 'exploded', label: t.exploded },
-                      { id: 'print_bed', label: t.printBed },
-                    ] as const
-                  ).map((vp) => (
-                    <button
-                      key={vp.id}
-                      type="button"
-                      onClick={() => {
-                        setViewPresentation(vp.id);
-                        if (vp.id === 'exploded' && explodeAmount < 0.4) setExplodeAmount(0.75);
-                        if (vp.id === 'assembled') setExplodeAmount(0);
-                      }}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                        viewPresentation === vp.id
-                          ? 'bg-white text-stone-900 shadow-sm'
-                          : 'text-stone-600 hover:text-stone-900'
-                      }`}
-                    >
-                      {vp.label}
-                    </button>
-                  ))}
                 </div>
+              )}
 
-                {viewPresentation !== 'print_bed' && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-stone-700">
-                    <span>Explode</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={explodeAmount}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        setExplodeAmount(v);
-                        setViewPresentation(v > 0.05 ? 'exploded' : 'assembled');
-                      }}
-                      className="w-20 accent-[#EA580C]"
-                    />
-                  </label>
-                )}
-              </div>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={() => setBottomDockCollapsed(true)}
+                aria-label={lang === 'th' ? 'ย่อเมนูด้านล่าง' : 'Collapse bottom toolbar'}
+                title={lang === 'th' ? 'ย่อเมนูด้านล่าง (H)' : 'Collapse toolbar (H)'}
+                className="pl-1.5 border-l border-[#E5E0D5] inline-flex items-center justify-center p-1 text-stone-500 hover:text-stone-900 cursor-pointer shrink-0"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </section>
 
-        {/* Right Inspector & Creation Panel */}
-        <aside
-          aria-label="Workbench Controls"
-          className="w-full lg:w-[445px] xl:w-[475px] bg-[#FAF8F3] p-4 flex flex-col min-h-0 overflow-hidden shrink-0"
-        >
-          {activeSection === 'simulator' && (
-            <CodeSimulatorPanel
-              lang={lang}
-              t={t}
-              code={code}
-              onChangeCode={setCode}
-              isRunning={isRunning}
-              onRun={handleRunSimulation}
-              onStop={handleStopSimulation}
-              onReset={handleResetSimulation}
-              simState={simState}
-              onClearSerial={() =>
-                setSimState((prev) => ({ ...prev, serialLogs: [] }))
-              }
-              components={components}
-              envInputs={envInputs}
-              onUpdateEnvInputs={setEnvInputs}
-            />
-          )}
+        {/* Draggable Desktop Resize Divider + Collapsible Right Inspector Panel */}
+        {!rightPanelCollapsed && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={lang === 'th' ? 'ปรับขนาดเมนูขวา' : 'Resize right panel'}
+              onPointerDown={handleStartResizeRightPanel}
+              title={lang === 'th' ? 'ลากเพื่อปรับขนาดเมนูขวา' : 'Drag to resize right panel'}
+              className="hidden lg:flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-[#EFECE3] hover:bg-[#EA580C]/25 active:bg-[#EA580C]/40 border-r border-[#E5E0D5] transition-colors group"
+            >
+              <GripVertical className="w-3 h-3 text-stone-400 group-hover:text-[#EA580C]" />
+            </div>
 
-          {activeSection === 'components' && (
-            <ComponentBuilderPanel
-              lang={lang}
-              t={t}
-              boardPresent={boardPresent}
-              boardPose={boardPose}
-              onUpdateBoardPose={handleUpdateBoardPose}
-              onRestoreBoard={() => {
-                setBoardPresent(true);
-                setSelection({ kind: 'esp32' });
-                triggerFocus({ kind: 'esp32' });
-              }}
-              components={components}
-              extraWires={extraWires}
-              selection={selection}
-              onSelect={handleSelect}
-              onFocusSelected={() => triggerFocus(selection)}
-              onDeleteSelected={handleDeleteSelected}
-              onAddComponent={handleAddComponent}
-              onUpdateComponent={handleUpdateComponent}
-              onRemoveComponent={handleRemoveComponent}
-              onDisconnectWire={handleDisconnectWire}
-              onDisconnectExtraWire={handleDisconnectExtraWire}
-              interactionTool={interactionTool}
-              onChangeTool={(tool) => {
-                setInteractionTool(tool);
-                setPendingWireFrom(null);
-              }}
-              pendingWireFrom={pendingWireFrom}
-            />
-          )}
+            <aside
+              aria-label="Workbench Controls"
+              style={{ ['--right-panel-w' as string]: `${rightPanelWidth}px` }}
+              className="w-full lg:w-[var(--right-panel-w)] bg-[#FAF8F3] p-4 flex flex-col min-h-0 overflow-hidden shrink-0"
+            >
+              {activeSection === 'simulator' && (
+                <CodeSimulatorPanel
+                  lang={lang}
+                  t={t}
+                  code={code}
+                  onChangeCode={setCode}
+                  isRunning={isRunning}
+                  onRun={handleRunSimulation}
+                  onStop={handleStopSimulation}
+                  onReset={handleResetSimulation}
+                  simState={simState}
+                  onClearSerial={() =>
+                    setSimState((prev) => ({ ...prev, serialLogs: [] }))
+                  }
+                  components={components}
+                  extraWires={extraWires}
+                  envInputs={effectiveEnvInputs}
+                  onUpdateEnvInputs={setEnvInputs}
+                  onAutoGenerateSketch={handleAutoGenerateSketch}
+                  onSmartInsertComponent={handleSmartInsertComponent}
+                  onHoverComponent={setHighlightedCompId}
+                  onCursorChange={(start, end) => {
+                    editorCursorRef.current = { start, end };
+                  }}
+                  codeFeedback={codeFeedback}
+                  spatialSensorInfo={spatialSensorInfo}
+                />
+              )}
 
-          {activeSection === 'enclosure' && (
-            <EnclosureCadPanel
-              lang={lang}
-              t={t}
-              config={enclosureConfig}
-              metrics={enclosureMetrics}
-              boardPresent={boardPresent}
-              boardPose={boardPose}
-              components={components}
-              onChangeConfig={handleUpdateEnclosureConfig}
-              onExportStl={handleExportStl}
-              lastExportMessage={lastExportMessage}
-            />
-          )}
+              {activeSection === 'components' && (
+                <ComponentBuilderPanel
+                  lang={lang}
+                  t={t}
+                  boardPresent={boardPresent}
+                  boardPose={boardPose}
+                  onUpdateBoardPose={handleUpdateBoardPose}
+                  onRestoreBoard={() => {
+                    setBoardPresent(true);
+                    setSelection({ kind: 'esp32' });
+                    triggerFocus({ kind: 'esp32' });
+                  }}
+                  components={components}
+                  extraWires={extraWires}
+                  selection={selection}
+                  onSelect={handleSelect}
+                  onFocusSelected={() => triggerFocus(selection)}
+                  onDeleteSelected={handleDeleteSelected}
+                  onAddComponent={handleAddComponent}
+                  onUpdateComponent={handleUpdateComponent}
+                  onRemoveComponent={handleRemoveComponent}
+                  onDisconnectWire={handleDisconnectWire}
+                  onDisconnectExtraWire={handleDisconnectExtraWire}
+                  interactionTool={interactionTool}
+                  onChangeTool={(tool) => {
+                    setInteractionTool(tool);
+                    setPendingWireFrom(null);
+                  }}
+                  pendingWireFrom={pendingWireFrom}
+                />
+              )}
 
-          {activeSection === 'pinout' && (
-            <PinoutPanel
-              lang={lang}
-              boardPresent={boardPresent}
-              simState={simState}
-              components={components}
-              extraWires={extraWires}
-              selection={selection}
-              onSelect={handleSelect}
-            />
-          )}
-        </aside>
+              {activeSection === 'enclosure' && (
+                <EnclosureCadPanel
+                  lang={lang}
+                  t={t}
+                  config={enclosureConfig}
+                  metrics={enclosureMetrics}
+                  boardPresent={boardPresent}
+                  boardPose={boardPose}
+                  components={components}
+                  onChangeConfig={handleUpdateEnclosureConfig}
+                  onExportStl={handleExportStl}
+                  lastExportMessage={lastExportMessage}
+                />
+              )}
+
+              {activeSection === 'pinout' && (
+                <PinoutPanel
+                  lang={lang}
+                  boardPresent={boardPresent}
+                  simState={simState}
+                  components={components}
+                  extraWires={extraWires}
+                  selection={selection}
+                  onSelect={handleSelect}
+                  onHoverPin={setHighlightedPinLabel}
+                  onHoverComponent={setHighlightedCompId}
+                />
+              )}
+            </aside>
+          </>
+        )}
       </main>
     </div>
   );

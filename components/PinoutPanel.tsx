@@ -19,6 +19,8 @@ interface PinoutPanelProps {
   extraWires: WireConnection[];
   selection: SelectionTarget;
   onSelect: (target: SelectionTarget, focusCamera?: boolean) => void;
+  onHoverPin?: (pinLabel: string | null) => void;
+  onHoverComponent?: (compId: string | null) => void;
 }
 
 function resolveEspPinKey(pinLabel: string): string {
@@ -41,6 +43,8 @@ export default function PinoutPanel({
   extraWires,
   selection,
   onSelect,
+  onHoverPin,
+  onHoverComponent,
 }: PinoutPanelProps) {
   const leftPins = ESP32_PINS.filter((p) => p.side === 'left');
   const rightPins = ESP32_PINS.filter((p) => p.side === 'right');
@@ -239,6 +243,8 @@ export default function PinoutPanel({
 
                 <g
                   onClick={() => onSelect({ kind: 'comp', id: comp.id }, true)}
+                  onMouseEnter={() => onHoverComponent?.(comp.id)}
+                  onMouseLeave={() => onHoverComponent?.(null)}
                   className="cursor-pointer"
                 >
                   <rect
@@ -383,10 +389,18 @@ export default function PinoutPanel({
                 const live = pin.gpio !== null ? simState.pins[pin.gpio] : undefined;
                 const isHigh = live?.digital === 1;
                 const conn = wiredTo.get(`${pin.side}:${pin.label}`);
+                const exactPinLabel =
+                  pin.label === 'GND'
+                    ? pin.side === 'left'
+                      ? 'GND_L'
+                      : 'GND_R'
+                    : pin.label;
                 return (
                   <div
                     key={`${pin.side}-${pin.index}`}
-                    className="flex items-center justify-between px-2.5 py-1.5 text-[11px] gap-1"
+                    onMouseEnter={() => onHoverPin?.(exactPinLabel)}
+                    onMouseLeave={() => onHoverPin?.(null)}
+                    className="flex items-center justify-between px-2.5 py-1.5 text-[11px] gap-1 hover:bg-[#FAF6EE] transition-colors cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">

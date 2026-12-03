@@ -11,6 +11,8 @@ import {
   MousePointer2,
   Compass,
   Crosshair,
+  RectangleVertical,
+  Info,
 } from 'lucide-react';
 import { COMPONENT_CATALOG, SELECTABLE_GPIO_PINS } from '@/lib/esp32Pinout';
 import type { UiCopy } from '@/lib/i18n/index';
@@ -58,7 +60,8 @@ const CATEGORIES = [
   { id: 'sensor', th: 'เซนเซอร์', en: 'Sensors' },
   { id: 'output', th: 'ไฟ/เสียง', en: 'Output' },
   { id: 'input', th: 'ปุ่ม/วอลุ่ม', en: 'Input' },
-  { id: 'actuator', th: 'มอเตอร์/รีเลย์', en: 'Actuators' },
+  { id: 'actuator', th: 'มอเตอร์/แขนกล', en: 'Actuators' },
+  { id: 'prop', th: 'วัตถุจำลอง', en: 'Test Props' },
   { id: 'power', th: 'พลังงาน', en: 'Power' },
 ] as const;
 
@@ -527,24 +530,52 @@ export default function ComponentBuilderPanel({
       {/* Inspector: ESP32 Board Pose OR Selected Component */}
       {isBoardSelected && boardPresent ? (
         <div className="border-t border-[#E5E0D5] pt-3 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-800">
               <Compass className="w-3.5 h-3.5 text-[#EA580C]" />
               <span>{t.boardPose}</span>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateBoardPose({
-                  ...boardPose,
-                  rotationDeg: (boardPose.rotationDeg + 90) % 360,
-                })
-              }
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer"
-            >
-              <RotateCw className="w-3 h-3" />
-              <span>{boardPose.rotationDeg}°</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="toggle-board-vertical"
+                onClick={() =>
+                  onUpdateBoardPose({
+                    ...boardPose,
+                    standVertical: !boardPose.standVertical,
+                  })
+                }
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors ${
+                  boardPose.standVertical
+                    ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
+                    : 'border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700'
+                }`}
+              >
+                <RectangleVertical className="w-3 h-3" />
+                <span>
+                  {boardPose.standVertical
+                    ? lang === 'th'
+                      ? 'แนวตั้ง'
+                      : 'Vertical'
+                    : lang === 'th'
+                      ? 'นอนราบ'
+                      : 'Flat'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateBoardPose({
+                    ...boardPose,
+                    rotationDeg: (boardPose.rotationDeg + 90) % 360,
+                  })
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer"
+              >
+                <RotateCw className="w-3 h-3" />
+                <span>{boardPose.rotationDeg}°</span>
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <label className="block space-y-1">
@@ -582,11 +613,40 @@ export default function ComponentBuilderPanel({
               />
             </label>
           </div>
+
+          {/* Static ESP32 DevKit V1 Technical Summary (replaces intrusive PCB hover popup) */}
+          <div className="rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] p-2.5 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-stone-800">
+              <Info className="w-3.5 h-3.5 text-[#EA580C]" />
+              <span>
+                {lang === 'th' ? 'สเปกบอร์ด ESP32 DevKit V1 (30 ขา)' : 'ESP32 DevKit V1 Specs (30-Pin)'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10.5px] text-stone-600">
+              <div>
+                <span className="font-semibold text-stone-800">MCU:</span> Xtensa Dual 240MHz
+              </div>
+              <div>
+                <span className="font-semibold text-stone-800">Logic:</span> 3.3V (VIN 5V)
+              </div>
+              <div>
+                <span className="font-semibold text-stone-800">I2C:</span> D21 (SDA) / D22 (SCL)
+              </div>
+              <div>
+                <span className="font-semibold text-stone-800">SPI:</span> D5/18/19/23
+              </div>
+              <div className="col-span-2 text-stone-500">
+                {lang === 'th'
+                  ? 'ชี้เมาส์บนชิ้นส่วนย่อย (ชิป, ตัวต้านทาน, C, LED) ใน 3D เพื่อยกดูคำอธิบายทีละชิ้น'
+                  : 'Hover individual SMD parts (ICs, resistors, caps, LEDs) in 3D to lift & inspect.'}
+              </div>
+            </div>
+          </div>
         </div>
       ) : (
         selectedComp && (
           <div className="border-t border-[#E5E0D5] pt-3 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-1.5">
               <input
                 type="text"
                 aria-label="Component Label"
@@ -594,8 +654,38 @@ export default function ComponentBuilderPanel({
                 onChange={(e) =>
                   onUpdateComponent(selectedComp.id, { label: e.target.value })
                 }
-                className="flex-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white text-xs font-semibold text-stone-900"
+                className="flex-1 min-w-0 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white text-xs font-semibold text-stone-900"
               />
+              <button
+                type="button"
+                data-testid="toggle-comp-vertical"
+                onClick={() =>
+                  onUpdateComponent(selectedComp.id, {
+                    standVertical: !selectedComp.standVertical,
+                  })
+                }
+                title={
+                  lang === 'th'
+                    ? 'พลิกตั้งแนวตั้ง 90° (เหมาะสำหรับเซนเซอร์ เรดาร์ และหน้าจอ)'
+                    : 'Flip upright 90° (ideal for sensors, radar, and displays)'
+                }
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium cursor-pointer shrink-0 transition-colors ${
+                  selectedComp.standVertical
+                    ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
+                    : 'border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700'
+                }`}
+              >
+                <RectangleVertical className="w-3 h-3" />
+                <span>
+                  {selectedComp.standVertical
+                    ? lang === 'th'
+                      ? 'แนวตั้ง'
+                      : 'Vertical'
+                    : lang === 'th'
+                      ? 'นอนราบ'
+                      : 'Flat'}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -603,7 +693,7 @@ export default function ComponentBuilderPanel({
                     rotationDeg: (selectedComp.rotationDeg + 90) % 360,
                   })
                 }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer shrink-0"
               >
                 <RotateCw className="w-3 h-3" />
                 <span>{selectedComp.rotationDeg}°</span>

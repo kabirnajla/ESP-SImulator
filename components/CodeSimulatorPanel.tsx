@@ -1,9 +1,33 @@
 'use client';
 
-import React from 'react';
-import { Play, Square, RotateCcw, Terminal, Sliders, Trash2, AlertTriangle } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Play,
+  Square,
+  RotateCcw,
+  Terminal,
+  Sliders,
+  Trash2,
+  AlertTriangle,
+  Copy,
+  Check,
+  Code2,
+  HardDrive,
+  Volume2,
+  Sparkles,
+  Droplets,
+  Radar,
+} from 'lucide-react';
 import type { UiCopy } from '@/lib/i18n/index';
-import { EnvironmentInputs, Language, PlacedComponent, SimulationState } from '@/lib/types';
+import { buildComponentQuickSnippet } from '@/lib/hardwareSnippets';
+import { isPropComponent, SpatialSensorReading } from '@/lib/layoutPhysics';
+import {
+  EnvironmentInputs,
+  Language,
+  PlacedComponent,
+  SimulationState,
+  WireConnection,
+} from '@/lib/types';
 
 interface CodeSimulatorPanelProps {
   lang: Language;
@@ -17,8 +41,15 @@ interface CodeSimulatorPanelProps {
   simState: SimulationState;
   onClearSerial: () => void;
   components: PlacedComponent[];
+  extraWires?: WireConnection[];
   envInputs: EnvironmentInputs;
   onUpdateEnvInputs: (updater: (prev: EnvironmentInputs) => EnvironmentInputs) => void;
+  onAutoGenerateSketch?: () => void;
+  onSmartInsertComponent?: (comp: PlacedComponent) => void;
+  onHoverComponent?: (compId: string | null) => void;
+  onCursorChange?: (start: number, end: number) => void;
+  codeFeedback?: string | null;
+  spatialSensorInfo?: SpatialSensorReading;
 }
 
 export default function CodeSimulatorPanel({
@@ -33,22 +64,100 @@ export default function CodeSimulatorPanel({
   simState,
   onClearSerial,
   components,
+  extraWires = [],
   envInputs,
   onUpdateEnvInputs,
+  onAutoGenerateSketch,
+  onSmartInsertComponent,
+  onHoverComponent,
+  onCursorChange,
+  codeFeedback = null,
+  spatialSensorInfo,
 }: CodeSimulatorPanelProps) {
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [insertedId, setInsertedId] = useState<string | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const lineCount = useMemo(() => Math.max(1, code.split('\n').length), [code]);
+
+  const quickSnippets = useMemo(
+    () =>
+      components
+        .filter(
+          (c) =>
+            c.type !== 'breadboard' &&
+            c.type !== 'battery18650' &&
+            !isPropComponent(c.type),
+        )
+        .map((c) => buildComponentQuickSnippet(c, components, extraWires)),
+    [components, extraWires],
+  );
 
   const hasDht = components.some((c) => c.type === 'dht22');
   const hasUltrasonic = components.some((c) => c.type === 'hcsr04');
   const hasLdr = components.some((c) => c.type === 'ldr');
   const hasPir = components.some((c) => c.type === 'pir');
+  const hasRadar = components.some((c) => c.type === 'radar');
+  const hasWaterTank = components.some((c) => c.type === 'prop_water_tank');
+  const hasWaterPump = components.some((c) => c.type === 'water_pump');
   const hasLcd = components.some((c) => c.type === 'lcd1602');
+  const hasMicroSd = components.some((c) => c.type === 'microsd');
+  const hasBuzzer = components.some((c) => c.type === 'buzzer');
   const pots = components.filter((c) => c.type === 'potentiometer');
   const buttons = components.filter((c) => c.type === 'button');
   const hasInteractiveInputs =
-    hasDht || hasUltrasonic || hasLdr || hasPir || pots.length > 0 || buttons.length > 0;
+    hasDht ||
+    hasUltrasonic ||
+    hasLdr ||
+    hasPir ||
+    hasRadar ||
+    hasWaterTank ||
+    hasWaterPump ||
+    pots.length > 0 ||
+    buttons.length > 0;
+
+  const liveWaterPct = Math.round(
+    Math.max(0, Math.min(100, simState.waterLevelPct ?? envInputs.waterLevelPct ?? 25)),
+  );
+
+  const sdEntries = Object.entries(simState.sdFiles ?? {});
+
+  const handleCopyCode = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(code);
+    }
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1500);
+  };
+
+  const handleInsertSnippet = (compId: string, snippet: string) => {
+    const comp = components.find((c) => c.id === compId);
+    if (comp && onSmartInsertComponent) {
+      onSmartInsertComponent(comp);
+    } else {
+      const nextCode = code.trim().length > 0 ? `${snippet}\n\n${code}` : snippet;
+      onChangeCode(nextCode);
+    }
+    setInsertedId(compId);
+    window.setTimeout(() => setInsertedId((cur) => (cur === compId ? null : cur)), 1400);
+  };
+
+  const syncCursorPosition = () => {
+    const el = textareaRef.current;
+    if (el && onCursorChange) {
+      onCursorChange(el.selectionStart ?? 0, el.selectionEnd ?? 0);
+    }
+  };
+
+  const handleEditorScroll = () => {
+    if (gutterRef.current && textareaRef.current) {
+      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
+    }
+  };
 
   return (
-    <div className="flex flex-col h-full gap-3.5">
+    <div className="flex flex-col h-full gap-3">
       {/* Toolbar */}
       <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#E5E0D5]">
         <div className="flex items-center gap-2">
@@ -87,44 +196,202 @@ export default function CodeSimulatorPanel({
         </div>
       </div>
 
+      {/* Compact Auto-Sketch + Connected Hardware Quick-Snippet Bar */}
+      <div className="flex flex-col gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {onAutoGenerateSketch && (
+            <button
+              type="button"
+              data-testid="auto-sketch-btn"
+              onClick={onAutoGenerateSketch}
+              title={
+                lang === 'th'
+                  ? 'สร้างโค้ดเริ่มต้นอัตโนมัติให้ตรงกับขา GPIO ของอุปกรณ์ทั้งหมดบนโต๊ะงาน'
+                  : 'Generate a ready-to-run starter sketch for all wired components'
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#EA580C]/45 bg-[#FFF5EE] hover:bg-[#FDECE3] text-[#C2410C] text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#EA580C]" />
+              <span>{lang === 'th' ? 'สร้างโค้ดจากวงจร' : 'Auto Sketch'}</span>
+            </button>
+          )}
+          {quickSnippets.length > 0 && (
+            <>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-500 shrink-0 pl-0.5">
+                <Code2 className="w-3.5 h-3.5 text-stone-400" />
+              </span>
+              {quickSnippets.map((item) => {
+                const justInserted = insertedId === item.compId;
+                return (
+                  <button
+                    key={item.compId}
+                    type="button"
+                    onClick={() => handleInsertSnippet(item.compId, item.snippet)}
+                    onMouseEnter={() => onHoverComponent?.(item.compId)}
+                    onMouseLeave={() => onHoverComponent?.(null)}
+                    title={`${item.varDecl} — ${lang === 'th' ? 'คลิกเพื่อแทรกโค้ดครบชุดเข้า setup/loop' : 'Click to smart-insert into setup/loop'}`}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      justInserted
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                        : 'border-[#D6D0C4] bg-white hover:border-[#EA580C] text-stone-800'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    <span
+                      className={`font-mono text-[10px] ${
+                        justInserted
+                          ? 'text-emerald-700'
+                          : item.isWired
+                            ? 'text-[#EA580C]'
+                            : 'text-stone-400'
+                      }`}
+                    >
+                      {justInserted ? '✓' : item.wiredSummary}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+        </div>
+        <p className="text-[11px] text-stone-500 leading-tight">
+          {lang === 'th'
+            ? 'เคล็ดลับ: ชี้ที่ชิ้นส่วน ขาไฟ หรือรู Breadboard ใน 3D เพื่อดูคำอธิบาย · คลิกขวาเพื่อแทรกโค้ดทันที'
+            : 'Tip: Hover any 3D part, pin, or Breadboard hole to inspect · Right-click to insert code.'}
+        </p>
+      </div>
+
       {/* Syntax / Runtime Error Banner */}
       {simState.error && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 p-3 rounded-lg bg-red-50 border border-red-200 text-red-900 text-xs"
+          data-testid="sim-error-banner"
+          className="flex items-start gap-2.5 p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-900 text-xs shrink-0"
         >
           <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
           <div className="font-mono break-words">{simState.error}</div>
         </div>
       )}
 
-      {/* Arduino / ESP32 C++ Editor */}
-      <div className="flex flex-col flex-1 min-h-[200px] rounded-xl border border-[#DED8CA] bg-[#1E1E1E] overflow-hidden">
-        <div className="flex items-center justify-between px-3 py-2 bg-[#252526] border-b border-[#333333] text-xs text-stone-300">
-          <span className="font-mono">sketch_esp32.ino</span>
-          <span className="text-stone-400">ESP32 Arduino C++</span>
+      {/* Arduino / ESP32 C++ Editor with Synced Line Numbers */}
+      <div className="flex flex-col flex-1 min-h-[190px] rounded-xl border border-[#DED8CA] bg-[#1E1E1E] overflow-hidden">
+        <div className="flex items-center justify-between px-3 py-1.5 bg-[#252526] border-b border-[#333333] text-xs text-stone-300 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-mono text-[11.5px] shrink-0">sketch_esp32.ino</span>
+            {codeFeedback && (
+              <span
+                data-testid="code-feedback-badge"
+                className="text-[10.5px] text-emerald-300 bg-emerald-950/80 border border-emerald-700/60 px-2 py-0.5 rounded truncate"
+              >
+                {codeFeedback}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="text-[11px] text-stone-400 hidden sm:inline">ESP32 Arduino C++</span>
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              aria-label={lang === 'th' ? 'คัดลอกโค้ด' : 'Copy code'}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#333333] hover:bg-[#444444] text-[11px] text-stone-200 cursor-pointer transition-colors"
+            >
+              {copiedCode ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-400" />
+                  <span>{lang === 'th' ? 'คัดลอกแล้ว' : 'Copied'}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>{lang === 'th' ? 'คัดลอก' : 'Copy'}</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
-        <textarea
-          aria-label="ESP32 Arduino C++ Code Editor"
-          value={code}
-          onChange={(e) => onChangeCode(e.target.value)}
-          spellCheck={false}
-          className="flex-1 w-full p-3.5 bg-[#1E1E1E] text-[#E2E8F0] font-mono text-[12.5px] leading-relaxed resize-none focus:outline-none"
-        />
+        <div className="relative flex flex-1 min-h-0 overflow-hidden">
+          <div
+            ref={gutterRef}
+            aria-hidden="true"
+            className="w-10 py-3 pr-2 bg-[#1A1A1A] border-r border-[#2D2D2D] text-right font-mono text-[12px] leading-[1.6] text-stone-500 select-none overflow-hidden shrink-0 tabular-nums"
+          >
+            {Array.from({ length: lineCount }, (_, i) => (
+              <div key={i}>{i + 1}</div>
+            ))}
+          </div>
+          <textarea
+            ref={textareaRef}
+            aria-label="ESP32 Arduino C++ Code Editor"
+            value={code}
+            onChange={(e) => {
+              onChangeCode(e.target.value);
+              syncCursorPosition();
+            }}
+            onSelect={syncCursorPosition}
+            onKeyUp={syncCursorPosition}
+            onClick={syncCursorPosition}
+            onScroll={handleEditorScroll}
+            spellCheck={false}
+            wrap="off"
+            className="flex-1 w-full py-3 px-3 bg-[#1E1E1E] text-[#E2E8F0] font-mono text-[12px] leading-[1.6] resize-none focus:outline-none overflow-auto"
+          />
+        </div>
       </div>
 
-      {/* Live LCD 16x2 Text Readout */}
-      {hasLcd && (
-        <div className="rounded-lg border border-[#0369A1] bg-[#075985] px-3 py-2 font-mono text-xs text-sky-100">
-          <div className="text-[10px] text-sky-300 mb-0.5">LCD 16×2 I2C Output</div>
-          <div className="leading-tight tracking-wider">{simState.lcdLines[0] || '\u00A0'}</div>
-          <div className="leading-tight tracking-wider">{simState.lcdLines[1] || '\u00A0'}</div>
+      {/* Live Hardware Output Strip (LCD 16x2 / MicroSD / Buzzer) */}
+      {(hasLcd || hasMicroSd || (hasBuzzer && simState.buzzerFreq > 0)) && (
+        <div className="space-y-1.5 shrink-0">
+          {hasLcd && (
+            <div className="rounded-lg border border-[#0369A1] bg-[#075985] px-3 py-1.5 font-mono text-xs text-sky-100">
+              <div className="text-[10px] text-sky-300 mb-0.5">LCD 16×2 I2C Output</div>
+              <div className="leading-tight tracking-wider">{simState.lcdLines[0] || '\u00A0'}</div>
+              <div className="leading-tight tracking-wider">{simState.lcdLines[1] || '\u00A0'}</div>
+            </div>
+          )}
+
+          {hasMicroSd && (
+            <div className="rounded-lg border border-[#D6D0C4] bg-white px-3 py-1.5 text-xs">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-stone-700 mb-1">
+                <span className="inline-flex items-center gap-1.5">
+                  <HardDrive className="w-3.5 h-3.5 text-blue-600" />
+                  <span>MicroSD Virtual Files ({sdEntries.length})</span>
+                </span>
+                <span className="font-mono text-[10px] text-stone-400">
+                  {simState.sdActive ? 'SPI R/W' : 'IDLE'}
+                </span>
+              </div>
+              {sdEntries.length === 0 ? (
+                <div className="font-mono text-[11px] text-stone-400">
+                  {lang === 'th' ? 'ยังไม่มีไฟล์ — ใช้ SD.begin(5) & SD.open(...)' : 'No files yet — call SD.begin(5) & SD.open(...)'}
+                </div>
+              ) : (
+                <div className="space-y-1 max-h-16 overflow-y-auto font-mono text-[11px]">
+                  {sdEntries.map(([path, content]) => (
+                    <div key={path} className="truncate text-stone-700">
+                      <span className="font-semibold text-blue-700">{path}</span>:{' '}
+                      <span className="text-stone-500">{content.trim().slice(0, 60) || '(empty)'}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {hasBuzzer && simState.buzzerFreq > 0 && (
+            <div className="flex items-center justify-between rounded-lg border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs text-orange-900">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <Volume2 className="w-3.5 h-3.5 text-[#EA580C]" />
+                <span>Piezo Buzzer Active</span>
+              </span>
+              <span className="font-mono tabular-nums font-bold">{simState.buzzerFreq} Hz</span>
+            </div>
+          )}
         </div>
       )}
 
       {/* Interactive Virtual Sensor & Input Sliders */}
       {hasInteractiveInputs && (
-        <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2.5 max-h-48 overflow-y-auto">
+        <div className="rounded-xl border border-[#E5E0D5] bg-white p-2.5 space-y-2 max-h-44 overflow-y-auto shrink-0">
           <div className="flex items-center gap-2 text-xs font-semibold text-stone-700">
             <Sliders className="w-3.5 h-3.5 text-[#EA580C]" />
             <span>{t.envControls}</span>
@@ -183,6 +450,87 @@ export default function CodeSimulatorPanel({
               >
                 {envInputs.motionDetected ? 'MOTION: HIGH' : 'NO MOTION (LOW)'}
               </button>
+            </div>
+          )}
+
+          {hasRadar && (
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-700">
+                  <Radar className="w-3.5 h-3.5 text-[#0284C7]" />
+                  <span>{lang === 'th' ? 'เรดาร์ 24GHz' : '24GHz Radar'}</span>
+                </div>
+                {spatialSensorInfo?.radarDetected && spatialSensorInfo.radarTargetLabel && (
+                  <div
+                    data-testid="radar-3d-target"
+                    className="text-[10px] font-mono text-[#0369A1] truncate"
+                  >
+                    3D: {spatialSensorInfo.radarTargetLabel}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="radar-toggle-btn"
+                onClick={() =>
+                  onUpdateEnvInputs((p) => ({ ...p, radarDetected: !p.radarDetected }))
+                }
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  envInputs.radarDetected
+                    ? 'bg-[#0284C7] text-white'
+                    : 'bg-stone-100 text-stone-800 border border-stone-300 hover:bg-stone-200'
+                }`}
+              >
+                {envInputs.radarDetected ? 'TARGET: HIGH' : 'CLEAR (LOW)'}
+              </button>
+            </div>
+          )}
+
+          {(hasWaterTank || hasWaterPump) && (
+            <div className="space-y-1.5 rounded-lg border border-sky-200/80 bg-sky-50/50 p-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-sky-900">
+                  <Droplets className="w-3.5 h-3.5 text-sky-600" />
+                  <span>{lang === 'th' ? 'ระดับน้ำในถัง' : 'Tank Water Level'}</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {simState.pumpActive && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono font-bold">
+                      PUMP ON
+                    </span>
+                  )}
+                  <span
+                    data-testid="water-level-pct"
+                    className="font-mono tabular-nums font-bold text-sky-900"
+                  >
+                    {liveWaterPct}%
+                  </span>
+                </div>
+              </div>
+              <div className="h-2 w-full rounded-full bg-sky-100 overflow-hidden border border-sky-200">
+                <div
+                  className="h-full bg-sky-500 transition-all duration-150"
+                  style={{ width: `${liveWaterPct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-end gap-1">
+                {[0, 25, 100].map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() =>
+                      onUpdateEnvInputs((p) => ({ ...p, waterLevelPct: lvl }))
+                    }
+                    className="px-2 py-0.5 rounded border border-sky-200 bg-white hover:bg-sky-100 text-[10px] font-mono font-semibold text-sky-800 cursor-pointer"
+                  >
+                    {lvl === 0
+                      ? lang === 'th'
+                        ? 'ระบาย 0%'
+                        : 'Drain 0%'
+                      : `${lvl}%`}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -256,8 +604,15 @@ export default function CodeSimulatorPanel({
 
           {hasUltrasonic && (
             <label className="block space-y-1">
-              <div className="flex justify-between text-xs">
-                <span className="text-stone-600">{t.distance}</span>
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <span className="text-stone-600">
+                  {t.distance}
+                  {spatialSensorInfo?.ultrasonicTargetLabel && (
+                    <span className="ml-1.5 text-[10px] font-mono text-[#EA580C]">
+                      (3D: {spatialSensorInfo.ultrasonicTargetLabel})
+                    </span>
+                  )}
+                </span>
                 <span className="font-mono tabular-nums font-semibold">
                   {envInputs.distanceCm} cm
                 </span>
@@ -301,7 +656,7 @@ export default function CodeSimulatorPanel({
 
       {/* Serial Monitor */}
       <div className="rounded-xl border border-[#E5E0D5] bg-white overflow-hidden shrink-0">
-        <div className="flex items-center justify-between px-3 py-2 bg-[#F5F2EA] border-b border-[#E5E0D5]">
+        <div className="flex items-center justify-between px-3 py-1.5 bg-[#F5F2EA] border-b border-[#E5E0D5]">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
             <Terminal className="w-3.5 h-3.5 text-stone-500" />
             <span>{t.serialMonitor}</span>

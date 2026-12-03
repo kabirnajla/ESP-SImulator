@@ -30,7 +30,9 @@ import {
 } from '@/lib/esp32Pinout';
 import {
   areWireEndpointsEqual,
-  getRotatedHalfExtents,
+  getComponentFootprint,
+  getEsp32Footprint,
+  isPropComponent,
   resolveEffectiveGpio,
   resolveNonOverlappingPose,
 } from '@/lib/layoutPhysics';
@@ -39,6 +41,7 @@ import {
   EnclosureConfig,
   EnclosureMetrics,
   EnvironmentInputs,
+  Language,
   PlacedComponent,
   SelectionTarget,
   SimulationState,
@@ -47,6 +50,24 @@ import {
   WireEndpointRef,
   WorkspaceMode,
 } from '@/lib/types';
+import { Code2, Crosshair, PlusCircle, Trash2 } from 'lucide-react';
+import {
+  describeComponentCallout,
+  describeComponentPinCallout,
+  describeEsp32BoardCallout,
+  describeEsp32PinCallout,
+  describeEsp32SubpartCallout,
+  describeWireCallout,
+  Esp32SubpartId,
+  HoverCalloutInfo,
+} from '@/lib/hardwareSnippets';
+import {
+  buildSmartInsertForComponent,
+  buildSmartInsertForComponentPin,
+  buildSmartInsertForEsp32Pin,
+  buildSmartInsertForSubpart,
+  SmartInsertSpec,
+} from '@/lib/codeGenerator';
 import { computeEnclosureMetrics } from '@/lib/stlExporter';
 
 export type CameraPreset = 'iso' | 'top' | 'front' | 'side' | 'enclosure' | 'print_bed';
@@ -55,6 +76,7 @@ export type InteractionTool = 'orbit' | 'move' | 'wire';
 export type WireEndpoint = WireEndpointRef;
 
 export interface Workbench3DProps {
+  lang?: Language;
   mode: WorkspaceMode;
   interactionTool: InteractionTool;
   boardPresent: boolean;
@@ -82,7 +104,38 @@ export interface Workbench3DProps {
   explodeAmount: number;
   cameraPresetTrigger: { preset: CameraPreset; seq: number } | null;
   focusTargetTrigger: { target: SelectionTarget; seq: number } | null;
+  inspectSubparts?: boolean;
+  highlightedPinLabel?: string | null;
+  highlightedCompId?: string | null;
+  onSmartInsertCode?: (spec: SmartInsertSpec) => void;
+  onCursorInsertCode?: (snippet: string, summary: string) => void;
+  onDeleteTarget?: (target: SelectionTarget) => void;
   onEnclosureBuilt?: (built: BuiltEnclosureGeometries, metrics: EnclosureMetrics) => void;
+}
+
+interface ProjectedCallout {
+  key: string;
+  info: HoverCalloutInfo;
+  anchorX: number;
+  anchorY: number;
+  cardX: number;
+  cardY: number;
+  cardSide: 'left' | 'right';
+  viewportW: number;
+  viewportH: number;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  badge: string;
+  title: string;
+  subtitle: string;
+  accentColor: string;
+  smartSpec?: SmartInsertSpec;
+  cursorSnippet?: string;
+  selectionTarget?: SelectionTarget;
+  canDelete: boolean;
 }
 
 const CAMERA_PRESETS: Record<
@@ -98,6 +151,7 @@ const CAMERA_PRESETS: Record<
 };
 
 export default function Workbench3D({
+  lang = 'th',
   mode,
   interactionTool,
   boardPresent,
@@ -121,14 +175,23 @@ export default function Workbench3D({
   explodeAmount,
   cameraPresetTrigger,
   focusTargetTrigger,
+  inspectSubparts = false,
+  highlightedPinLabel = null,
+  highlightedCompId = null,
+  onSmartInsertCode,
+  onCursorInsertCode,
+  onDeleteTarget,
   onEnclosureBuilt,
 }: Workbench3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [hoverLabel, setHoverLabel] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [hoverCallout, setHoverCallout] = useState<ProjectedCallout | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoverCursor, setHoverCursor] = useState<string | null>(null);
-  const hoverStateRef = useRef<{ text: string | null; cursor: string | null }>({
+  const hoverStateRef = useRef<{ text: string | null; cursor: string | null; calloutKey: string | null }>({
     text: null,
     cursor: null,
+    calloutKey: null,
   });
 
   const callbacksRef = useRef({
@@ -139,10 +202,14 @@ export default function Workbench3D({
     onConnectWire,
     onReconnectWire,
     onToggleButton3D,
+    onSmartInsertCode,
+    onCursorInsertCode,
+    onDeleteTarget,
     onEnclosureBuilt,
   });
 
   const liveStateRef = useRef({
+    lang,
     mode,
     interactionTool,
     boardPresent,
@@ -157,6 +224,9 @@ export default function Workbench3D({
     showEnclosureInSim,
     viewPresentation,
     explodeAmount,
+    inspectSubparts,
+    highlightedPinLabel,
+    highlightedCompId,
   });
 
   useEffect(() => {
@@ -168,6 +238,9 @@ export default function Workbench3D({
       onConnectWire,
       onReconnectWire,
       onToggleButton3D,
+      onSmartInsertCode,
+      onCursorInsertCode,
+      onDeleteTarget,
       onEnclosureBuilt,
     };
   }, [
@@ -178,11 +251,15 @@ export default function Workbench3D({
     onConnectWire,
     onReconnectWire,
     onToggleButton3D,
+    onSmartInsertCode,
+    onCursorInsertCode,
+    onDeleteTarget,
     onEnclosureBuilt,
   ]);
 
   useEffect(() => {
     liveStateRef.current = {
+      lang,
       mode,
       interactionTool,
       boardPresent,
@@ -197,8 +274,12 @@ export default function Workbench3D({
       showEnclosureInSim,
       viewPresentation,
       explodeAmount,
+      inspectSubparts,
+      highlightedPinLabel,
+      highlightedCompId,
     };
   }, [
+    lang,
     mode,
     interactionTool,
     boardPresent,
@@ -213,6 +294,9 @@ export default function Workbench3D({
     showEnclosureInSim,
     viewPresentation,
     explodeAmount,
+    inspectSubparts,
+    highlightedPinLabel,
+    highlightedCompId,
   ]);
 
   const sceneCtrlRef = useRef<{
@@ -281,8 +365,8 @@ export default function Workbench3D({
     outlinePass.setSize(width, height, pixelRatio);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xfaf8f3);
-    scene.fog = new THREE.Fog(0xfaf8f3, 240, 480);
+    scene.background = new THREE.Color(0xf2e8da);
+    scene.fog = new THREE.Fog(0xf2e8da, 240, 480);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -320,10 +404,9 @@ export default function Workbench3D({
     scene.add(rimLight);
 
     const deskGeo = new THREE.PlaneGeometry(520, 520);
-    const deskMat = new THREE.MeshStandardMaterial({
-      color: 0xf4f0e6,
-      roughness: 0.92,
-      metalness: 0,
+    const deskMat = new THREE.ShadowMaterial({
+      color: 0x3b2f20,
+      opacity: 0.14,
     });
     const deskMesh = new THREE.Mesh(deskGeo, deskMat);
     deskMesh.rotation.x = -Math.PI / 2;
@@ -332,7 +415,7 @@ export default function Workbench3D({
     deskMesh.layers.set(1);
     scene.add(deskMesh);
 
-    const gridHelper = new THREE.GridHelper(260, 26, 0xc2b9a7, 0xe4dfd3);
+    const gridHelper = new THREE.GridHelper(260, 26, 0xd6c6af, 0xd6c6af);
     gridHelper.position.y = 0.01;
     gridHelper.layers.set(1);
     scene.add(gridHelper);
@@ -394,6 +477,44 @@ export default function Workbench3D({
     hoverRing.layers.set(1);
     circuitRoot.add(hoverRing);
 
+    // Subtle floor highlight ring for hovered component (Learn-ESP32 selective lift highlight)
+    const hoverCompRingGeo = new THREE.RingGeometry(0.93, 1.03, 40);
+    const hoverCompRingMat = new THREE.MeshBasicMaterial({
+      color: 0x0284c7,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const hoverCompRing = new THREE.Mesh(hoverCompRingGeo, hoverCompRingMat);
+    hoverCompRing.rotation.x = -Math.PI / 2;
+    hoverCompRing.position.y = 0.22;
+    hoverCompRing.visible = false;
+    hoverCompRing.layers.set(1);
+    circuitRoot.add(hoverCompRing);
+
+    // UI-to-3D highlight beacons (lit when user hovers a Pinout row or Code Snippet chip)
+    const uiBeaconPinGeo = new THREE.TorusGeometry(2.15, 0.44, 12, 28);
+    const uiBeaconPinMat = new THREE.MeshBasicMaterial({ color: 0xea580c });
+    const uiBeaconPin = new THREE.Mesh(uiBeaconPinGeo, uiBeaconPinMat);
+    uiBeaconPin.rotation.x = Math.PI / 2;
+    uiBeaconPin.visible = false;
+    uiBeaconPin.layers.set(1);
+    circuitRoot.add(uiBeaconPin);
+
+    const uiBeaconCompGeo = new THREE.RingGeometry(0.91, 1.08, 40);
+    const uiBeaconCompMat = new THREE.MeshBasicMaterial({
+      color: 0xea580c,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const uiBeaconComp = new THREE.Mesh(uiBeaconCompGeo, uiBeaconCompMat);
+    uiBeaconComp.rotation.x = -Math.PI / 2;
+    uiBeaconComp.position.y = 0.28;
+    uiBeaconComp.visible = false;
+    uiBeaconComp.layers.set(1);
+    circuitRoot.add(uiBeaconComp);
+
     // Live rubber-band 3D preview wire during click-drag wiring
     const previewWireMat = new THREE.MeshStandardMaterial({
       color: 0xea580c,
@@ -430,6 +551,11 @@ export default function Workbench3D({
     let camTransition: { targetPos: THREE.Vector3; targetLook: THREE.Vector3 } | null = null;
     let followTarget: SelectionTarget = null;
     let lastFollowPos: THREE.Vector3 | null = null;
+    let hoveredCompId: string | null = null;
+    let hoveredIsEsp32 = false;
+    let hoveredSubpartId: Esp32SubpartId | null = null;
+    const hoverLifts = new Map<string, number>();
+    const subpartLifts = new Map<string, number>();
     const pressedKeys = new Set<string>();
 
     let frameId = 0;
@@ -492,6 +618,29 @@ export default function Workbench3D({
       return off.clone().applyMatrix4(entry.handle.group.matrix);
     }
 
+    function applyBoardTransform(group: THREE.Object3D, bp: BoardPose) {
+      group.rotation.order = 'YXZ';
+      const baseY = bp.standVertical ? ESP32_BOARD_DIMS.lengthMm / 2 : 0;
+      group.position.set(bp.xMm, baseY, bp.zMm);
+      group.rotation.set(
+        bp.standVertical ? Math.PI / 2 : 0,
+        (bp.rotationDeg * Math.PI) / 180,
+        0,
+      );
+    }
+
+    function applyCompTransform(group: THREE.Object3D, comp: PlacedComponent, liftY = 0) {
+      const spec = COMPONENT_CATALOG[comp.type];
+      group.rotation.order = 'YXZ';
+      const baseY = comp.yMm + (comp.standVertical ? spec.footprintMm.length / 2 : 0);
+      group.position.set(comp.xMm, baseY + liftY, comp.zMm);
+      group.rotation.set(
+        comp.standVertical ? Math.PI / 2 : 0,
+        (comp.rotationDeg * Math.PI) / 180,
+        0,
+      );
+    }
+
     function updateSelectionVisuals() {
       const st = liveStateRef.current;
       const isPrintBed = st.mode === 'enclosure' && st.viewPresentation === 'print_bed';
@@ -516,11 +665,7 @@ export default function Workbench3D({
       }
 
       if (st.selection?.kind === 'esp32' && st.boardPresent) {
-        const { halfW, halfL } = getRotatedHalfExtents(
-          ESP32_BOARD_DIMS.widthMm,
-          ESP32_BOARD_DIMS.lengthMm,
-          st.boardPose.rotationDeg,
-        );
+        const { halfW, halfL } = getEsp32Footprint(st.boardPose);
         const r = Math.hypot(halfW, halfL) + 3.5;
         selRing.visible = true;
         selRing.scale.set(r, r, 1);
@@ -528,12 +673,7 @@ export default function Workbench3D({
       } else if (st.selection?.kind === 'comp') {
         const entry = compHandlesMap.get(st.selection.id);
         if (entry) {
-          const spec = COMPONENT_CATALOG[entry.comp.type];
-          const { halfW, halfL } = getRotatedHalfExtents(
-            spec.footprintMm.width,
-            spec.footprintMm.length,
-            entry.comp.rotationDeg,
-          );
+          const { halfW, halfL } = getComponentFootprint(entry.comp);
           const r = Math.max(8, Math.hypot(halfW, halfL) + 3.0);
           selRing.visible = true;
           selRing.scale.set(r, r, 1);
@@ -561,6 +701,34 @@ export default function Workbench3D({
         }
       } else {
         wireMarker.visible = false;
+      }
+
+      // UI-to-3D highlight beacons (from Pinout table or Code Snippet chips)
+      if (!isPrintBed && st.highlightedPinLabel && st.boardPresent && esp32Handles) {
+        const pinPos = resolveEndpointLocalPos({ kind: 'esp32', pinLabel: st.highlightedPinLabel });
+        if (pinPos) {
+          uiBeaconPin.position.set(pinPos.x, pinPos.y + 2.6, pinPos.z);
+          uiBeaconPin.visible = true;
+        } else {
+          uiBeaconPin.visible = false;
+        }
+      } else {
+        uiBeaconPin.visible = false;
+      }
+
+      if (!isPrintBed && st.highlightedCompId) {
+        const entry = compHandlesMap.get(st.highlightedCompId);
+        if (entry) {
+          const { halfW, halfL } = getComponentFootprint(entry.comp);
+          const r = Math.max(9, Math.hypot(halfW, halfL) + 3.6);
+          uiBeaconComp.scale.set(r, r, 1);
+          uiBeaconComp.position.set(entry.comp.xMm, 0.28, entry.comp.zMm);
+          uiBeaconComp.visible = true;
+        } else {
+          uiBeaconComp.visible = false;
+        }
+      } else {
+        uiBeaconComp.visible = false;
       }
     }
 
@@ -592,8 +760,65 @@ export default function Workbench3D({
 
       if (esp32Handles) {
         esp32Handles.group.visible = st.boardPresent;
-        esp32Handles.group.position.set(st.boardPose.xMm, 0, st.boardPose.zMm);
-        esp32Handles.group.rotation.y = (st.boardPose.rotationDeg * Math.PI) / 180;
+        applyBoardTransform(esp32Handles.group, st.boardPose);
+      }
+
+      // Smooth selective hover lift for ONLY the hovered external hardware component
+      let liftAnimating = false;
+      for (const [id, { handle, comp }] of compHandlesMap.entries()) {
+        const shouldLift =
+          !isPrintBed &&
+          (hoveredCompId === id || st.highlightedCompId === id) &&
+          !dragSession &&
+          !wireDragSession;
+        const targetLift = shouldLift ? 2.6 : 0;
+        const curLift = hoverLifts.get(id) ?? 0;
+        const nextLift = isSoftwareGl
+          ? targetLift
+          : THREE.MathUtils.damp(curLift, targetLift, 13, dt);
+        hoverLifts.set(id, nextLift);
+        applyCompTransform(handle.group, comp, nextLift);
+        if (Math.abs(nextLift - targetLift) > 0.025) {
+          liftAnimating = true;
+        }
+      }
+
+      // Smooth selective micro-lift for ALL 25 ESP32 DevKit V1 sub-parts (active in Orbit & Move modes)
+      if (esp32Handles) {
+        const subpartsAllowed =
+          !isPrintBed &&
+          st.boardPresent &&
+          (st.interactionTool !== 'wire' || st.inspectSubparts) &&
+          !dragSession &&
+          !wireDragSession;
+        for (const sub of Object.values(esp32Handles.subparts)) {
+          if (!sub) continue;
+          const targetLift = subpartsAllowed && hoveredSubpartId === sub.id ? 3.2 : 0;
+          const curLift = subpartLifts.get(sub.id) ?? 0;
+          const nextLift = isSoftwareGl
+            ? targetLift
+            : THREE.MathUtils.damp(curLift, targetLift, 14, dt);
+          subpartLifts.set(sub.id, nextLift);
+          sub.group.position.y = sub.baseY + nextLift;
+          if (Math.abs(nextLift - targetLift) > 0.025) {
+            liftAnimating = true;
+          }
+        }
+      }
+
+      if (!isPrintBed && hoveredCompId && !dragSession && !wireDragSession) {
+        const entry = compHandlesMap.get(hoveredCompId);
+        if (entry) {
+          const { halfW, halfL } = getComponentFootprint(entry.comp);
+          const r = Math.max(8, Math.hypot(halfW, halfL) + 2.4);
+          hoverCompRing.visible = true;
+          hoverCompRing.scale.set(r, r, 1);
+          hoverCompRing.position.set(entry.comp.xMm, 0.22, entry.comp.zMm);
+        } else {
+          hoverCompRing.visible = false;
+        }
+      } else {
+        hoverCompRing.visible = false;
       }
 
       enclosureRoot.visible = showEnc;
@@ -717,7 +942,12 @@ export default function Workbench3D({
         }
       }
 
-      return Math.abs(curExplode - targetExplode) > 0.005 || camTransition !== null || wasdActive;
+      return (
+        Math.abs(curExplode - targetExplode) > 0.005 ||
+        camTransition !== null ||
+        wasdActive ||
+        liftAnimating
+      );
     }
 
     function requestRender() {
@@ -749,6 +979,12 @@ export default function Workbench3D({
     controls.addEventListener('change', requestRender);
     controls.addEventListener('start', () => {
       camTransition = null;
+      hoveredCompId = null;
+      hoveredIsEsp32 = false;
+      hoveredSubpartId = null;
+      setHoverCallout(null);
+      setContextMenu(null);
+      hoverStateRef.current.calloutKey = null;
     });
 
     function rebuildCircuit() {
@@ -765,14 +1001,12 @@ export default function Workbench3D({
       const st = liveStateRef.current;
       const bp = st.boardPose;
       esp32Handles.group.visible = st.boardPresent;
-      esp32Handles.group.position.set(bp.xMm, 0, bp.zMm);
-      esp32Handles.group.rotation.y = (bp.rotationDeg * Math.PI) / 180;
+      applyBoardTransform(esp32Handles.group, bp);
       esp32Handles.group.updateMatrix();
 
       for (const comp of st.components) {
         const handle = buildComponentVisual(comp);
-        handle.group.position.set(comp.xMm, comp.yMm, comp.zMm);
-        handle.group.rotation.y = (comp.rotationDeg * Math.PI) / 180;
+        applyCompTransform(handle.group, comp, 0);
         circuitRoot.add(handle.group);
         compHandlesMap.set(comp.id, { handle, comp });
 
@@ -937,9 +1171,25 @@ export default function Workbench3D({
           const angle = g !== null ? (sim.servoAngles[g] ?? 90) : 90;
           handle.updateVisual({ servoAngle: angle });
         } else if (comp.type === 'oled') {
-          handle.updateVisual({ oledCommands: sim.oledCommands });
+          const sda = resolveEffectiveGpio(comp.id, 'sda', comps, ew);
+          const scl = resolveEffectiveGpio(comp.id, 'scl', comps, ew);
+          const i2cWired = sda === 21 && scl === 22;
+          handle.updateVisual({ oledCommands: i2cWired ? sim.oledCommands : [] });
         } else if (comp.type === 'lcd1602') {
-          handle.updateVisual({ lcdLines: sim.lcdLines });
+          const sda = resolveEffectiveGpio(comp.id, 'sda', comps, ew);
+          const scl = resolveEffectiveGpio(comp.id, 'scl', comps, ew);
+          const i2cWired = sda === 21 && scl === 22;
+          handle.updateVisual({ lcdLines: i2cWired ? sim.lcdLines : ['', ''] });
+        } else if (comp.type === 'buzzer') {
+          const g = resolveEffectiveGpio(comp.id, 'sig', comps, ew);
+          const p = g !== null ? sim.pins[g] : undefined;
+          handle.updateVisual({
+            toneFreq: p?.toneFreq ?? 0,
+            digitalVal: p?.digital ?? 0,
+          });
+        } else if (comp.type === 'microsd') {
+          const cs = resolveEffectiveGpio(comp.id, 'cs', comps, ew);
+          handle.updateVisual({ sdActive: cs !== null && Boolean(sim.sdActive) });
         } else if (comp.type === 'neopixel') {
           const g = resolveEffectiveGpio(comp.id, 'din', comps, ew);
           const cols = g !== null ? sim.neopixelColors[g] : undefined;
@@ -948,8 +1198,83 @@ export default function Workbench3D({
           handle.updateVisual({ potValue: env.potValues[id] ?? 2048 });
         } else if (comp.type === 'button') {
           handle.updateVisual({ buttonPressed: Boolean(env.buttonStates[id]) });
+        } else if (comp.type === 'radar') {
+          const g = resolveEffectiveGpio(comp.id, 'out', comps, ew);
+          const p = g !== null ? sim.pins[g] : undefined;
+          handle.updateVisual({
+            radarDetected: Boolean(env.radarDetected),
+            digitalVal: p?.digital ?? 0,
+          });
+        } else if (comp.type === 'water_pump') {
+          const g = resolveEffectiveGpio(comp.id, 'in', comps, ew);
+          const p = g !== null ? sim.pins[g] : undefined;
+          const pumpFlow = p
+            ? p.mode === 'PWM'
+              ? p.pwmDuty / 255
+              : p.digital
+                ? 1
+                : 0
+            : 0;
+          handle.updateVisual({
+            pumpFlow,
+            digitalVal: p?.digital ?? 0,
+            pwmDuty: p?.pwmDuty ?? 0,
+          });
+        } else if (comp.type === 'robot_arm') {
+          const gBase = resolveEffectiveGpio(comp.id, 'base', comps, ew);
+          const gGrip = resolveEffectiveGpio(comp.id, 'grip', comps, ew);
+          const pBase = gBase !== null ? sim.pins[gBase] : undefined;
+          const pGrip = gGrip !== null ? sim.pins[gGrip] : undefined;
+          const armBaseAngle =
+            gBase !== null
+              ? (sim.servoAngles[gBase] ??
+                (pBase?.mode === 'PWM' ? Math.round((pBase.pwmDuty / 255) * 180) : 90))
+              : 90;
+          const armGripAngle =
+            gGrip !== null
+              ? (sim.servoAngles[gGrip] ??
+                (pGrip?.mode === 'PWM' ? Math.round((pGrip.pwmDuty / 255) * 180) : 35))
+              : 35;
+          handle.updateVisual({ armBaseAngle, armGripAngle });
+        } else if (comp.type === 'prop_water_tank') {
+          handle.updateVisual({
+            waterLevelPct: sim.waterLevelPct ?? env.waterLevelPct ?? 25,
+          });
         }
       }
+
+      // Live signal flow glow along active GPIO jumper wires during simulation
+      for (const wh of wireHandles) {
+        if (!sim.running || !wh.meta) {
+          wh.setSignalLevel(0);
+          continue;
+        }
+        let gpio: number | null = null;
+        if (wh.meta.kind === 'pinMap') {
+          gpio =
+            resolveEffectiveGpio(wh.meta.compId, wh.meta.pinKey, comps, ew) ??
+            findPinByLabel(wh.meta.esp32PinLabel)?.gpio ??
+            null;
+        } else {
+          const epA = wh.meta.from;
+          const epB = wh.meta.to;
+          if (epA.kind === 'esp32') gpio = findPinByLabel(epA.pinLabel)?.gpio ?? null;
+          else if (epB.kind === 'esp32') gpio = findPinByLabel(epB.pinLabel)?.gpio ?? null;
+          else gpio = resolveEffectiveGpio(epA.compId, epA.pinKey, comps, ew);
+        }
+        const p = gpio !== null ? sim.pins[gpio] : undefined;
+        const level = p
+          ? p.toneFreq > 0
+            ? 1
+            : p.pwmDuty > 0
+              ? Math.min(1, p.pwmDuty / 255)
+              : p.digital
+                ? 1
+                : 0
+          : 0;
+        wh.setSignalLevel(level);
+      }
+
       requestRender();
     }
 
@@ -1093,6 +1418,7 @@ export default function Workbench3D({
     const intersectPt = new THREE.Vector3();
 
     let pointerDownPos = { x: 0, y: 0 };
+    let rightDownPos: { x: number; y: number } | null = null;
     let activeButtonId: string | null = null;
     let dragSession:
       | { kind: 'board'; offsetX: number; offsetZ: number }
@@ -1129,6 +1455,53 @@ export default function Workbench3D({
         hoverStateRef.current.text = nextText;
         setHoverLabel(label);
       }
+    };
+
+    const _projVec = new THREE.Vector3();
+    const projectCallout = (
+      key: string,
+      worldAnchor: THREE.Vector3,
+      info: HoverCalloutInfo,
+      rectW: number,
+      rectH: number,
+    ): ProjectedCallout | null => {
+      _projVec.copy(worldAnchor).project(camera);
+      if (_projVec.z < -1 || _projVec.z > 1) return null;
+      const anchorX = (_projVec.x * 0.5 + 0.5) * rectW;
+      const anchorY = (-_projVec.y * 0.5 + 0.5) * rectH;
+      if (anchorX < -20 || anchorX > rectW + 20 || anchorY < -20 || anchorY > rectH + 20) return null;
+
+      const cardW = 272;
+      const cardH = 104;
+      const placeLeft = anchorX > rectW * 0.56;
+      const cardSide: 'left' | 'right' = placeLeft ? 'left' : 'right';
+      const rawCardX = placeLeft ? anchorX - cardW - 44 : anchorX + 44;
+      const rawCardY = anchorY - 48;
+      const cardX = Math.max(14, Math.min(rectW - cardW - 14, rawCardX));
+      const cardY = Math.max(58, Math.min(rectH - cardH - 76, rawCardY));
+      return {
+        key,
+        info,
+        anchorX,
+        anchorY,
+        cardX,
+        cardY,
+        cardSide,
+        viewportW: rectW,
+        viewportH: rectH,
+      };
+    };
+
+    const clearHoverInspection = () => {
+      const hadHover = hoveredCompId !== null || hoveredIsEsp32 || hoveredSubpartId !== null;
+      hoveredCompId = null;
+      hoveredIsEsp32 = false;
+      hoveredSubpartId = null;
+      if (hoverStateRef.current.calloutKey !== null) {
+        hoverStateRef.current.calloutKey = null;
+        setHoverCallout(null);
+      }
+      if (hadHover) requestRender();
     };
 
     const updatePointer = (e: PointerEvent) => {
@@ -1296,14 +1669,43 @@ export default function Workbench3D({
       return null;
     };
 
+    const pickEsp32SubpartAtPointer = (): Esp32SubpartId | null => {
+      const st = liveStateRef.current;
+      if (!esp32Handles || !st.boardPresent) return null;
+      if (st.interactionTool === 'wire' && !st.inspectSubparts) return null;
+      const hits = raycaster.intersectObjects([esp32Handles.group], true);
+      for (const h of hits) {
+        if (h.object.userData?.esp32PinLabel) continue;
+        let cur: THREE.Object3D | null = h.object;
+        while (cur && cur !== esp32Handles.group) {
+          if (cur.userData?.esp32SubpartId) {
+            return cur.userData.esp32SubpartId as Esp32SubpartId;
+          }
+          cur = cur.parent;
+        }
+        // Hit the bare PCB substrate first -> don't look through PCB to something behind it
+        break;
+      }
+      return null;
+    };
+
     const pickEnclosureAtPointer = (): SelectionTarget => {
       if (!enclosureRoot.visible) return null;
       const hits = raycaster.intersectObjects(enclosureRoot.children, true);
       return hits.length > 0 ? { kind: 'enclosure' } : null;
     };
 
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
     const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 2) {
+        rightDownPos = { x: e.clientX, y: e.clientY };
+        return;
+      }
       if (e.button !== 0) return;
+      setContextMenu(null);
       pointerDownPos = { x: e.clientX, y: e.clientY };
       updatePointer(e);
       const st = liveStateRef.current;
@@ -1454,11 +1856,7 @@ export default function Workbench3D({
             st.mode === 'enclosure' || st.showEnclosureInSim ? st.enclosureConfig : null;
 
           if (dragSession.kind === 'board') {
-            const { halfW, halfL } = getRotatedHalfExtents(
-              ESP32_BOARD_DIMS.widthMm,
-              ESP32_BOARD_DIMS.lengthMm,
-              st.boardPose.rotationDeg,
-            );
+            const { halfW, halfL } = getEsp32Footprint(st.boardPose);
             const resolved = resolveNonOverlappingPose({
               movingId: '__esp32__',
               targetX: rawX,
@@ -1481,12 +1879,7 @@ export default function Workbench3D({
             const draggedCompId = dragSession.compId;
             const comp = st.components.find((c) => c.id === draggedCompId);
             if (comp) {
-              const spec = COMPONENT_CATALOG[comp.type];
-              const { halfW, halfL } = getRotatedHalfExtents(
-                spec.footprintMm.width,
-                spec.footprintMm.length,
-                comp.rotationDeg,
-              );
+              const { halfW, halfL } = getComponentFootprint(comp);
               const resolved = resolveNonOverlappingPose({
                 movingId: comp.id,
                 targetX: rawX,
@@ -1498,7 +1891,7 @@ export default function Workbench3D({
                 boardPose: st.boardPose,
                 boardPresent: st.boardPresent,
                 components: st.components,
-                enclosureConfig: activeEnclosure,
+                enclosureConfig: isPropComponent(comp.type) ? null : activeEnclosure,
               });
               callbacksRef.current.onMoveComponent(comp.id, resolved.xMm, resolved.zMm);
             }
@@ -1507,27 +1900,35 @@ export default function Workbench3D({
         return;
       }
 
-      // Hover feedback for pins and wires
-      if (st.interactionTool === 'wire' && st.mode === 'simulator') {
-        const pinHit = pickPinAtPointer(st.pendingWireFrom ?? undefined);
-        if (pinHit) {
-          hoverRing.position.set(pinHit.localPos.x, pinHit.localPos.y + 2.2, pinHit.localPos.z);
+      // Hide callout cleanly if pointer leaves canvas or user is orbiting with mouse button held
+      const insideCanvas =
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom;
+      if (!insideCanvas || e.buttons !== 0) {
+        clearHoverInspection();
+        setHoverUi(null, null);
+        if (hoverRing.visible) {
+          hoverRing.visible = false;
+          requestRender();
+        }
+        return;
+      }
+
+      // Update live rubber-band wire preview if two-click wiring is in progress
+      if (st.pendingWireFrom) {
+        const pinHitPending = pickPinAtPointer(st.pendingWireFrom);
+        if (pinHitPending) {
+          hoverRing.position.set(pinHitPending.localPos.x, pinHitPending.localPos.y + 2.2, pinHitPending.localPos.z);
           hoverRing.visible = true;
-          setHoverUi({ text: pinHit.label, x: relX, y: relY }, 'crosshair');
-          if (st.pendingWireFrom) {
-            const pA = resolveEndpointLocalPos(st.pendingWireFrom);
-            updatePreviewWire(pA, pinHit.localPos);
-          }
+          const pA = resolveEndpointLocalPos(st.pendingWireFrom);
+          updatePreviewWire(pA, pinHitPending.localPos);
+          setHoverUi({ text: `-> ${pinHitPending.label}`, x: relX, y: relY }, 'crosshair');
+          clearHoverInspection();
           requestRender();
           return;
         }
-      }
-
-      if (hoverRing.visible) {
-        hoverRing.visible = false;
-        requestRender();
-      }
-      if (st.pendingWireFrom) {
         const pA = resolveEndpointLocalPos(st.pendingWireFrom);
         dragPlane.constant = -(circuitRoot.position.y + 4.5);
         if (pA && raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
@@ -1540,19 +1941,314 @@ export default function Workbench3D({
         requestRender();
       }
 
-      const wireHit = pickWireAtPointer();
-      if (wireHit) {
-        const labelStr = getWireMetaLabel(wireHit.wire);
-        const epText = wireHit.end
-          ? `Drag plug (${labelStr})`
-          : `Wire ${labelStr}`;
-        setHoverUi({ text: epText, x: relX, y: relY }, 'pointer');
-      } else {
-        setHoverUi(null, null);
+      // Universal Learn-ESP32 style Hover Inspection (pins/sockets -> wires -> components/ESP32)
+      const isPrintBed = st.mode === 'enclosure' && st.viewPresentation === 'print_bed';
+      if (!isPrintBed) {
+        // 1. Pin or Breadboard 400-pt socket hover (works in orbit, move, AND wire modes!)
+        const pinHit = pickPinAtPointer(st.pendingWireFrom ?? undefined);
+        if (pinHit) {
+          hoverRing.position.set(pinHit.localPos.x, pinHit.localPos.y + 2.2, pinHit.localPos.z);
+          hoverRing.visible = true;
+          const hadLift = hoveredCompId !== null || hoveredIsEsp32 || hoveredSubpartId !== null;
+          hoveredCompId = null;
+          hoveredIsEsp32 = false;
+          hoveredSubpartId = null;
+
+          let info: HoverCalloutInfo | null = null;
+          let key = '';
+          const ep = pinHit.endpoint;
+          if (ep.kind === 'esp32') {
+            key = `pin:esp32:${ep.pinLabel}`;
+            info = describeEsp32PinCallout(
+              ep.pinLabel,
+              st.components,
+              st.extraWires,
+              st.lang,
+            );
+          } else {
+            const comp = st.components.find((c) => c.id === ep.compId);
+            if (comp) {
+              key = `pin:comp:${comp.id}:${ep.pinKey}`;
+              info = describeComponentPinCallout(
+                comp,
+                ep.pinKey,
+                st.components,
+                st.extraWires,
+                st.lang,
+              );
+            }
+          }
+
+          if (info) {
+            _tmpVecC.copy(pinHit.localPos);
+            _tmpVecC.y += circuitRoot.position.y + 1.2;
+            const projected = projectCallout(key, _tmpVecC, info, rect.width, rect.height);
+            hoverStateRef.current.calloutKey = projected?.key ?? null;
+            setHoverCallout(projected);
+          }
+          setHoverUi(null, st.interactionTool === 'wire' ? 'crosshair' : 'pointer');
+          if (hadLift || hoverRing.visible) requestRender();
+          return;
+        }
+
+        if (hoverRing.visible) {
+          hoverRing.visible = false;
+          requestRender();
+        }
+
+        // 2. Wire hover
+        const wireHit = pickWireAtPointer();
+        if (wireHit) {
+          const hadLift = hoveredCompId !== null || hoveredIsEsp32 || hoveredSubpartId !== null;
+          hoveredCompId = null;
+          hoveredIsEsp32 = false;
+          hoveredSubpartId = null;
+          const eps = getWireMetaEndpoints(wireHit.wire);
+          const wh = wireHandles.find((w) =>
+            wireHit.wire.kind === 'pinMap'
+              ? w.meta?.kind === 'pinMap' &&
+                w.meta.compId === wireHit.wire.compId &&
+                w.meta.pinKey === wireHit.wire.pinKey
+              : w.meta?.kind === 'extra' && w.meta.wireId === wireHit.wire.wireId,
+          );
+          if (wh) {
+            _tmpVecC.copy(wh.startPos).add(wh.endPos).multiplyScalar(0.5);
+            _tmpVecC.y += circuitRoot.position.y + 8;
+            const info = describeWireCallout(eps.from, eps.to, st.components, st.extraWires, st.lang);
+            const key = `wire:${getWireMetaLabel(wireHit.wire)}`;
+            const projected = projectCallout(key, _tmpVecC, info, rect.width, rect.height);
+            hoverStateRef.current.calloutKey = projected?.key ?? null;
+            setHoverCallout(projected);
+          }
+          setHoverUi(null, 'pointer');
+          if (hadLift) requestRender();
+          return;
+        }
+
+        // 3. Liftable ESP32 DevKit V1 sub-part inspection (WROOM, USB-C, CP2102, AMS1117, EN/BOOT, LEDs)
+        const subpartHit = pickEsp32SubpartAtPointer();
+        if (subpartHit && esp32Handles) {
+          const sub = esp32Handles.subparts[subpartHit];
+          if (sub) {
+            const changed =
+              hoveredSubpartId !== subpartHit || hoveredCompId !== null || hoveredIsEsp32;
+            hoveredSubpartId = subpartHit;
+            hoveredCompId = null;
+            hoveredIsEsp32 = false;
+            scene.updateMatrixWorld(true);
+            sub.group.getWorldPosition(_tmpVecC);
+            _tmpVecC.y += sub.anchorHeight + 2.4;
+            const info = describeEsp32SubpartCallout(subpartHit, st.lang);
+            const projected = projectCallout(
+              `subpart:${subpartHit}`,
+              _tmpVecC,
+              info,
+              rect.width,
+              rect.height,
+            );
+            hoverStateRef.current.calloutKey = projected?.key ?? null;
+            setHoverCallout(projected);
+            setHoverUi(null, 'pointer');
+            if (changed) requestRender();
+            return;
+          }
+        }
+
+        // 4. Hardware component hover -> selective 3D lift + SVG leader-line callout
+        // (Bare ESP32 PCB hover intentionally shows NO annoying board popup — specs live in Board Specs button & Inspector)
+        const hwHit = pickHardwareAtPointer();
+        if (hwHit?.kind === 'comp') {
+          const comp = st.components.find((c) => c.id === hwHit.id);
+          const entry = compHandlesMap.get(hwHit.id);
+          if (comp && entry) {
+            const changed =
+              hoveredCompId !== comp.id || hoveredIsEsp32 || hoveredSubpartId !== null;
+            hoveredCompId = comp.id;
+            hoveredIsEsp32 = false;
+            hoveredSubpartId = null;
+            const spec = COMPONENT_CATALOG[comp.type];
+            const effH = comp.standVertical ? spec.footprintMm.length : spec.footprintMm.height;
+            _tmpVecC.set(
+              comp.xMm,
+              circuitRoot.position.y + comp.yMm + Math.min(26, effH * 0.85) + 2.6,
+              comp.zMm,
+            );
+            const info = describeComponentCallout(comp, st.components, st.extraWires, st.lang);
+            const projected = projectCallout(
+              `comp:${comp.id}`,
+              _tmpVecC,
+              info,
+              rect.width,
+              rect.height,
+            );
+            hoverStateRef.current.calloutKey = projected?.key ?? null;
+            setHoverCallout(projected);
+            setHoverUi(null, 'pointer');
+            if (changed) requestRender();
+            return;
+          }
+        }
       }
+
+      clearHoverInspection();
+      setHoverUi(null, null);
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      // Quick right-click (< 5px travel) opens Smart Code Context Menu without conflicting with right-drag pan!
+      if (e.button === 2) {
+        const down = rightDownPos;
+        rightDownPos = null;
+        if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5) {
+          const rect = renderer.domElement.getBoundingClientRect();
+          const inside =
+            e.clientX >= rect.left &&
+            e.clientX <= rect.right &&
+            e.clientY >= rect.top &&
+            e.clientY <= rect.bottom;
+          if (!inside) return;
+
+          updatePointer(e);
+          const st = liveStateRef.current;
+          const menuX = Math.max(12, Math.min(rect.width - 274, e.clientX - rect.left + 6));
+          const menuY = Math.max(54, Math.min(rect.height - 235, e.clientY - rect.top + 6));
+
+          const pinHit = pickPinAtPointer();
+          if (pinHit) {
+            const ep = pinHit.endpoint;
+            if (ep.kind === 'esp32') {
+              const info = describeEsp32PinCallout(ep.pinLabel, st.components, st.extraWires, st.lang);
+              const smartSpec = buildSmartInsertForEsp32Pin(ep.pinLabel, st.components, st.extraWires);
+              setHoverCallout(null);
+              setContextMenu({
+                x: menuX,
+                y: menuY,
+                badge: info.badge,
+                title: info.title,
+                subtitle: info.subtitle,
+                accentColor: info.accentColor,
+                smartSpec,
+                cursorSnippet: smartSpec.cursorSnippet,
+                selectionTarget: { kind: 'esp32' },
+                canDelete: false,
+              });
+              return;
+            }
+            const comp = st.components.find((c) => c.id === ep.compId);
+            if (comp) {
+              const info = describeComponentPinCallout(comp, ep.pinKey, st.components, st.extraWires, st.lang);
+              const smartSpec = buildSmartInsertForComponentPin(comp, ep.pinKey, st.components, st.extraWires);
+              setHoverCallout(null);
+              setContextMenu({
+                x: menuX,
+                y: menuY,
+                badge: info.badge,
+                title: info.title,
+                subtitle: info.subtitle,
+                accentColor: info.accentColor,
+                smartSpec,
+                cursorSnippet: smartSpec.cursorSnippet,
+                selectionTarget: { kind: 'comp', id: comp.id },
+                canDelete: true,
+              });
+              return;
+            }
+          }
+
+          const wireHit = pickWireAtPointer();
+          if (wireHit) {
+            const eps = getWireMetaEndpoints(wireHit.wire);
+            const info = describeWireCallout(eps.from, eps.to, st.components, st.extraWires, st.lang);
+            const wt = getWireSelectionTarget(wireHit.wire);
+            let smartSpec: SmartInsertSpec | undefined;
+            if (eps.from.kind === 'esp32') {
+              smartSpec = buildSmartInsertForEsp32Pin(eps.from.pinLabel, st.components, st.extraWires);
+            } else if (eps.to.kind === 'esp32') {
+              smartSpec = buildSmartInsertForEsp32Pin(eps.to.pinLabel, st.components, st.extraWires);
+            }
+            setHoverCallout(null);
+            setContextMenu({
+              x: menuX,
+              y: menuY,
+              badge: info.badge,
+              title: info.title,
+              subtitle: info.subtitle,
+              accentColor: info.accentColor,
+              smartSpec,
+              cursorSnippet: smartSpec?.cursorSnippet,
+              selectionTarget: wt,
+              canDelete: true,
+            });
+            return;
+          }
+
+          const subpartHit = pickEsp32SubpartAtPointer();
+          if (subpartHit) {
+            const info = describeEsp32SubpartCallout(subpartHit, st.lang);
+            const smartSpec = buildSmartInsertForSubpart(subpartHit);
+            setHoverCallout(null);
+            setContextMenu({
+              x: menuX,
+              y: menuY,
+              badge: info.badge,
+              title: info.title,
+              subtitle: info.subtitle,
+              accentColor: info.accentColor,
+              smartSpec,
+              cursorSnippet: smartSpec.cursorSnippet,
+              selectionTarget: { kind: 'esp32' },
+              canDelete: false,
+            });
+            return;
+          }
+
+          const hwHit = pickHardwareAtPointer();
+          if (hwHit?.kind === 'comp') {
+            const comp = st.components.find((c) => c.id === hwHit.id);
+            if (comp) {
+              const info = describeComponentCallout(comp, st.components, st.extraWires, st.lang);
+              const smartSpec = buildSmartInsertForComponent(comp, st.components, st.extraWires);
+              setHoverCallout(null);
+              setContextMenu({
+                x: menuX,
+                y: menuY,
+                badge: info.badge,
+                title: info.title,
+                subtitle: info.subtitle,
+                accentColor: info.accentColor,
+                smartSpec,
+                cursorSnippet: smartSpec.cursorSnippet,
+                selectionTarget: { kind: 'comp', id: comp.id },
+                canDelete: true,
+              });
+              return;
+            }
+          } else if (hwHit?.kind === 'esp32' && st.boardPresent) {
+            const info = describeEsp32BoardCallout(st.lang);
+            const smartSpec = buildSmartInsertForSubpart('led_gpio2');
+            setHoverCallout(null);
+            setContextMenu({
+              x: menuX,
+              y: menuY,
+              badge: info.badge,
+              title: info.title,
+              subtitle: info.subtitle,
+              accentColor: info.accentColor,
+              smartSpec,
+              cursorSnippet: 'LED_BUILTIN',
+              selectionTarget: { kind: 'esp32' },
+              canDelete: true,
+            });
+            return;
+          }
+
+          setContextMenu(null);
+        }
+        return;
+      }
+
+      if (e.button !== 0) return;
+
       const dx = e.clientX - pointerDownPos.x;
       const dy = e.clientY - pointerDownPos.y;
       const wasClick = Math.hypot(dx, dy) < 6;
@@ -1682,6 +2378,9 @@ export default function Workbench3D({
     ]);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const activeEl = document.activeElement as HTMLElement | null;
       if (
@@ -1706,11 +2405,23 @@ export default function Workbench3D({
 
     const onWindowBlur = () => {
       pressedKeys.clear();
+      setContextMenu(null);
+    };
+
+    const onPointerLeave = () => {
+      clearHoverInspection();
+      setHoverUi(null, null);
+      if (hoverRing.visible) {
+        hoverRing.visible = false;
+        requestRender();
+      }
     };
 
     // Capture phase ensures `controls.enabled = false` runs BEFORE OrbitControls captures the pointer!
     renderer.domElement.addEventListener('pointerdown', onPointerDown, { capture: true });
+    renderer.domElement.addEventListener('contextmenu', onContextMenu);
     renderer.domElement.addEventListener('dblclick', onDoubleClick);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('keydown', onKeyDown);
@@ -1757,7 +2468,9 @@ export default function Workbench3D({
       clearTimeout(frameId);
       resizeObs.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       renderer.domElement.removeEventListener('dblclick', onDoubleClick);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
@@ -1786,6 +2499,12 @@ export default function Workbench3D({
       wireMarkerMat.dispose();
       hoverRingGeo.dispose();
       hoverRingMat.dispose();
+      hoverCompRingGeo.dispose();
+      hoverCompRingMat.dispose();
+      uiBeaconPinGeo.dispose();
+      uiBeaconPinMat.dispose();
+      uiBeaconCompGeo.dispose();
+      uiBeaconCompMat.dispose();
       envTex.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -1817,6 +2536,9 @@ export default function Workbench3D({
     explodeAmount,
     selection,
     pendingWireFrom,
+    inspectSubparts,
+    highlightedPinLabel,
+    highlightedCompId,
   ]);
 
   useEffect(() => {
@@ -1857,6 +2579,199 @@ export default function Workbench3D({
       data-testid="workbench-3d-canvas"
       className={`w-full h-full relative select-none ${cursorClass}`}
     >
+      {/* Learn-ESP32 style SVG dashed leader-line + floating code callout card */}
+      {hoverCallout && !hoverLabel && !contextMenu && (
+        <>
+          <svg
+            className="pointer-events-none absolute inset-0 w-full h-full z-20 overflow-visible"
+            viewBox={`0 0 ${hoverCallout.viewportW} ${hoverCallout.viewportH}`}
+            preserveAspectRatio="none"
+          >
+            {(() => {
+              const cardAttachX =
+                hoverCallout.cardSide === 'left'
+                  ? hoverCallout.cardX + 272
+                  : hoverCallout.cardX;
+              const cardAttachY = hoverCallout.cardY + 26;
+              const elbowX =
+                hoverCallout.cardSide === 'left'
+                  ? cardAttachX + 18
+                  : cardAttachX - 18;
+              return (
+                <>
+                  <polyline
+                    points={`${hoverCallout.anchorX},${hoverCallout.anchorY} ${elbowX},${cardAttachY} ${cardAttachX},${cardAttachY}`}
+                    fill="none"
+                    stroke={hoverCallout.info.accentColor}
+                    strokeWidth="1.5"
+                    strokeDasharray="4 3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <circle
+                    cx={hoverCallout.anchorX}
+                    cy={hoverCallout.anchorY}
+                    r="5.5"
+                    fill="#FFFDF9"
+                    stroke={hoverCallout.info.accentColor}
+                    strokeWidth="2"
+                  />
+                  <circle
+                    cx={hoverCallout.anchorX}
+                    cy={hoverCallout.anchorY}
+                    r="2.2"
+                    fill={hoverCallout.info.accentColor}
+                  />
+                </>
+              );
+            })()}
+          </svg>
+          <div
+            data-testid="hover-callout-card"
+            style={{
+              left: hoverCallout.cardX,
+              top: hoverCallout.cardY,
+              width: 272,
+            }}
+            className="pointer-events-none absolute z-20 rounded-xl bg-[#FFFDF9] border border-[#D6D0C4] shadow-[0_8px_24px_rgba(28,25,23,0.12)] px-3 py-2.5 text-left"
+          >
+            <div className="flex items-center justify-between gap-1.5 mb-0.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: hoverCallout.info.accentColor }}
+                />
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#78716C] truncate">
+                  {hoverCallout.info.badge}
+                </span>
+              </div>
+              <span className="text-[9.5px] font-medium text-[#A8A29E] shrink-0">
+                {lang === 'th' ? 'คลิกขวา = โค้ด' : 'Right-click'}
+              </span>
+            </div>
+            <div className="text-[13px] font-bold text-[#1C1917] leading-tight truncate">
+              {hoverCallout.info.title}
+            </div>
+            <div className="text-[11px] text-[#57534E] leading-snug mt-0.5 line-clamp-2">
+              {hoverCallout.info.subtitle}
+            </div>
+            <div className="mt-1.5 px-2 py-1 rounded-md bg-[#F4EFE6] border border-[#E7E2D8] font-mono text-[10.5px] leading-snug text-[#1C1917] break-words">
+              {hoverCallout.info.codeHint}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Quick Right-Click Smart Code Context Menu (Solid Ivory, zero backdrop-blur) */}
+      {contextMenu && (
+        <div
+          data-testid="workbench-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y, width: 262 }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          className="absolute z-30 rounded-xl bg-[#FFFDF9] border border-[#D6D0C4] shadow-[0_14px_34px_rgba(28,25,23,0.18)] overflow-hidden text-left"
+        >
+          <div className="px-3 py-2 bg-[#F6F2EA] border-b border-[#E5DFD3]">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: contextMenu.accentColor }}
+              />
+              <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#78716C] truncate">
+                {contextMenu.badge}
+              </span>
+            </div>
+            <div className="text-[12.5px] font-bold text-[#1C1917] truncate mt-0.5">
+              {contextMenu.title}
+            </div>
+            <div className="text-[10.5px] text-[#57534E] truncate">{contextMenu.subtitle}</div>
+          </div>
+
+          <div className="p-1.5 flex flex-col gap-0.5">
+            {contextMenu.smartSpec && onSmartInsertCode && (
+              <button
+                type="button"
+                data-testid="ctx-smart-insert-btn"
+                onClick={() => {
+                  if (contextMenu.smartSpec) onSmartInsertCode(contextMenu.smartSpec);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-start gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-[#FDECE3] text-[#1C1917] transition-colors cursor-pointer"
+              >
+                <Code2 className="w-3.5 h-3.5 text-[#EA580C] mt-0.5 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-semibold text-[#1C1917] leading-tight">
+                    {lang === 'th' ? 'แทรกโค้ดครบชุดอัตโนมัติ' : 'Smart Insert Full Code'}
+                  </div>
+                  <div className="text-[10px] text-[#78716C] truncate mt-0.5">
+                    {lang === 'th'
+                      ? contextMenu.smartSpec.summaryTh
+                      : contextMenu.smartSpec.summaryEn}
+                  </div>
+                </div>
+              </button>
+            )}
+
+            {contextMenu.cursorSnippet && onCursorInsertCode && (
+              <button
+                type="button"
+                data-testid="ctx-cursor-insert-btn"
+                onClick={() => {
+                  if (contextMenu.cursorSnippet) {
+                    onCursorInsertCode(contextMenu.cursorSnippet, contextMenu.title);
+                  }
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-start gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#F4EFE6] text-[#1C1917] transition-colors cursor-pointer"
+              >
+                <PlusCircle className="w-3.5 h-3.5 text-[#0284C7] mt-0.5 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-medium text-[#1C1917] leading-tight">
+                    {lang === 'th' ? 'แทรกตรงเคอร์เซอร์' : 'Insert at Cursor'}
+                  </div>
+                  <div className="font-mono text-[10px] text-[#57534E] truncate mt-0.5">
+                    {contextMenu.cursorSnippet}
+                  </div>
+                </div>
+              </button>
+            )}
+
+            {contextMenu.selectionTarget && (
+              <button
+                type="button"
+                data-testid="ctx-focus-btn"
+                onClick={() => {
+                  if (contextMenu.selectionTarget) {
+                    onSelect(contextMenu.selectionTarget);
+                    sceneCtrlRef.current?.focusOnTarget(contextMenu.selectionTarget);
+                  }
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#F4EFE6] text-[11.5px] font-medium text-[#44403C] transition-colors cursor-pointer"
+              >
+                <Crosshair className="w-3.5 h-3.5 text-[#57534E] shrink-0" />
+                <span>{lang === 'th' ? 'โฟกัสกล้องที่จุดนี้' : 'Focus Camera Here'}</span>
+              </button>
+            )}
+
+            {contextMenu.canDelete && contextMenu.selectionTarget && onDeleteTarget && (
+              <button
+                type="button"
+                data-testid="ctx-delete-btn"
+                onClick={() => {
+                  if (contextMenu.selectionTarget) onDeleteTarget(contextMenu.selectionTarget);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-red-50 text-[11.5px] font-medium text-red-700 transition-colors cursor-pointer border-t border-[#EFECE3] mt-0.5 pt-2"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                <span>{lang === 'th' ? 'ลบวัตถุ / ตัดสายนี้' : 'Delete / Disconnect'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {hoverLabel && (
         <div
           style={{

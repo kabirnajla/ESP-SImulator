@@ -17,7 +17,7 @@ export const TH_COPY: UiCopy = {
   distance: 'ระยะวัตถุ (cm)',
   lightLux: 'ความสว่างแสง LDR (Lux)',
   pirMotion: 'ตรวจจับความเคลื่อนไหว PIR',
-  addComponent: 'เพิ่มอุปกรณ์อิเล็กทรอนิกส์ (16 ชนิด)',
+  addComponent: 'เพิ่มอุปกรณ์อิเล็กทรอนิกส์ (22 ชนิด)',
   placedComponents: 'อุปกรณ์และสายไฟบนโต๊ะงาน',
   noComponents: 'โต๊ะงานว่าง — เพิ่ม Breadboard, LED, ปุ่มกด, จอ LCD/OLED หรือเซนเซอร์ด้านบน',
   positionX: 'ตำแหน่ง X (mm)',

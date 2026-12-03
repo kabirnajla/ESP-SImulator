@@ -195,6 +195,7 @@ const TYPE_KEYWORDS = new Set([
   'void', 'int', 'long', 'short', 'byte', 'float', 'double', 'bool', 'boolean',
   'char', 'String', 'unsigned', 'uint8_t', 'uint16_t', 'uint32_t', 'int32_t',
   'Servo', 'DHT', 'Adafruit_SSD1306', 'Adafruit_NeoPixel', 'LiquidCrystal_I2C',
+  'File',
 ]);
 
 class Parser {
@@ -552,6 +553,11 @@ class Parser {
       const op = this.next().val;
       return { kind: 'unary', op, arg: this.parseUnary() };
     }
+    // C++ address-of operator (e.g. &Wire in Adafruit_SSD1306 display(128, 64, &Wire, -1))
+    if (t.val === '&') {
+      this.next();
+      return this.parseUnary();
+    }
     // C-style cast e.g. (int)val
     if (t.val === '(' && TYPE_KEYWORDS.has(this.peek(1).val) && this.peek(2).val === ')') {
       this.next();
@@ -667,11 +673,19 @@ export interface SimulatorRuntime {
   lcdCursorCol: number;
   lcdCursorRow: number;
   lcdVarNames: Set<string>;
+  dhtPinByVar: Record<string, number>;
+  sdMounted: boolean;
+  sdCsPin: number | null;
+  sdFiles: Record<string, string>;
+  sdActiveUntilMs: number;
   serialLogs: SerialLogEntry[];
   serialCounter: number;
   serialBuffer: string;
   buzzerFreq: number;
   buzzerUntilMs: number;
+  waterLevelPct: number;
+  pumpActive: boolean;
+  lastEnvWaterLevelPct?: number;
   elapsedMs: number;
   waitUntilMs: number;
   phase: 'setup' | 'loop' | 'error';
@@ -696,6 +710,9 @@ const CONSTANTS: Record<string, number> = {
   NEO_KHZ800: 1,
   DHT11: 11,
   DHT22: 22,
+  FILE_READ: 0,
+  FILE_WRITE: 1,
+  FILE_APPEND: 2,
   PI: Math.PI,
 };
 
@@ -719,6 +736,10 @@ export function createInitialSimulationState(): SimulationState {
     servoAngles: {},
     neopixelColors: {},
     buzzerFreq: 0,
+    sdFiles: {},
+    sdActive: false,
+    waterLevelPct: 25,
+    pumpActive: false,
     error: null,
   };
 }
@@ -752,11 +773,19 @@ export function createSimulatorRuntime(
     lcdCursorCol: 0,
     lcdCursorRow: 0,
     lcdVarNames: new Set(['lcd']),
+    dhtPinByVar: {},
+    sdMounted: false,
+    sdCsPin: null,
+    sdFiles: {},
+    sdActiveUntilMs: 0,
     serialLogs: [],
     serialCounter: 1,
     serialBuffer: '',
     buzzerFreq: 0,
     buzzerUntilMs: 0,
+    waterLevelPct: envInputs.waterLevelPct ?? 25,
+    pumpActive: false,
+    lastEnvWaterLevelPct: envInputs.waterLevelPct,
     elapsedMs: 0,
     waitUntilMs: 0,
     phase: 'setup',
@@ -968,6 +997,11 @@ function evalCall(
       runtime.neopixelPinByVar[assignedName] = pin;
       runtime.neopixelBuffers[pin] = Array(count).fill('#18181B');
       runtime.neopixelOutput[pin] = Array(count).fill('#18181B');
+    } else if (callee === '__ctor_LiquidCrystal_I2C' && assignedName) {
+      runtime.lcdVarNames.add(assignedName);
+    } else if (callee === '__ctor_DHT' && assignedName) {
+      const pin = Number(args[0] ?? 14);
+      runtime.dhtPinByVar[assignedName] = pin;
     }
     return { __type: callee.replace('__ctor_', ''), args };
   }
@@ -992,14 +1026,85 @@ function evalCall(
     }
   }
 
-  // Object constructors
-  if (callee === '__ctor_LiquidCrystal_I2C' && assignedName) {
-    runtime.lcdVarNames.add(assignedName);
-    return { __type: 'LiquidCrystal_I2C', args };
+  // MicroSD SPI (SD.begin / SD.open / SD.exists / SD.remove)
+  if (obj === 'SD') {
+    if (callee === 'begin') {
+      const csPin = args[0] !== undefined ? Number(args[0]) : 5;
+      const sdComps = runtime.components.filter((c) => c.type === 'microsd');
+      if (sdComps.length > 0) {
+        const wired = sdComps.some(
+          (c) => resolveEffectiveGpio(c.id, 'cs', runtime.components, runtime.extraWires) === csPin,
+        );
+        runtime.sdMounted = wired;
+        runtime.sdCsPin = wired ? csPin : null;
+        if (wired) runtime.sdActiveUntilMs = runtime.elapsedMs + 500;
+        return wired;
+      }
+      runtime.sdMounted = true;
+      runtime.sdCsPin = csPin;
+      runtime.sdActiveUntilMs = runtime.elapsedMs + 500;
+      return true;
+    }
+    if (callee === 'open') {
+      if (!runtime.sdMounted) return 0;
+      const rawPath = String(args[0] ?? '/data.txt');
+      const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+      const mode = Number(args[1] ?? 0);
+      if (mode === 1 && runtime.sdFiles[path] === undefined) {
+        runtime.sdFiles[path] = '';
+      }
+      runtime.sdActiveUntilMs = runtime.elapsedMs + 450;
+      return { __type: 'SDFile', path, open: true, cursor: 0 };
+    }
+    if (callee === 'exists') {
+      if (!runtime.sdMounted) return false;
+      const rawPath = String(args[0] ?? '');
+      const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+      return runtime.sdFiles[path] !== undefined;
+    }
+    if (callee === 'remove') {
+      if (!runtime.sdMounted) return false;
+      const rawPath = String(args[0] ?? '');
+      const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+      const had = runtime.sdFiles[path] !== undefined;
+      delete runtime.sdFiles[path];
+      runtime.sdActiveUntilMs = runtime.elapsedMs + 350;
+      return had;
+    }
   }
 
-  // Object methods (Servo, DHT, OLED display, LCD 16x2, NeoPixel strip)
+  // Object methods (SDFile, Servo, DHT, OLED display, LCD 16x2, NeoPixel strip)
   if (obj) {
+    const objVal = lookupVar(runtime, obj, scopes);
+    if (objVal && typeof objVal === 'object' && objVal.__type === 'SDFile') {
+      const path = String(objVal.path);
+      if (callee === 'print' || callee === 'println') {
+        if (!objVal.open) return 0;
+        const txt = args.map(formatPrintArg).join('') + (callee === 'println' ? '\n' : '');
+        runtime.sdFiles[path] = (runtime.sdFiles[path] ?? '') + txt;
+        if (runtime.sdFiles[path].length > 4096) {
+          runtime.sdFiles[path] = runtime.sdFiles[path].slice(-4096);
+        }
+        runtime.sdActiveUntilMs = runtime.elapsedMs + 450;
+        return txt.length;
+      }
+      if (callee === 'close') {
+        objVal.open = false;
+        return 0;
+      }
+      if (callee === 'available') {
+        const content = runtime.sdFiles[path] ?? '';
+        return Math.max(0, content.length - Number(objVal.cursor ?? 0));
+      }
+      if (callee === 'readString') {
+        const content = runtime.sdFiles[path] ?? '';
+        const out = content.slice(Number(objVal.cursor ?? 0));
+        objVal.cursor = content.length;
+        runtime.sdActiveUntilMs = runtime.elapsedMs + 350;
+        return out;
+      }
+    }
+
     if (runtime.lcdVarNames.has(obj)) {
       if (callee === 'init' || callee === 'begin' || callee === 'backlight') return 0;
       if (callee === 'clear') {
@@ -1042,9 +1147,20 @@ function evalCall(
       return runtime.servoAngles[pin] ?? 90;
     }
 
-    // DHT
-    if (callee === 'readTemperature') return runtime.envInputs.temperatureC;
-    if (callee === 'readHumidity') return runtime.envInputs.humidityPct;
+    // DHT22 / DHT11 (checks real DATA pin wiring when dht22 module is placed)
+    if (callee === 'readTemperature' || callee === 'readHumidity') {
+      const dhtComps = runtime.components.filter((c) => c.type === 'dht22');
+      const expectedPin = runtime.dhtPinByVar[obj];
+      if (dhtComps.length > 0 && expectedPin !== undefined) {
+        const isWired = dhtComps.some(
+          (c) => resolveEffectiveGpio(c.id, 'data', runtime.components, runtime.extraWires) === expectedPin,
+        );
+        if (!isWired) return 0;
+      }
+      return callee === 'readTemperature'
+        ? runtime.envInputs.temperatureC
+        : runtime.envInputs.humidityPct;
+    }
 
     // OLED SSD1306
     if (callee === 'begin') return true;
@@ -1171,6 +1287,21 @@ function evalCall(
         runtime.pins[pin].digital = val;
         runtime.pins[pin].pwmDuty = val ? 255 : 0;
       }
+      // Active piezo buzzer driven via digitalWrite(pin, HIGH/LOW)
+      const wiredBuzzer = runtime.components.some(
+        (c) => c.type === 'buzzer' && resolveEffectiveGpio(c.id, 'sig', runtime.components, runtime.extraWires) === pin,
+      );
+      if (wiredBuzzer) {
+        if (val) {
+          if (runtime.pins[pin]) runtime.pins[pin].toneFreq = 2400;
+          runtime.buzzerFreq = 2400;
+          runtime.buzzerUntilMs = runtime.elapsedMs + 5000;
+        } else {
+          if (runtime.pins[pin]) runtime.pins[pin].toneFreq = 0;
+          runtime.buzzerFreq = 0;
+          runtime.buzzerUntilMs = 0;
+        }
+      }
       return 0;
     }
     case 'digitalRead': {
@@ -1189,6 +1320,18 @@ function evalCall(
           const outGpio = resolveEffectiveGpio(comp.id, 'out', runtime.components, runtime.extraWires);
           if (outGpio === pin) {
             return runtime.envInputs.motionDetected ? 1 : 0;
+          }
+        }
+        if (comp.type === 'radar') {
+          const outGpio = resolveEffectiveGpio(comp.id, 'out', runtime.components, runtime.extraWires);
+          if (outGpio === pin) {
+            return runtime.envInputs.radarDetected ? 1 : 0;
+          }
+        }
+        if (comp.type === 'ldr') {
+          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          if (aoGpio === pin) {
+            return runtime.envInputs.lightLux < 300 ? 1 : 0;
           }
         }
       }
@@ -1248,8 +1391,15 @@ function evalCall(
       if (pin !== undefined && runtime.pins[pin]) {
         runtime.pins[pin].toneFreq = freq;
       }
-      runtime.buzzerFreq = freq;
-      runtime.buzzerUntilMs = freq > 0 ? runtime.elapsedMs + 5000 : 0;
+      const buzzers = runtime.components.filter((c) => c.type === 'buzzer');
+      const buzzerWired =
+        buzzers.length === 0 ||
+        (pin !== undefined &&
+          buzzers.some((c) => resolveEffectiveGpio(c.id, 'sig', runtime.components, runtime.extraWires) === pin));
+      if (buzzerWired) {
+        runtime.buzzerFreq = freq;
+        runtime.buzzerUntilMs = freq > 0 ? runtime.elapsedMs + 5000 : 0;
+      }
       return 0;
     }
     case 'tone': {
@@ -1257,8 +1407,14 @@ function evalCall(
       const freq = Math.max(0, Number(args[1] ?? 440));
       const dur = args[2] !== undefined ? Number(args[2]) : 5000;
       if (runtime.pins[pin]) runtime.pins[pin].toneFreq = freq;
-      runtime.buzzerFreq = freq;
-      runtime.buzzerUntilMs = runtime.elapsedMs + dur;
+      const buzzers = runtime.components.filter((c) => c.type === 'buzzer');
+      const buzzerWired =
+        buzzers.length === 0 ||
+        buzzers.some((c) => resolveEffectiveGpio(c.id, 'sig', runtime.components, runtime.extraWires) === pin);
+      if (buzzerWired) {
+        runtime.buzzerFreq = freq;
+        runtime.buzzerUntilMs = runtime.elapsedMs + dur;
+      }
       return 0;
     }
     case 'noTone': {
@@ -1270,6 +1426,14 @@ function evalCall(
     }
     case 'pulseIn': {
       // Simulate HC-SR04 echo pulse duration in microseconds (~58.2 us per cm)
+      const echoPin = Number(args[0]);
+      const hcsrComps = runtime.components.filter((c) => c.type === 'hcsr04');
+      if (hcsrComps.length > 0 && Number.isFinite(echoPin)) {
+        const isWired = hcsrComps.some(
+          (c) => resolveEffectiveGpio(c.id, 'echo', runtime.components, runtime.extraWires) === echoPin,
+        );
+        if (!isWired) return 0;
+      }
       return Math.round(runtime.envInputs.distanceCm * 58.2);
     }
     case 'delay': {
@@ -1385,12 +1549,38 @@ export function stepSimulation(
   dtMs: number,
   envInputs?: EnvironmentInputs,
 ): SimulationState {
-  if (envInputs) runtime.envInputs = envInputs;
+  if (envInputs) {
+    if (
+      envInputs.waterLevelPct !== undefined &&
+      envInputs.waterLevelPct !== runtime.lastEnvWaterLevelPct
+    ) {
+      runtime.waterLevelPct = Math.max(0, Math.min(100, envInputs.waterLevelPct));
+      runtime.lastEnvWaterLevelPct = envInputs.waterLevelPct;
+    }
+    runtime.envInputs = envInputs;
+  }
   runtime.elapsedMs += dtMs;
 
   if (runtime.buzzerUntilMs > 0 && runtime.elapsedMs >= runtime.buzzerUntilMs) {
     runtime.buzzerFreq = 0;
     runtime.buzzerUntilMs = 0;
+  }
+
+  // Update physical 5V Water Pump flow & Tank Water Level
+  let maxPumpFlow = 0;
+  for (const comp of runtime.components) {
+    if (comp.type !== 'water_pump') continue;
+    const gpio = resolveEffectiveGpio(comp.id, 'in', runtime.components, runtime.extraWires);
+    if (gpio !== null && runtime.pins[gpio]) {
+      const p = runtime.pins[gpio];
+      const flow = p.mode === 'PWM' ? p.pwmDuty / 255 : p.digital;
+      if (flow > maxPumpFlow) maxPumpFlow = flow;
+    }
+  }
+  runtime.pumpActive = maxPumpFlow > 0.05;
+  if (runtime.pumpActive) {
+    // Smoothly fill the tank at ~14% per simulated second at full speed
+    runtime.waterLevelPct = Math.min(100, runtime.waterLevelPct + (dtMs / 1000) * 14 * maxPumpFlow);
   }
 
   if (runtime.phase === 'error') {
@@ -1583,6 +1773,10 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
     servoAngles: { ...runtime.servoAngles },
     neopixelColors: { ...runtime.neopixelOutput },
     buzzerFreq: runtime.buzzerFreq,
+    sdFiles: { ...runtime.sdFiles },
+    sdActive: runtime.sdActiveUntilMs > runtime.elapsedMs,
+    waterLevelPct: Math.round(runtime.waterLevelPct * 10) / 10,
+    pumpActive: runtime.pumpActive,
     error: runtime.error,
   };
 }

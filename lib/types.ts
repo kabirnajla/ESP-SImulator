@@ -9,7 +9,10 @@ export type ComponentType =
   | 'potentiometer'
   | 'dht22'
   | 'hcsr04'
+  | 'radar'
   | 'servo'
+  | 'water_pump'
+  | 'robot_arm'
   | 'oled'
   | 'lcd1602'
   | 'buzzer'
@@ -18,7 +21,10 @@ export type ComponentType =
   | 'ldr'
   | 'pir'
   | 'microsd'
-  | 'battery18650';
+  | 'battery18650'
+  | 'prop_box'
+  | 'prop_car'
+  | 'prop_water_tank';
 
 export interface ComponentCatalogItem {
   type: ComponentType;
@@ -26,7 +32,7 @@ export interface ComponentCatalogItem {
   nameEn: string;
   descTh: string;
   descEn: string;
-  category: 'board' | 'output' | 'input' | 'sensor' | 'display' | 'actuator' | 'power';
+  category: 'board' | 'output' | 'input' | 'sensor' | 'display' | 'actuator' | 'power' | 'prop';
   footprintMm: { width: number; length: number; height: number };
   pins: {
     key: string;
@@ -53,6 +59,8 @@ export interface PlacedComponent {
   zMm: number;
   yMm: number;
   rotationDeg: number;
+  /** When true, stands the component upright (90° vertical) flush on the workbench */
+  standVertical?: boolean;
   /** Map of component pin key -> ESP32 pin label (e.g. 'D4', '3V3', 'GND', 'GND_R') */
   pinMap: Record<string, string>;
   color?: string;
@@ -73,6 +81,7 @@ export interface BoardPose {
   xMm: number;
   zMm: number;
   rotationDeg: number;
+  standVertical?: boolean;
 }
 
 export type SelectionTarget =
@@ -205,6 +214,8 @@ export interface EnvironmentInputs {
   distanceCm: number;
   lightLux: number;
   motionDetected: boolean;
+  radarDetected?: boolean;
+  waterLevelPct?: number;
   potValues: Record<string, number>;
   buttonStates: Record<string, boolean>;
 }
@@ -219,6 +230,10 @@ export interface SimulationState {
   servoAngles: Record<number, number>;
   neopixelColors: Record<number, string[]>;
   buzzerFreq: number;
+  sdFiles?: Record<string, string>;
+  sdActive?: boolean;
+  waterLevelPct?: number;
+  pumpActive?: boolean;
   error: string | null;
 }
 

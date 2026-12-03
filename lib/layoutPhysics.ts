@@ -49,10 +49,20 @@ export function getRotatedHalfExtents(
   };
 }
 
+export function isPropComponent(type: ComponentType): boolean {
+  return COMPONENT_CATALOG[type]?.category === 'prop';
+}
+
 export function getEsp32Footprint(boardPose: BoardPose): Footprint2D {
+  const effLength = boardPose.standVertical
+    ? Math.max(12, ESP32_BOARD_DIMS.totalHeightMm)
+    : ESP32_BOARD_DIMS.lengthMm;
+  const effHeight = boardPose.standVertical
+    ? ESP32_BOARD_DIMS.lengthMm
+    : ESP32_BOARD_DIMS.totalHeightMm;
   const { halfW, halfL } = getRotatedHalfExtents(
     ESP32_BOARD_DIMS.widthMm,
-    ESP32_BOARD_DIMS.lengthMm,
+    effLength,
     boardPose.rotationDeg,
   );
   return {
@@ -61,15 +71,21 @@ export function getEsp32Footprint(boardPose: BoardPose): Footprint2D {
     zMm: boardPose.zMm,
     halfW,
     halfL,
-    heightMm: ESP32_BOARD_DIMS.totalHeightMm,
+    heightMm: effHeight,
   };
 }
 
 export function getComponentFootprint(comp: PlacedComponent): Footprint2D {
   const spec = COMPONENT_CATALOG[comp.type];
+  const effLength = comp.standVertical
+    ? Math.max(8, spec.footprintMm.height)
+    : spec.footprintMm.length;
+  const effHeight = comp.standVertical
+    ? spec.footprintMm.length + comp.yMm
+    : spec.footprintMm.height + comp.yMm;
   const { halfW, halfL } = getRotatedHalfExtents(
     spec.footprintMm.width,
-    spec.footprintMm.length,
+    effLength,
     comp.rotationDeg,
   );
   return {
@@ -78,7 +94,7 @@ export function getComponentFootprint(comp: PlacedComponent): Footprint2D {
     zMm: comp.zMm,
     halfW,
     halfL,
-    heightMm: spec.footprintMm.height + comp.yMm,
+    heightMm: effHeight,
   };
 }
 
@@ -257,19 +273,21 @@ export function findNonOverlappingSpawn(
   enclosureConfig?: EnclosureConfig | null,
 ): { xMm: number; zMm: number } {
   const spec = COMPONENT_CATALOG[type];
+  const isProp = spec.category === 'prop';
+  const effectiveEnc = isProp ? null : enclosureConfig;
   const halfW = spec.footprintMm.width / 2;
   const halfL = spec.footprintMm.length / 2;
   const obstacles = collectObstacleFootprints('__new__', boardPose, boardPresent, components);
-  if (enclosureConfig) {
-    obstacles.push(...getEnclosureScrewBossObstacles(enclosureConfig));
+  if (effectiveEnc) {
+    obstacles.push(...getEnclosureScrewBossObstacles(effectiveEnc));
   }
   const anchorX = boardPresent ? boardPose.xMm : 0;
   const anchorZ = boardPresent ? boardPose.zMm : 0;
 
   const fits = (cx: number, cz: number) => {
     if (Math.abs(cx) > 105 || Math.abs(cz) > 105) return false;
-    if (enclosureConfig) {
-      const clamped = clampInsideEnclosure(cx, cz, halfW, halfL, enclosureConfig);
+    if (effectiveEnc) {
+      const clamped = clampInsideEnclosure(cx, cz, halfW, halfL, effectiveEnc);
       if (clamped.xMm !== cx || clamped.zMm !== cz) return false;
     }
     return !obstacles.some((ob) =>
@@ -316,6 +334,7 @@ export function getRequiredHardwareEnvelope(
   }
 
   for (const c of components) {
+    if (isPropComponent(c.type)) continue;
     const fp = getComponentFootprint(c);
     items.push(fp);
     minX = Math.min(minX, fp.xMm - fp.halfW - clearanceMm);
@@ -680,4 +699,116 @@ export function resolveEffectiveGpio(
   }
 
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// 3D Spatial Sensor Coupling (Ultrasonic / Radar / PIR <-> Placed 3D Props)
+// ---------------------------------------------------------------------------
+
+export interface SpatialSensorReading {
+  hasProps: boolean;
+  ultrasonicCm: number | null;
+  ultrasonicTargetLabel: string | null;
+  radarDetected: boolean;
+  radarTargetLabel: string | null;
+  pirDetected: boolean;
+}
+
+/**
+ * Computes real 3D proximity/cone readings between placed distance/motion sensors
+ * (HC-SR04 Ultrasonic, 24GHz Radar, PIR) and draggable 3D test props
+ * (prop_box, prop_car, prop_water_tank) on the workbench.
+ */
+export function compute3DSpatialSensorReadings(
+  components: PlacedComponent[],
+): SpatialSensorReading {
+  const props = components.filter((c) => isPropComponent(c.type));
+  if (props.length === 0) {
+    return {
+      hasProps: false,
+      ultrasonicCm: null,
+      ultrasonicTargetLabel: null,
+      radarDetected: false,
+      radarTargetLabel: null,
+      pirDetected: false,
+    };
+  }
+
+  let bestUltraCm: number | null = null;
+  let bestUltraLabel: string | null = null;
+  let radarDetected = false;
+  let radarTargetLabel: string | null = null;
+  let pirDetected = false;
+
+  const evalSensorVsProps = (
+    sensor: PlacedComponent,
+    maxRangeMm: number,
+    minConeDot: number,
+  ): { edgeDistMm: number; label: string } | null => {
+    const rad = (sensor.rotationDeg * Math.PI) / 180;
+    // When standing vertical (rotation.x = +PI/2, order YXZ), face normal points toward (sin(rad), cos(rad))
+    const fwdX = Math.sin(rad);
+    const fwdZ = Math.cos(rad);
+    const sFp = getComponentFootprint(sensor);
+    const sRadius = Math.max(sFp.halfW, sFp.halfL) * 0.65;
+
+    let closest: { edgeDistMm: number; label: string } | null = null;
+    for (const prop of props) {
+      const dx = prop.xMm - sensor.xMm;
+      const dz = prop.zMm - sensor.zMm;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.001) continue;
+      const pFp = getComponentFootprint(prop);
+      const pRadius = Math.max(pFp.halfW, pFp.halfL) * 0.85;
+      const edgeDist = Math.max(0, dist - sRadius - pRadius);
+      if (edgeDist > maxRangeMm) continue;
+
+      if (sensor.standVertical) {
+        const dot = (dx * fwdX + dz * fwdZ) / dist;
+        if (dot < minConeDot) continue;
+      } else {
+        // Flat sensor still detects nearby props in a shorter omni radius
+        if (edgeDist > maxRangeMm * 0.55) continue;
+      }
+
+      if (!closest || edgeDist < closest.edgeDistMm) {
+        closest = { edgeDistMm: edgeDist, label: prop.label };
+      }
+    }
+    return closest;
+  };
+
+  for (const comp of components) {
+    if (comp.type === 'hcsr04') {
+      const hit = evalSensorVsProps(comp, 180, 0.42);
+      if (hit) {
+        // Map workbench mm -> realistic cm test reading (10mm gap -> 5cm, 50mm -> 25cm)
+        const cm = Math.max(2, Math.min(200, Math.round(hit.edgeDistMm * 0.5)));
+        if (bestUltraCm === null || cm < bestUltraCm) {
+          bestUltraCm = cm;
+          bestUltraLabel = hit.label;
+        }
+      }
+    } else if (comp.type === 'radar') {
+      const hit = evalSensorVsProps(comp, 130, 0.25);
+      if (hit) {
+        radarDetected = true;
+        radarTargetLabel = hit.label;
+      }
+    } else if (comp.type === 'pir') {
+      const hit = evalSensorVsProps(comp, 110, 0.2);
+      if (hit) {
+        pirDetected = true;
+      }
+    }
+  }
+
+  return {
+    hasProps: true,
+    ultrasonicCm: bestUltraCm,
+    ultrasonicTargetLabel: bestUltraLabel,
+    radarDetected,
+    radarTargetLabel,
+    pirDetected,
+  };
 }

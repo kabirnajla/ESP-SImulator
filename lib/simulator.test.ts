@@ -16,6 +16,7 @@ import {
 } from './esp32Pinout';
 import {
   clampEnclosureConfigToHardware,
+  compute3DSpatialSensorReadings,
   computeRequiredInnerHeightMm,
   connectAnyWire,
   connectComponentWire,
@@ -26,6 +27,7 @@ import {
   getComponentFootprint,
   getEsp32Footprint,
   getRequiredHardwareEnvelope,
+  isPropComponent,
   reconnectExtraWireEndpoint,
   reconnectWireEndpoint,
   resolveEffectiveGpio,
@@ -36,6 +38,22 @@ import {
   computeGeometryVolumeMm3,
   exportPartsToBinaryStl,
 } from './stlExporter';
+import {
+  ALL_ESP32_SUBPART_IDS,
+  buildComponentQuickSnippet,
+  describeComponentCallout,
+  describeComponentPinCallout,
+  describeEsp32PinCallout,
+  describeEsp32SubpartCallout,
+} from './hardwareSnippets';
+import {
+  buildSmartInsertForComponent,
+  buildSmartInsertForEsp32Pin,
+  generateCircuitStarterSketch,
+  insertAtCursor,
+  smartInsertIntoSketch,
+} from './codeGenerator';
+import { STARTER_PRESETS } from './templates';
 import { EnclosureConfig, EnvironmentInputs, PlacedComponent, WireConnection } from './types';
 
 const defaultEnv: EnvironmentInputs = {
@@ -655,4 +673,370 @@ test('pcb_screw_holes bracket style builds real PCB mounting-hole standoffs for 
   assert.ok(volM2 > 500, 'M2 PCB screw standoffs must produce solid printable volume');
   assert.ok(volM3 > volM2, `M3 thicker screw bosses (${volM3.toFixed(1)}) should have greater volume than M2 (${volM2.toFixed(1)})`);
 });
+
+test('all 16 hardware components + ESP32 simulate end-to-end respecting real wiring', () => {
+  const comps: PlacedComponent[] = [
+    { id: 'bb1', type: 'breadboard', label: 'Breadboard', xMm: 60, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: {} },
+    { id: 'led1', type: 'led', label: 'LED', xMm: 20, zMm: 10, yMm: 0, rotationDeg: 0, pinMap: { cathode: 'GND_R' } },
+    { id: 'btn1', type: 'button', label: 'Btn', xMm: 20, zMm: 25, yMm: 0, rotationDeg: 0, pinMap: { sig: 'D15', gnd: 'GND_R' } },
+    { id: 'pot1', type: 'potentiometer', label: 'Pot', xMm: -40, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: { vcc: '3V3', sig: 'D34', gnd: 'GND_L' } },
+    { id: 'dht1', type: 'dht22', label: 'DHT22', xMm: -40, zMm: -25, yMm: 0, rotationDeg: 0, pinMap: { vcc: '3V3', data: 'D14', gnd: 'GND_L' } },
+    { id: 'us1', type: 'hcsr04', label: 'HC-SR04', xMm: 0, zMm: -50, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', trig: 'D16', echo: 'D17', gnd: 'GND_R' } },
+    { id: 'srv1', type: 'servo', label: 'Servo', xMm: -40, zMm: 30, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', sig: 'D13', gnd: 'GND_L' } },
+    { id: 'oled1', type: 'oled', label: 'OLED', xMm: 0, zMm: 50, yMm: 0, rotationDeg: 0, pinMap: { vcc: '3V3', gnd: 'GND_R', sda: 'D21', scl: 'D22' } },
+    { id: 'lcd1', type: 'lcd1602', label: 'LCD 16x2', xMm: 40, zMm: -45, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', gnd: 'GND_R', sda: 'D21', scl: 'D22' } },
+    { id: 'buz1', type: 'buzzer', label: 'Buzzer', xMm: -70, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: { sig: 'D25', gnd: 'GND_L' } },
+    { id: 'neo1', type: 'neopixel', label: 'NeoPixel', xMm: -70, zMm: 30, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', din: 'D26', gnd: 'GND_L' } },
+    { id: 'rel1', type: 'relay', label: 'Relay', xMm: -70, zMm: -35, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', in: 'D27', gnd: 'GND_L' } },
+    { id: 'ldr1', type: 'ldr', label: 'LDR', xMm: 30, zMm: 45, yMm: 0, rotationDeg: 0, pinMap: { vcc: '3V3', ao: 'D35', gnd: 'GND_L' } },
+    { id: 'pir1', type: 'pir', label: 'PIR', xMm: 60, zMm: 50, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', out: 'D32', gnd: 'GND_L' } },
+    { id: 'sd1', type: 'microsd', label: 'MicroSD', xMm: 95, zMm: -30, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', gnd: 'GND_R', miso: 'D19', mosi: 'D23', sck: 'D18', cs: 'D5' } },
+    { id: 'bat1', type: 'battery18650', label: '18650', xMm: -105, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', gnd: 'GND_L' } },
+  ];
+
+  // Wire LED through Breadboard 400pt row 10 (a10 <-> e10)
+  const extraWires: WireConnection[] = [
+    { id: 'w-bb-1', from: { kind: 'esp32', pinLabel: 'D4' }, to: { kind: 'comp', compId: 'bb1', pinKey: 'a10' } },
+    { id: 'w-bb-2', from: { kind: 'comp', compId: 'bb1', pinKey: 'e10' }, to: { kind: 'comp', compId: 'led1', pinKey: 'anode' } },
+  ];
+
+  const env: EnvironmentInputs = {
+    temperatureC: 29.5,
+    humidityPct: 64,
+    distanceCm: 25,
+    lightLux: 200,
+    motionDetected: true,
+    potValues: { pot1: 2500 },
+    buttonStates: { btn1: true },
+  };
+
+  // Note: custom LCD object name `myLcd` tests the fixed constructor dispatch!
+  const code = `
+    Servo arm;
+    DHT sensor(14, DHT22);
+    Adafruit_SSD1306 oled(128, 64);
+    LiquidCrystal_I2C myLcd(0x27, 16, 2);
+    Adafruit_NeoPixel ring(8, 26, NEO_GRB + NEO_KHZ800);
+
+    void setup() {
+      Serial.begin(115200);
+      pinMode(2, OUTPUT);
+      pinMode(4, OUTPUT);
+      pinMode(15, INPUT_PULLUP);
+      pinMode(25, OUTPUT);
+      pinMode(27, OUTPUT);
+      pinMode(32, INPUT);
+      arm.attach(13);
+      myLcd.init();
+      myLcd.backlight();
+
+      if (SD.begin(5)) {
+        File logFile = SD.open("/telemetry.csv", FILE_WRITE);
+        logFile.println("temp=29.5");
+        logFile.close();
+      }
+    }
+
+    void loop() {
+      digitalWrite(2, HIGH);
+      digitalWrite(4, HIGH);
+      digitalWrite(27, HIGH);
+      digitalWrite(25, HIGH); // active buzzer HIGH -> 2400 Hz
+      arm.write(120);
+      ring.setPixelColor(0, ring.Color(0, 255, 128));
+      ring.show();
+
+      float t = sensor.readTemperature();
+      long us = pulseIn(17, HIGH);
+      int pot = analogRead(34);
+      int ldr = analogRead(35);
+      int btn = digitalRead(15);
+      int pir = digitalRead(32);
+
+      oled.clearDisplay();
+      oled.setCursor(0, 0);
+      oled.println("D=" + String(us));
+      oled.display();
+
+      myLcd.clear();
+      myLcd.setCursor(0, 0);
+      myLcd.print("T=" + String(t) + " P=" + String(pot));
+      myLcd.setCursor(0, 1);
+      myLcd.print("B=" + String(btn) + " M=" + String(pir) + " L=" + String(ldr));
+
+      if (SD.exists("/telemetry.csv")) {
+        Serial.println("SD_OK");
+      }
+      delay(500);
+    }
+  `;
+
+  const rt = createSimulatorRuntime(code, comps, env, extraWires);
+  const s = stepSimulation(rt, 40, env);
+  assert.equal(s.error, null);
+  assert.equal(s.pins[2].digital, 1, 'ESP32 onboard LED D2');
+  assert.equal(resolveEffectiveGpio('led1', 'anode', comps, extraWires), 4, 'Breadboard bridged LED');
+  assert.equal(s.pins[4].digital, 1, 'LED on GPIO 4');
+  assert.equal(s.pins[27].digital, 1, 'Relay on GPIO 27');
+  assert.equal(s.buzzerFreq, 2400, 'Active buzzer via digitalWrite HIGH');
+  assert.equal(s.servoAngles[13], 120, 'Servo on GPIO 13');
+  assert.equal(s.neopixelColors[26]?.[0], '#00ff80', 'NeoPixel on GPIO 26');
+  assert.equal(s.oledCommands[0]?.text, `D=${Math.round(25 * 58.2)}`, 'HC-SR04 echo on GPIO 17 + OLED');
+  assert.match(s.lcdLines[0], /^T=29\.5 P=2500/, 'DHT22 + Pot + custom-named LCD');
+  assert.match(s.lcdLines[1], /^B=0 M=1 L=\d+/, 'Button INPUT_PULLUP + PIR + LDR');
+  assert.equal(s.sdFiles?.['/telemetry.csv'], 'temp=29.5\n', 'MicroSD SPI write');
+  assert.equal(s.sdActive, true, 'MicroSD activity LED active');
+  assert.ok(s.serialLogs.some((l) => l.text === 'SD_OK'), 'SD.exists verified');
+
+  // Verify disconnecting MicroSD CS pin causes SD.begin(5) to fail
+  const unwiredComps = comps.map((c) => (c.id === 'sd1' ? { ...c, pinMap: {} } : c));
+  const rtUnwired = createSimulatorRuntime(code, unwiredComps, env, extraWires);
+  const sUnwired = stepSimulation(rtUnwired, 40, env);
+  assert.deepEqual(sUnwired.sdFiles, {}, 'Disconnected MicroSD must not write files');
+});
+
+test('hardwareSnippets generates accurate hover callouts and Arduino code snippets for pins, LCD, and Breadboard holes', () => {
+  const comps: PlacedComponent[] = [
+    { id: 'bb1', type: 'breadboard', label: 'Breadboard', xMm: 60, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: {} },
+    { id: 'lcd1', type: 'lcd1602', label: 'LCD 16x2', xMm: 20, zMm: -30, yMm: 0, rotationDeg: 0, pinMap: { sda: 'D21', scl: 'D22', vcc: 'VIN', gnd: 'GND_R' } },
+  ];
+  const extraWires: WireConnection[] = [
+    { id: 'w1', from: { kind: 'esp32', pinLabel: 'D4' }, to: { kind: 'comp', compId: 'bb1', pinKey: 'a7' } },
+  ];
+
+  const lcdCallout = describeComponentCallout(comps[1], comps, extraWires, 'en');
+  assert.match(lcdCallout.codeHint, /LiquidCrystal_I2C lcd/);
+  assert.match(lcdCallout.subtitle, /SDA->D21/);
+
+  const bbHoleCallout = describeComponentPinCallout(comps[0], 'd7', comps, extraWires, 'en');
+  assert.match(bbHoleCallout.subtitle, /GPIO 4/, 'Same tie-strip hole d7 must inherit ESP32 GPIO 4 from a7');
+  assert.match(bbHoleCallout.codeHint, /GPIO 4/);
+
+  const pin21Callout = describeEsp32PinCallout('D21', comps, extraWires, 'en');
+  assert.match(pin21Callout.title, /GPIO 21/);
+  assert.match(pin21Callout.subtitle, /LCD 16x2\.SDA/);
+
+  const snippet = buildComponentQuickSnippet(comps[1], comps, extraWires);
+  assert.equal(snippet.isWired, true);
+  assert.match(snippet.snippet, /lcd\.print/);
+});
+
+test('smartInsertIntoSketch places includes, globals, setup, and loop cleanly with deduplication', () => {
+  const baseSketch = `void setup() {\n  Serial.begin(115200);\n}\n\nvoid loop() {\n  delay(100);\n}\n`;
+  const lcdComp: PlacedComponent = {
+    id: 'lcd-1',
+    type: 'lcd1602',
+    label: 'LCD 16x2',
+    xMm: 30,
+    zMm: -20,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: { sda: 'D21', scl: 'D22', vcc: 'VIN', gnd: 'GND_R' },
+  };
+  const spec = buildSmartInsertForComponent(lcdComp, [lcdComp], []);
+  const once = smartInsertIntoSketch(baseSketch, spec);
+  assert.match(once, /^#include <Wire\.h>/m);
+  assert.match(once, /LiquidCrystal_I2C lcd\(0x27, 16, 2\);/);
+  assert.match(once, /void setup\(\) \{[\s\S]*lcd\.init\(\);[\s\S]*\}/);
+  assert.match(once, /void loop\(\) \{[\s\S]*lcd\.print\("ESP32 Studio OK"\);[\s\S]*\}/);
+
+  // Inserting the exact same spec a second time must be idempotent (no duplicate declarations)
+  const twice = smartInsertIntoSketch(once, spec);
+  assert.equal(twice, once);
+
+  // insertAtCursor splices cleanly at cursor index
+  const curRes = insertAtCursor('pinMode(, OUTPUT);', '25', 8, 8);
+  assert.equal(curRes.code, 'pinMode(25, OUTPUT);');
+  assert.equal(curRes.cursor, 10);
+
+  // Pin right-click inherits wired component driver automatically
+  const pinSpec = buildSmartInsertForEsp32Pin('D21', [lcdComp], []);
+  assert.ok(pinSpec.globals?.some((g) => g.includes('LiquidCrystal_I2C')));
+});
+
+test('generateCircuitStarterSketch builds a multi-component sketch (incl. Breadboard pass-through) that runs with 0 errors', () => {
+  const comps: PlacedComponent[] = [
+    { id: 'bb1', type: 'breadboard', label: 'Breadboard', xMm: 40, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: {} },
+    { id: 'led1', type: 'led', label: 'Status LED', xMm: 75, zMm: -10, yMm: 0, rotationDeg: 0, pinMap: { cathode: 'GND_R' } },
+    { id: 'dht1', type: 'dht22', label: 'DHT22', xMm: -40, zMm: -20, yMm: 0, rotationDeg: 0, pinMap: { data: 'D14', vcc: '3V3', gnd: 'GND_L' } },
+    { id: 'oled1', type: 'oled', label: 'OLED 0.96', xMm: -20, zMm: -42, yMm: 0, rotationDeg: 0, pinMap: { sda: 'D21', scl: 'D22', vcc: '3V3', gnd: 'GND_R' } },
+    { id: 'lcd1', type: 'lcd1602', label: 'LCD 16x2', xMm: -50, zMm: 25, yMm: 0, rotationDeg: 0, pinMap: { sda: 'D21', scl: 'D22', vcc: 'VIN', gnd: 'GND_L' } },
+    { id: 'sd1', type: 'microsd', label: 'MicroSD', xMm: 45, zMm: 35, yMm: 0, rotationDeg: 0, pinMap: { cs: 'D5', sck: 'D18', mosi: 'D23', miso: 'D19', vcc: '3V3', gnd: 'GND_R' } },
+  ];
+  const extraWires: WireConnection[] = [
+    { id: 'w1', from: { kind: 'esp32', pinLabel: 'D4' }, to: { kind: 'comp', compId: 'bb1', pinKey: 'a10' } },
+    { id: 'w2', from: { kind: 'comp', compId: 'bb1', pinKey: 'e10' }, to: { kind: 'comp', compId: 'led1', pinKey: 'anode' } },
+  ];
+
+  const sketch = generateCircuitStarterSketch(comps, extraWires, 'en');
+  assert.match(sketch, /const int STATUS_LED_PIN = 4;/, 'Must resolve Breadboard pass-through to GPIO 4');
+  assert.match(sketch, /DHT dht\(14, DHT22\);/);
+  assert.match(sketch, /Adafruit_SSD1306 display\(128, 64, &Wire, -1\);/);
+  assert.match(sketch, /LiquidCrystal_I2C lcd\(0x27, 16, 2\);/);
+  assert.match(sketch, /const int SD_CS_PIN = 5;/);
+
+  // Execute the auto-generated sketch in the real simulator engine!
+  const rt = createSimulatorRuntime(sketch, comps, defaultEnv, extraWires);
+  const s = stepSimulation(rt, 120, defaultEnv);
+  assert.equal(s.error, null, `Auto-generated sketch must run cleanly, got: ${s.error}`);
+  assert.equal(s.pins[4].digital, 1, 'Breadboard-wired LED GPIO 4 should be driven HIGH on tick 0');
+  assert.ok(s.oledCommands.length > 0, 'OLED should receive draw commands');
+  assert.match(s.lcdLines[0], /ESP32 Ready/);
+  assert.ok(s.sdFiles['/log.txt']?.includes('Auto-Sketch Boot OK'));
+  assert.ok(s.serialLogs.some((l) => l.text.includes('DHT22 Temp=')));
+});
+
+test('describeEsp32SubpartCallout covers ALL 25 liftable ESP32 DevKit V1 sub-parts (ICs, Q1/Q2, 7 caps, 7 resistors) in both TH and EN', () => {
+  assert.equal(ALL_ESP32_SUBPART_IDS.length, 25);
+  for (const id of ALL_ESP32_SUBPART_IDS) {
+    const th = describeEsp32SubpartCallout(id, 'th');
+    const en = describeEsp32SubpartCallout(id, 'en');
+    assert.ok(th.title.length > 4 && th.subtitle.length > 10 && th.codeHint.length > 4, `TH missing for ${id}`);
+    assert.ok(en.title.length > 4 && en.subtitle.length > 10 && en.codeHint.length > 4, `EN missing for ${id}`);
+  }
+});
+
+test('standVertical swaps footprint depth/height and 3D props are excluded from enclosure auto-sizing', () => {
+  const flatRadar: PlacedComponent = {
+    id: 'rad-1',
+    type: 'radar',
+    label: 'Radar',
+    xMm: 10,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: { out: 'D32' },
+  };
+  const uprightRadar: PlacedComponent = { ...flatRadar, standVertical: true };
+  const fpFlat = getComponentFootprint(flatRadar);
+  const fpUp = getComponentFootprint(uprightRadar);
+  assert.ok(fpUp.halfL < fpFlat.halfL, 'Standing radar upright should make floor depth thinner');
+  assert.ok(fpUp.heightMm > fpFlat.heightMm, 'Standing radar upright should increase vertical height');
+
+  const espFlat = getEsp32Footprint({ xMm: 0, zMm: 0, rotationDeg: 0 });
+  const espUp = getEsp32Footprint({ xMm: 0, zMm: 0, rotationDeg: 0, standVertical: true });
+  assert.ok(espUp.halfL < espFlat.halfL && espUp.heightMm > espFlat.heightMm);
+
+  assert.equal(isPropComponent('prop_car'), true);
+  assert.equal(isPropComponent('prop_water_tank'), true);
+  assert.equal(isPropComponent('radar'), false);
+
+  const farProp: PlacedComponent = {
+    id: 'car-far',
+    type: 'prop_car',
+    label: 'Test Rover',
+    xMm: 160,
+    zMm: 140,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+  const envWithoutProp = getRequiredHardwareEnvelope(DEFAULT_BOARD_POSE, true, [uprightRadar], 2.5);
+  const envWithProp = getRequiredHardwareEnvelope(
+    DEFAULT_BOARD_POSE,
+    true,
+    [uprightRadar, farProp],
+    2.5,
+  );
+  assert.equal(envWithProp.maxX, envWithoutProp.maxX, '3D props must not inflate enclosure envelope');
+  assert.equal(envWithProp.maxZ, envWithoutProp.maxZ);
+});
+
+test('compute3DSpatialSensorReadings couples upright Radar and HC-SR04 live to 3D props in front of them', () => {
+  const uprightRadar: PlacedComponent = {
+    id: 'rad-front',
+    type: 'radar',
+    label: '24GHz Radar',
+    xMm: 0,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0, // local +Z faces world +Z
+    standVertical: true,
+    pinMap: { out: 'D32' },
+  };
+  const uprightUs: PlacedComponent = {
+    id: 'us-front',
+    type: 'hcsr04',
+    label: 'HC-SR04',
+    xMm: -30,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0, // faces world +Z
+    standVertical: true,
+    pinMap: { trig: 'D16', echo: 'D17' },
+  };
+  const roverInFront: PlacedComponent = {
+    id: 'car-1',
+    type: 'prop_car',
+    label: 'Rover',
+    xMm: 4,
+    zMm: 52,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+  const boxInFront: PlacedComponent = {
+    id: 'box-1',
+    type: 'prop_box',
+    label: 'Box',
+    xMm: -30,
+    zMm: 45,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+
+  const reading = compute3DSpatialSensorReadings([uprightRadar, uprightUs, roverInFront, boxInFront]);
+  assert.equal(reading.hasProps, true);
+  assert.equal(reading.radarDetected, true);
+  assert.equal(reading.radarTargetLabel, 'Rover');
+  assert.ok(reading.ultrasonicCm !== null && reading.ultrasonicCm >= 2 && reading.ultrasonicCm <= 12);
+
+  // Move props strictly BEHIND the upright sensors (-Z) -> neither sensor should detect them
+  const readingBehind = compute3DSpatialSensorReadings([
+    uprightRadar,
+    uprightUs,
+    { ...roverInFront, zMm: -55 },
+    { ...boxInFront, zMm: -55 },
+  ]);
+  assert.equal(readingBehind.radarDetected, false);
+  assert.equal(readingBehind.ultrasonicCm, null);
+});
+
+test('smart-water-pump and robot-arm-radar starter presets simulate cleanly with pump filling & robotic arm actuation', () => {
+  const pumpPreset = STARTER_PRESETS.find((p) => p.id === 'smart-water-pump');
+  assert.ok(pumpPreset, 'smart-water-pump preset must exist');
+  const pumpEnv: EnvironmentInputs = { ...defaultEnv, distanceCm: 25, waterLevelPct: 20 };
+  const rtPump = createSimulatorRuntime(
+    pumpPreset.code,
+    pumpPreset.components,
+    pumpEnv,
+    pumpPreset.extraWires ?? [],
+  );
+  // Step enough time for loop() to drive pump HIGH and fill water tank
+  let sPump = stepSimulation(rtPump, 100, pumpEnv);
+  for (let i = 0; i < 6; i++) {
+    sPump = stepSimulation(rtPump, 250, pumpEnv);
+  }
+  assert.equal(sPump.error, null, `smart-water-pump error: ${sPump.error}`);
+  assert.equal(sPump.pumpActive, true, 'Water pump should be active');
+  assert.ok((sPump.waterLevelPct ?? 0) > 25, `Water level should rise above 20%, got ${sPump.waterLevelPct}`);
+
+  const armPreset = STARTER_PRESETS.find((p) => p.id === 'robot-arm-radar');
+  assert.ok(armPreset, 'robot-arm-radar preset must exist');
+  const armEnv: EnvironmentInputs = { ...defaultEnv, radarDetected: true };
+  const rtArm = createSimulatorRuntime(
+    armPreset.code,
+    armPreset.components,
+    armEnv,
+    armPreset.extraWires ?? [],
+  );
+  const sArm = stepSimulation(rtArm, 120, armEnv);
+  assert.equal(sArm.error, null, `robot-arm-radar error: ${sArm.error}`);
+  assert.equal(sArm.servoAngles[13], 125, 'Robot arm base servo should rotate to 125° on radar detection');
+  assert.equal(sArm.servoAngles[12], 30, 'Robot arm gripper should close to 30° on radar detection');
+});
+
+
+
 

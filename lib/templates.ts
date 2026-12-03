@@ -306,4 +306,181 @@ void loop() {
       offsetZMm: 4,
     },
   },
+  {
+    id: 'smart-water-pump',
+    titleTh: 'ระบบปั๊มน้ำอัตโนมัติ + ถังน้ำใส',
+    titleEn: 'Smart 5V Water Pump & Acrylic Tank',
+    descTh: 'ปั๊มน้ำ 5V สูบน้ำเข้าถังจำลอง 3D จริง พร้อมเซนเซอร์ Ultrasonic แนวตั้ง',
+    descEn: '5V DC water pump filling a live 3D transparent tank paired with an upright ultrasonic sensor.',
+    boardPose: { xMm: -38, zMm: 10, rotationDeg: 0 },
+    code: `// Smart Water Pump + Tank Simulation
+const int PUMP_PIN = 26;
+const int TRIG_PIN = 5;
+const int ECHO_PIN = 18;
+const int LED_PIN = 2;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PUMP_PIN, OUTPUT);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  pinMode(LED_PIN, OUTPUT);
+  Serial.println("Smart Water Pump System Ready");
+}
+
+void loop() {
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+  int dist = pulseIn(ECHO_PIN, HIGH) / 58;
+
+  // Pump active cycle fills the 3D transparent tank live
+  digitalWrite(PUMP_PIN, HIGH);
+  digitalWrite(LED_PIN, HIGH);
+  Serial.println("PUMP: ON  | Sensor Dist=" + String(dist) + " cm");
+  delay(1400);
+
+  digitalWrite(PUMP_PIN, LOW);
+  digitalWrite(LED_PIN, LOW);
+  Serial.println("PUMP: PAUSE | Monitoring level...");
+  delay(500);
+}`,
+    components: [
+      {
+        id: 'pump-1',
+        type: 'water_pump',
+        label: '5V Water Pump',
+        xMm: 18,
+        zMm: -24,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: { vcc: 'VIN', in: 'D26', gnd: 'GND' },
+      },
+      {
+        id: 'tank-1',
+        type: 'prop_water_tank',
+        label: 'Water Tank',
+        xMm: 20,
+        zMm: 16,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: {},
+      },
+      {
+        id: 'ultra-pump',
+        type: 'hcsr04',
+        label: 'HC-SR04 (Upright)',
+        xMm: -38,
+        zMm: -34,
+        yMm: 0,
+        rotationDeg: 0,
+        standVertical: true,
+        pinMap: { vcc: 'VIN', trig: 'D5', echo: 'D18', gnd: 'GND' },
+      },
+    ],
+    enclosureOverrides: {
+      style: 'open_frame',
+      innerWidthMm: 112,
+      innerLengthMm: 98,
+      innerHeightMm: 36,
+      offsetXMm: -10,
+      offsetZMm: -6,
+    },
+  },
+  {
+    id: 'robot-arm-radar',
+    titleTh: 'แขนกลหยิบจับ + เรดาร์ 24GHz + รถจำลอง',
+    titleEn: 'Robotic Gripper Arm + 24GHz Radar + Rover',
+    descTh: 'เรดาร์แนวตั้งตรวจจับรถจำลอง 3D สั่งแขนกลหมุนฐานและคีบวัตถุอัตโนมัติ',
+    descEn: 'Upright 24GHz radar detecting a draggable 3D rover to actuate a 2-DOF robotic gripper arm.',
+    boardPose: { xMm: -46, zMm: 8, rotationDeg: 0 },
+    code: `#include <ESP32Servo.h>
+
+const int RADAR_PIN = 32;
+const int LED_PIN = 2;
+Servo armBase;
+Servo armGrip;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(RADAR_PIN, INPUT);
+  pinMode(LED_PIN, OUTPUT);
+  armBase.attach(13);
+  armGrip.attach(12);
+  armBase.write(90);
+  armGrip.write(140);
+  Serial.println("Radar + Robotic Arm Ready");
+}
+
+void loop() {
+  int detected = digitalRead(RADAR_PIN);
+  if (detected == HIGH) {
+    digitalWrite(LED_PIN, HIGH);
+    Serial.println("RADAR: TARGET LOCKED -> GRABBING!");
+    armBase.write(125);
+    armGrip.write(30);
+    delay(650);
+    armBase.write(60);
+    armGrip.write(145);
+    delay(650);
+  } else {
+    digitalWrite(LED_PIN, LOW);
+    armBase.write(90);
+    armGrip.write(140);
+    Serial.println("RADAR: CLEAR -> STANDBY");
+    delay(500);
+  }
+}`,
+    components: [
+      {
+        id: 'radar-1',
+        type: 'radar',
+        label: '24GHz Radar',
+        xMm: 0,
+        zMm: -34,
+        yMm: 0,
+        rotationDeg: 0,
+        standVertical: true,
+        pinMap: { vcc: 'VIN', out: 'D32', gnd: 'GND' },
+      },
+      {
+        id: 'car-1',
+        type: 'prop_car',
+        label: 'Test Rover',
+        xMm: 0,
+        zMm: 14,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: {},
+      },
+      {
+        id: 'arm-1',
+        type: 'robot_arm',
+        label: 'Robotic Arm',
+        xMm: 48,
+        zMm: -14,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: { vcc: 'VIN', base: 'D13', grip: 'D12', gnd: 'GND' },
+      },
+      {
+        id: 'box-1',
+        type: 'prop_box',
+        label: 'Target Cube',
+        xMm: 48,
+        zMm: 24,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: {},
+      },
+    ],
+    enclosureOverrides: {
+      style: 'open_frame',
+      innerWidthMm: 130,
+      innerLengthMm: 100,
+      innerHeightMm: 48,
+      offsetXMm: 0,
+      offsetZMm: 0,
+    },
+  },
 ];

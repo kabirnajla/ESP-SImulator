@@ -1,0 +1,1161 @@
+import {
+  COMPONENT_CATALOG,
+  ESP32_PINS,
+  findBreadboardSocket,
+  findPinByLabel,
+} from './esp32Pinout';
+import { resolveEffectiveGpio } from './layoutPhysics';
+import {
+  ComponentType,
+  Language,
+  PlacedComponent,
+  WireConnection,
+  WireEndpointRef,
+} from './types';
+
+export interface HoverCalloutInfo {
+  /** Short category / hardware badge */
+  badge: string;
+  /** Primary bold title */
+  title: string;
+  /** Secondary live wiring / electrical detail */
+  subtitle: string;
+  /** Exact Arduino / ESP32 C++ variable or call ready to use in code */
+  codeHint: string;
+  /** Accent hex color for the SVG leader line & anchor dot */
+  accentColor: string;
+}
+
+function toConstName(label: string, fallback: string): string {
+  const cleaned = label
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!cleaned || /^[0-9]/.test(cleaned)) return fallback;
+  return cleaned;
+}
+
+function describeEffectivePin(
+  compId: string,
+  pinKey: string,
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+): { gpio: number | null; directRef: string | null } {
+  const comp = components.find((c) => c.id === compId);
+  const directRef = comp?.pinMap?.[pinKey] ?? null;
+  const gpio = resolveEffectiveGpio(compId, pinKey, components, extraWires);
+  return { gpio, directRef };
+}
+
+export function describeEsp32BoardCallout(lang: Language): HoverCalloutInfo {
+  return {
+    badge: 'MCU · DUAL-CORE 240MHz',
+    title: 'ESP32 DevKit V1 (30-Pin)',
+    subtitle:
+      lang === 'th'
+        ? 'บอร์ดหลัก · LED บนบอร์ดขา D2 (GPIO 2) · I2C D21/D22 · SPI D5/18/19/23'
+        : 'Main MCU · Onboard LED D2 (GPIO 2) · I2C D21/D22 · SPI D5/18/19/23',
+    codeHint: 'pinMode(LED_BUILTIN, OUTPUT); // GPIO 2',
+    accentColor: '#EA580C',
+  };
+}
+
+export type Esp32SubpartId =
+  | 'wroom_module'
+  | 'usb_c'
+  | 'cp2102'
+  | 'ams1117'
+  | 'btn_en'
+  | 'btn_boot'
+  | 'led_pwr'
+  | 'led_gpio2'
+  | 'diode_d1'
+  | 'q1_transistor'
+  | 'q2_transistor'
+  | 'smd_cap_1'
+  | 'smd_cap_2'
+  | 'smd_cap_3'
+  | 'smd_cap_4'
+  | 'smd_cap_5'
+  | 'smd_cap_6'
+  | 'smd_cap_7'
+  | 'smd_res_1'
+  | 'smd_res_2'
+  | 'smd_res_3'
+  | 'smd_res_4'
+  | 'smd_res_5'
+  | 'smd_res_6'
+  | 'smd_res_7';
+
+export const ALL_ESP32_SUBPART_IDS: Esp32SubpartId[] = [
+  'wroom_module',
+  'usb_c',
+  'cp2102',
+  'ams1117',
+  'btn_en',
+  'btn_boot',
+  'led_pwr',
+  'led_gpio2',
+  'diode_d1',
+  'q1_transistor',
+  'q2_transistor',
+  'smd_cap_1',
+  'smd_cap_2',
+  'smd_cap_3',
+  'smd_cap_4',
+  'smd_cap_5',
+  'smd_cap_6',
+  'smd_cap_7',
+  'smd_res_1',
+  'smd_res_2',
+  'smd_res_3',
+  'smd_res_4',
+  'smd_res_5',
+  'smd_res_6',
+  'smd_res_7',
+];
+
+export function describeEsp32SubpartCallout(
+  subpartId: Esp32SubpartId,
+  lang: Language,
+): HoverCalloutInfo {
+  switch (subpartId) {
+    case 'wroom_module':
+      return {
+        badge: 'RF MODULE · ESP-WROOM-32',
+        title: lang === 'th' ? 'ชิปหลัก ESP-WROOM-32 (Wi-Fi/BT)' : 'ESP-WROOM-32 Core + PCB Antenna',
+        subtitle:
+          lang === 'th'
+            ? 'Dual-Core Xtensa LX6 240MHz · RAM 520KB · Flash 4MB · Wi-Fi 2.4GHz & BLE'
+            : 'Dual-Core Xtensa LX6 240MHz · 520KB SRAM · 4MB Flash · Wi-Fi 2.4GHz & BLE',
+        codeHint: 'Serial.println(millis()); // 240MHz MCU Core',
+        accentColor: '#EA580C',
+      };
+    case 'usb_c':
+      return {
+        badge: 'CONNECTOR · USB-C 5V',
+        title: lang === 'th' ? 'พอร์ต USB-C (ไฟ 5V & อัปโหลด)' : 'USB-C Power (5V) & Programming Port',
+        subtitle:
+          lang === 'th'
+            ? 'รับไฟ 5V เข้าบอร์ดและส่งข้อมูลอนุกรมผ่านชิป CP2102 ไปยัง Serial Monitor'
+            : 'Supplies 5V power and carries USB serial data via CP2102 to Serial Monitor',
+        codeHint: 'Serial.begin(115200); // USB UART0',
+        accentColor: '#0284C7',
+      };
+    case 'cp2102':
+      return {
+        badge: 'BRIDGE IC · CP2102 QFN-28',
+        title: lang === 'th' ? 'ชิปแปลงสัญญาณ USB-to-UART (CP2102)' : 'CP2102 USB-to-UART Bridge IC',
+        subtitle:
+          lang === 'th'
+            ? 'แปลงสัญญาณ USB เป็น TX/RX (GPIO 1 / GPIO 3) เพื่อแฟลชโปรแกรมและดีบัก'
+            : 'Converts USB to UART TX/RX (GPIO 1 / GPIO 3) for flashing & Serial Monitor',
+        codeHint: 'Serial.println("Hello from CP2102");',
+        accentColor: '#2563EB',
+      };
+    case 'ams1117':
+      return {
+        badge: 'REGULATOR · AMS1117-3.3',
+        title: lang === 'th' ? 'ตัวแปลงไฟแรงดันคงที่ 5V → 3.3V (AMS1117)' : 'AMS1117-3.3 Voltage Regulator (SOT-223)',
+        subtitle:
+          lang === 'th'
+            ? 'ลดแรงดันจาก USB/VIN 5V ลงเป็น 3.3V (สูงสุด ~800mA) เลี้ยงชิป ESP32 และขา 3V3'
+            : 'Steps down 5V USB/VIN to regulated 3.3V (~800mA max) for ESP32 & 3V3 rail',
+        codeHint: '// Regulated 3.3V Logic — never apply 5V directly to GPIOs!',
+        accentColor: '#D97706',
+      };
+    case 'btn_en':
+      return {
+        badge: 'SWITCH · HARDWARE RESET',
+        title: lang === 'th' ? 'ปุ่ม EN (รีเซ็ตบอร์ด)' : 'EN Button (Hardware Reset)',
+        subtitle:
+          lang === 'th'
+            ? 'กดเพื่อดึงขา EN ลง GND สั่งรีสตาร์ตการทำงานของ ESP32 ใหม่ตั้งแต่ต้น'
+            : 'Pulls CHIP_PU (EN) low to reset and reboot the ESP32 immediately',
+        codeHint: '// Hardware reset -> re-runs void setup()',
+        accentColor: '#DC2626',
+      };
+    case 'btn_boot':
+      return {
+        badge: 'SWITCH · GPIO 0',
+        title: lang === 'th' ? 'ปุ่ม BOOT / โหมดแฟลช (GPIO 0)' : 'BOOT / Flash Mode Button (GPIO 0)',
+        subtitle:
+          lang === 'th'
+            ? 'กดค้างตอนเปิดเครื่องเพื่อเข้า Bootloader หรือใช้อ่านเป็นปุ่มอินพุต GPIO 0 ในโค้ดได้'
+            : 'Hold on reset to enter flash mode, or read as INPUT_PULLUP on GPIO 0',
+        codeHint: 'pinMode(0, INPUT_PULLUP); // digitalRead(0) == LOW',
+        accentColor: '#7C3AED',
+      };
+    case 'led_pwr':
+      return {
+        badge: 'INDICATOR · 3.3V POWER',
+        title: lang === 'th' ? 'ไฟ LED แสดงสถานะไฟเลี้ยงสีแดง (PWR)' : 'Red Power Indicator LED (PWR)',
+        subtitle:
+          lang === 'th'
+            ? 'ติดสว่างตลอดเวลาเมื่อบอร์ดได้รับไฟเลี้ยง 3.3V จาก USB หรือขา VIN'
+            : 'Illuminates continuously whenever the 3.3V rail is powered',
+        codeHint: '// Hardware power indicator (non-programmable)',
+        accentColor: '#EF4444',
+      };
+    case 'led_gpio2':
+      return {
+        badge: 'LED · GPIO 2 (LED_BUILTIN)',
+        title: lang === 'th' ? 'ไฟ LED สีน้ำเงินบนบอร์ด (GPIO 2)' : 'Onboard User Blue LED (GPIO 2)',
+        subtitle:
+          lang === 'th'
+            ? 'ควบคุมเปิด-ปิดได้จากโค้ดโดยตรงผ่านขา D2 (GPIO 2) หรือ LED_BUILTIN'
+            : 'Directly controllable in code via D2 (GPIO 2) or LED_BUILTIN',
+        codeHint: 'pinMode(2, OUTPUT); digitalWrite(2, HIGH);',
+        accentColor: '#2563EB',
+      };
+    case 'diode_d1':
+      return {
+        badge: 'PROTECTION · SCHOTTKY D1',
+        title: lang === 'th' ? 'ไดโอดป้องกันไฟย้อน (Schottky D1)' : 'Schottky Reverse-Current Diode (D1)',
+        subtitle:
+          lang === 'th'
+            ? 'ป้องกันกระแสไฟจากขา VIN ไหลย้อนกลับเข้าไปทำอันตรายพอร์ต USB ของคอมพิวเตอร์'
+            : 'Prevents 5V external VIN power from back-feeding into your host USB port',
+        codeHint: '// Protects host USB port when powered via VIN',
+        accentColor: '#0F766E',
+      };
+    case 'q1_transistor':
+      return {
+        badge: 'TRANSISTOR · S8050 NPN (Q1)',
+        title: lang === 'th' ? 'ทรานซิสเตอร์ Auto-Reset Q1 (SOT-23)' : 'Auto-Reset NPN Transistor Q1 (SOT-23)',
+        subtitle:
+          lang === 'th'
+            ? 'ทำงานคู่กับ Q2 รับสัญญาณ DTR/RTS จาก CP2102 เพื่อดึงขา EN อัตโนมัติตอนอัปโหลดโค้ด'
+            : 'Works with Q2 on CP2102 DTR/RTS lines to pulse EN automatically during upload',
+        codeHint: '// Auto-program circuit: DTR/RTS -> Q1 -> EN pin',
+        accentColor: '#4F46E5',
+      };
+    case 'q2_transistor':
+      return {
+        badge: 'TRANSISTOR · S8050 NPN (Q2)',
+        title: lang === 'th' ? 'ทรานซิสเตอร์ Auto-Boot Q2 (SOT-23)' : 'Auto-Bootloader NPN Transistor Q2 (SOT-23)',
+        subtitle:
+          lang === 'th'
+            ? 'ดึงขา GPIO 0 (BOOT) ลง LOW อัตโนมัติตอนแฟลชโปรแกรมโดยไม่ต้องกดปุ่ม BOOT เอง'
+            : 'Pulls GPIO 0 (BOOT) LOW automatically during flashing without holding BOOT',
+        codeHint: '// Auto-program circuit: DTR/RTS -> Q2 -> GPIO 0',
+        accentColor: '#4F46E5',
+      };
+    case 'smd_cap_1':
+    case 'smd_cap_2':
+    case 'smd_cap_3':
+    case 'smd_cap_4':
+    case 'smd_cap_5':
+    case 'smd_cap_6':
+    case 'smd_cap_7': {
+      const capMeta: Record<string, { ref: string; val: string; th: string; en: string }> = {
+        smd_cap_1: {
+          ref: 'C1',
+          val: '10µF 0603',
+          th: 'ตัวเก็บประจุกรองไฟขาเข้า 5V (Input Filter) ให้ AMS1117-3.3 ทำงานเรียบนิ่ง',
+          en: '5V input decoupling capacitor stabilizing the AMS1117-3.3 regulator input',
+        },
+        smd_cap_2: {
+          ref: 'C2',
+          val: '22µF 0603',
+          th: 'ตัวเก็บประจุกรองไฟขาออก 3.3V ลดแรงดันกระเพื่อม (Ripple) ที่เลี้ยง ESP32',
+          en: '3.3V output bulk capacitor filtering voltage ripple for the ESP32 rail',
+        },
+        smd_cap_3: {
+          ref: 'C3',
+          val: '0.1µF 0603',
+          th: 'ตัวเก็บประจุบายพาส (Bypass) ตัดสัญญาณรบกวนความถี่สูงบริเวณชิป CP2102',
+          en: 'High-frequency bypass capacitor filtering noise near the CP2102 USB bridge',
+        },
+        smd_cap_4: {
+          ref: 'C4',
+          val: '1µF 0603',
+          th: 'ตัวเก็บประจุหน่วงเวลารีเซ็ต (EN RC Delay) ช่วยให้ ESP32 บูตเครื่องเสถียรทุกครั้ง',
+          en: 'EN reset-delay capacitor ensuring reliable power-on boot timing for ESP32',
+        },
+        smd_cap_5: {
+          ref: 'C5',
+          val: '0.1µF 0603',
+          th: 'ตัวเก็บประจุกรองไฟ VDD ของชิป USB-UART ป้องกันการสื่อสาร Serial หลุด',
+          en: 'CP2102 VDD decoupling capacitor keeping USB Serial communication noise-free',
+        },
+        smd_cap_6: {
+          ref: 'C6',
+          val: '10µF 0603',
+          th: 'ตัวเก็บประจุสำรองกระแสไฟ 3.3V ใกล้โมดูล WROOM รองรับช่วงส่งสัญญาณ Wi-Fi พีค',
+          en: '3.3V local reservoir capacitor supporting Wi-Fi TX current spikes on WROOM',
+        },
+        smd_cap_7: {
+          ref: 'C7',
+          val: '0.1µF 0603',
+          th: 'ตัวเก็บประจุกรองสัญญาณรบกวน RF ใกล้ขาไฟเลี้ยงของโมดูล ESP-WROOM-32',
+          en: 'RF decoupling capacitor filtering switching noise next to ESP-WROOM-32 power',
+        },
+      };
+      const info = capMeta[subpartId];
+      return {
+        badge: `CAPACITOR · ${info.ref} (${info.val})`,
+        title:
+          lang === 'th'
+            ? `ตัวเก็บประจุ SMD ${info.ref} (${info.val})`
+            : `SMD Ceramic Capacitor ${info.ref} (${info.val})`,
+        subtitle: lang === 'th' ? info.th : info.en,
+        codeHint: `// Hardware decoupling ${info.ref} (${info.val}) — stabilizes 3.3V/5V rails`,
+        accentColor: '#B45309',
+      };
+    }
+    case 'smd_res_1':
+    case 'smd_res_2':
+    case 'smd_res_3':
+    case 'smd_res_4':
+    case 'smd_res_5':
+    case 'smd_res_6':
+    case 'smd_res_7': {
+      const resMeta: Record<string, { ref: string; val: string; th: string; en: string }> = {
+        smd_res_1: {
+          ref: 'R1',
+          val: '10kΩ 0603',
+          th: 'ตัวต้านทาน Pull-Up ขา EN ดึงไฟ 3.3V ให้ชิป ESP32 เปิดทำงานปกติเมื่อไม่ได้กดปุ่มรีเซ็ต',
+          en: '10kΩ pull-up resistor keeping CHIP_PU (EN) HIGH during normal operation',
+        },
+        smd_res_2: {
+          ref: 'R2',
+          val: '10kΩ 0603',
+          th: 'ตัวต้านทานจำกัดกระแสขา Base ของทรานซิสเตอร์ Q1 ในวงจร Auto-Reset',
+          en: '10kΩ base-current resistor driving auto-reset transistor Q1 from CP2102',
+        },
+        smd_res_3: {
+          ref: 'R3',
+          val: '10kΩ 0603',
+          th: 'ตัวต้านทานจำกัดกระแสขา Base ของทรานซิสเตอร์ Q2 ในวงจร Auto-Bootloader',
+          en: '10kΩ base-current resistor driving auto-bootloader transistor Q2',
+        },
+        smd_res_4: {
+          ref: 'R4',
+          val: '10kΩ 0603',
+          th: 'ตัวต้านทาน Pull-Up ขา GPIO 0 (BOOT) ให้บูตเข้าโปรแกรมปกติแทนโหมดแฟลช',
+          en: '10kΩ pull-up on GPIO 0 (BOOT) so ESP32 boots user sketch normally',
+        },
+        smd_res_5: {
+          ref: 'R5',
+          val: '1kΩ 0603',
+          th: 'ตัวต้านทานจำกัดกระแสไฟ (Current Limiter) สำหรับหลอด LED สีแดง PWR',
+          en: '1kΩ current-limiting resistor protecting the red PWR status LED',
+        },
+        smd_res_6: {
+          ref: 'R6',
+          val: '1kΩ 0603',
+          th: 'ตัวต้านทานจำกัดกระแสไฟ (Current Limiter) สำหรับหลอด LED สีน้ำเงิน GPIO 2',
+          en: '1kΩ current-limiting resistor protecting the onboard blue GPIO 2 LED',
+        },
+        smd_res_7: {
+          ref: 'R7',
+          val: '5.1kΩ 0603',
+          th: 'ตัวต้านทาน USB-C CC Pull-Down (5.1kΩ) บอกหัวชาร์จ USB-C ให้จ่ายไฟ 5V เข้าบอร์ด',
+          en: '5.1kΩ USB-C CC pull-down resistor requesting 5V VBUS from USB-C hosts',
+        },
+      };
+      const info = resMeta[subpartId];
+      return {
+        badge: `RESISTOR · ${info.ref} (${info.val})`,
+        title:
+          lang === 'th'
+            ? `ตัวต้านทาน SMD ${info.ref} (${info.val})`
+            : `SMD Chip Resistor ${info.ref} (${info.val})`,
+        subtitle: lang === 'th' ? info.th : info.en,
+        codeHint: `// Hardware resistor ${info.ref} (${info.val}) — passive board bias/limit`,
+        accentColor: '#334155',
+      };
+    }
+  }
+}
+
+export function describeEsp32PinCallout(
+  pinLabel: string,
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+  lang: Language,
+): HoverCalloutInfo {
+  const pin = findPinByLabel(pinLabel);
+  const gpio = pin?.gpio ?? null;
+
+  // Find connected component labels for quick wiring visibility
+  const connected: string[] = [];
+  for (const c of components) {
+    for (const [pKey, target] of Object.entries(c.pinMap)) {
+      if (target === pinLabel || (pinLabel === 'GND_L' && target === 'GND_L') || (pinLabel === 'GND_R' && target === 'GND_R')) {
+        connected.push(`${c.label}.${pKey.toUpperCase()}`);
+      }
+    }
+  }
+  for (const w of extraWires) {
+    const matchFrom = w.from.kind === 'esp32' && w.from.pinLabel === pinLabel;
+    const matchTo = w.to.kind === 'esp32' && w.to.pinLabel === pinLabel;
+    if (matchFrom || matchTo) {
+      const other = matchFrom ? w.to : w.from;
+      if (other.kind === 'comp') {
+        const comp = components.find((c) => c.id === other.compId);
+        if (comp) connected.push(`${comp.label}.${other.pinKey}`);
+      }
+    }
+  }
+
+  const caps: string[] = [];
+  if (pin?.adc) caps.push(pin.adc);
+  if (pin?.touch) caps.push(`Touch ${pin.touch}`);
+  if (pin?.notes) caps.push(pin.notes);
+
+  const wireNote =
+    connected.length > 0
+      ? (lang === 'th' ? `ต่อกับ: ` : `Wired: `) + connected.slice(0, 2).join(', ')
+      : caps.join(' · ') || (lang === 'th' ? 'พร้อมต่อสายสัญญาณ' : 'Available pin');
+
+  if (gpio !== null) {
+    const isInputOnly = pin?.role === 'input_only';
+    const isI2c = gpio === 21 || gpio === 22;
+    const isSpi = gpio === 5 || gpio === 18 || gpio === 19 || gpio === 23;
+    const codeHint = isInputOnly
+      ? `int val = analogRead(${gpio}); // ${pinLabel} Input-only`
+      : isI2c
+        ? `Wire.begin(21, 22); // ${gpio === 21 ? 'SDA' : 'SCL'} = GPIO ${gpio}`
+        : isSpi
+          ? `const int SPI_PIN = ${gpio}; // ${pin?.notes ?? pinLabel}`
+          : `const int PIN_${pinLabel} = ${gpio}; // GPIO ${gpio}`;
+
+    return {
+      badge: `ESP32 PIN · GPIO ${gpio}`,
+      title: `${pinLabel} (GPIO ${gpio})`,
+      subtitle: wireNote,
+      codeHint,
+      accentColor: pin?.defaultColor ?? '#0284C7',
+    };
+  }
+
+  const powerHint =
+    pinLabel === '3V3'
+      ? '// 3.3V Regulated Power Rail (VCC)'
+      : pinLabel === 'VIN'
+        ? '// 5V USB / External Power Input'
+        : pinLabel === 'EN'
+          ? '// Chip Enable / Hardware Reset'
+          : '// Common Ground Reference (GND)';
+
+  return {
+    badge: pin?.role === 'gnd' ? 'GROUND RAIL' : pin?.role === 'enable' ? 'RESET' : 'POWER RAIL',
+    title: `ESP32 · ${pinLabel.replace('_L', ' (L)').replace('_R', ' (R)')}`,
+    subtitle: wireNote,
+    codeHint: powerHint,
+    accentColor: pin?.role === 'gnd' ? '#334155' : '#DC2626',
+  };
+}
+
+export function describeComponentCallout(
+  comp: PlacedComponent,
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+  lang: Language,
+): HoverCalloutInfo {
+  const spec = COMPONENT_CATALOG[comp.type];
+  const title = comp.label || (lang === 'th' ? spec.nameTh : spec.nameEn);
+  const constPrefix = toConstName(comp.label, comp.type.toUpperCase());
+
+  const g = (pinKey: string) => describeEffectivePin(comp.id, pinKey, components, extraWires).gpio;
+  const fmtGpio = (pinKey: string, fallback: string) => {
+    const val = g(pinKey);
+    return val !== null ? `D${val} (GPIO ${val})` : fallback;
+  };
+  const notWired = lang === 'th' ? 'ยังไม่ต่อขา GPIO' : 'Not wired to GPIO';
+
+  switch (comp.type) {
+    case 'led': {
+      const pin = g('anode');
+      return {
+        badge: 'OUTPUT · LED',
+        title,
+        subtitle: pin !== null ? `Anode -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `const int ${constPrefix}_PIN = ${pin}; // digitalWrite(${pin}, HIGH);`
+            : `// Wire Anode (+) to any GPIO (e.g. D4)`,
+        accentColor: comp.color || '#EF4444',
+      };
+    }
+    case 'button': {
+      const pin = g('sig');
+      return {
+        badge: 'INPUT · SWITCH',
+        title,
+        subtitle: pin !== null ? `Signal -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `const int ${constPrefix}_PIN = ${pin}; // digitalRead(${pin}) == LOW`
+            : `// Wire Signal to GPIO + pinMode(pin, INPUT_PULLUP)`,
+        accentColor: '#2563EB',
+      };
+    }
+    case 'potentiometer': {
+      const pin = g('sig');
+      return {
+        badge: 'ANALOG · ADC',
+        title,
+        subtitle: pin !== null ? `Wiper -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `int val = analogRead(${pin}); // 0..4095`
+            : `// Wire Wiper to ADC pin (D34, D35, D32, D33)`,
+        accentColor: '#D97706',
+      };
+    }
+    case 'dht22': {
+      const pin = g('data');
+      return {
+        badge: 'SENSOR · TEMP/HUM',
+        title,
+        subtitle: pin !== null ? `DATA -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `DHT dht(${pin}, DHT22); // dht.readTemperature()`
+            : `// Wire DATA to GPIO (e.g. D14)`,
+        accentColor: '#0EA5E9',
+      };
+    }
+    case 'hcsr04': {
+      const trig = g('trig');
+      const echo = g('echo');
+      return {
+        badge: 'SENSOR · ULTRASONIC',
+        title,
+        subtitle: `TRIG -> ${fmtGpio('trig', '—')} · ECHO -> ${fmtGpio('echo', '—')}`,
+        codeHint:
+          trig !== null && echo !== null
+            ? `const int TRIG = ${trig}, ECHO = ${echo}; // pulseIn(${echo}, HIGH)`
+            : `// Wire TRIG (e.g. D5) & ECHO (e.g. D18)`,
+        accentColor: '#0284C7',
+      };
+    }
+    case 'servo': {
+      const pin = g('sig');
+      return {
+        badge: 'ACTUATOR · PWM',
+        title,
+        subtitle: pin !== null ? `Signal -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `Servo myServo; myServo.attach(${pin}); myServo.write(90);`
+            : `// Wire Signal to PWM GPIO (e.g. D13)`,
+        accentColor: '#EA580C',
+      };
+    }
+    case 'oled': {
+      const sda = g('sda');
+      const scl = g('scl');
+      const ok = sda === 21 && scl === 22;
+      return {
+        badge: 'DISPLAY · I2C 0x3C',
+        title,
+        subtitle: ok
+          ? 'I2C Ready · SDA->D21 · SCL->D22'
+          : `SDA -> ${fmtGpio('sda', '—')} · SCL -> ${fmtGpio('scl', '—')}`,
+        codeHint: 'Adafruit_SSD1306 display(128, 64, &Wire, -1);',
+        accentColor: '#06B6D4',
+      };
+    }
+    case 'lcd1602': {
+      const sda = g('sda');
+      const scl = g('scl');
+      const ok = sda === 21 && scl === 22;
+      return {
+        badge: 'DISPLAY · I2C 0x27',
+        title,
+        subtitle: ok
+          ? 'I2C Ready · SDA->D21 · SCL->D22'
+          : `SDA -> ${fmtGpio('sda', '—')} · SCL -> ${fmtGpio('scl', '—')}`,
+        codeHint: 'LiquidCrystal_I2C lcd(0x27, 16, 2); // lcd.print(...);',
+        accentColor: '#16A34A',
+      };
+    }
+    case 'buzzer': {
+      const pin = g('sig');
+      return {
+        badge: 'OUTPUT · AUDIO',
+        title,
+        subtitle: pin !== null ? `Signal -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `tone(${pin}, 1000, 200); // or digitalWrite(${pin}, HIGH)`
+            : `// Wire Signal to GPIO (e.g. D25)`,
+        accentColor: '#EA580C',
+      };
+    }
+    case 'neopixel': {
+      const pin = g('din');
+      return {
+        badge: 'OUTPUT · WS2812B',
+        title,
+        subtitle: pin !== null ? `DIN -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `Adafruit_NeoPixel strip(8, ${pin}, NEO_GRB + NEO_KHZ800);`
+            : `// Wire DIN to GPIO (e.g. D26)`,
+        accentColor: '#9333EA',
+      };
+    }
+    case 'relay': {
+      const pin = g('in');
+      return {
+        badge: 'ACTUATOR · RELAY',
+        title,
+        subtitle: pin !== null ? `IN -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `const int RELAY_PIN = ${pin}; // digitalWrite(${pin}, HIGH);`
+            : `// Wire IN to GPIO (e.g. D27)`,
+        accentColor: '#2563EB',
+      };
+    }
+    case 'ldr': {
+      const pin = g('ao');
+      return {
+        badge: 'SENSOR · LIGHT',
+        title,
+        subtitle: pin !== null ? `AO -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `int luxRaw = analogRead(${pin}); // 0..4095`
+            : `// Wire AO to ADC GPIO (e.g. D35)`,
+        accentColor: '#CA8A04',
+      };
+    }
+    case 'pir': {
+      const pin = g('out');
+      return {
+        badge: 'SENSOR · MOTION',
+        title,
+        subtitle: pin !== null ? `OUT -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `bool motion = digitalRead(${pin}); // HIGH when active`
+            : `// Wire OUT to GPIO (e.g. D19)`,
+        accentColor: '#DC2626',
+      };
+    }
+    case 'microsd': {
+      const cs = g('cs');
+      const sck = g('sck');
+      const mosi = g('mosi');
+      const miso = g('miso');
+      return {
+        badge: 'STORAGE · SPI',
+        title,
+        subtitle: `CS->${fmtGpio('cs', '—')} · SCK->${sck ?? '—'} · MOSI->${mosi ?? '—'} · MISO->${miso ?? '—'}`,
+        codeHint:
+          cs !== null
+            ? `SD.begin(${cs}); File f = SD.open("/log.txt", FILE_WRITE);`
+            : `// Wire CS (D5), SCK (D18), MOSI (D23), MISO (D19)`,
+        accentColor: '#1D4ED8',
+      };
+    }
+    case 'breadboard': {
+      const wireCount = extraWires.filter(
+        (w) =>
+          (w.from.kind === 'comp' && w.from.compId === comp.id) ||
+          (w.to.kind === 'comp' && w.to.compId === comp.id),
+      ).length;
+      return {
+        badge: 'PROTOTYPE · 400-PT',
+        title,
+        subtitle:
+          lang === 'th'
+            ? `400 จุดเชื่อมต่อจริง · สายที่เสียบอยู่ ${wireCount} เส้น · ชี้ที่รูเพื่อดูแถว/GPIO`
+            : `400 live tie-points · ${wireCount} wire(s) plugged · Hover any hole to inspect net`,
+        codeHint: '// Rows a-e & f-j bridge signals directly to ESP32 GPIOs',
+        accentColor: '#0F766E',
+      };
+    }
+    case 'battery18650': {
+      return {
+        badge: 'POWER · 3.7V LI-ION',
+        title,
+        subtitle: lang === 'th' ? 'แหล่งจ่ายไฟ 3.7V (VCC / GND) · จ่ายไฟเข้าบอร์ด' : '3.7V Li-Ion Power Supply (VCC / GND)',
+        codeHint: '// Hardware power rail (no code pin required)',
+        accentColor: '#059669',
+      };
+    }
+    case 'radar': {
+      const pin = g('out');
+      return {
+        badge: 'SENSOR · 24GHz RADAR',
+        title,
+        subtitle: pin !== null ? `OUT -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `bool target = digitalRead(${pin}) == HIGH; // mmWave Radar`
+            : `// Wire OUT to GPIO (e.g. D32) and stand upright toward props`,
+        accentColor: '#D97706',
+      };
+    }
+    case 'water_pump': {
+      const pin = g('in');
+      return {
+        badge: 'ACTUATOR · 5V PUMP',
+        title,
+        subtitle: pin !== null ? `CTRL -> D${pin} (GPIO ${pin})` : notWired,
+        codeHint:
+          pin !== null
+            ? `digitalWrite(${pin}, HIGH); // Start 5V water pump`
+            : `// Wire CTRL (IN) to GPIO (e.g. D26)`,
+        accentColor: '#0284C7',
+      };
+    }
+    case 'robot_arm': {
+      const base = g('base');
+      const grip = g('grip');
+      return {
+        badge: 'ACTUATOR · 2-DOF ARM',
+        title,
+        subtitle: `BASE -> ${fmtGpio('base', '—')} · GRIP -> ${fmtGpio('grip', '—')}`,
+        codeHint:
+          base !== null || grip !== null
+            ? `armBase.attach(${base ?? 13}); armGrip.attach(${grip ?? 12});`
+            : `// Wire BASE (D13) & GRIP (D12) to PWM GPIOs`,
+        accentColor: '#EA580C',
+      };
+    }
+    case 'prop_box': {
+      return {
+        badge: lang === 'th' ? 'วัตถุจำลอง · TEST CUBE' : 'TEST PROP · CUBE',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'ลากไปวางหน้า Ultrasonic / Radar แนวตั้งเพื่อวัดระยะจริงแบบเรียลไทม์'
+            : 'Drag in front of upright Ultrasonic / Radar sensors for live 3D readings',
+        codeHint: '// 3D Test Obstacle — interacts with HC-SR04, Radar & PIR',
+        accentColor: '#EA580C',
+      };
+    }
+    case 'prop_car': {
+      return {
+        badge: lang === 'th' ? 'วัตถุจำลอง · TEST ROVER' : 'TEST PROP · ROVER',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'รถจำลอง 4 ล้อ — ลากเข้าใกล้เซนเซอร์เรดาร์หรืออัลตราโซนิกเพื่อจำลองรถวิ่งผ่าน'
+            : '4-wheel rover prop — drag past Radar or Ultrasonic sensors to trigger detection',
+        codeHint: '// 3D Test Rover — triggers HC-SR04, Radar & PIR live',
+        accentColor: '#2563EB',
+      };
+    }
+    case 'prop_water_tank': {
+      return {
+        badge: lang === 'th' ? 'วัตถุจำลอง · WATER TANK' : 'TEST PROP · TANK',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'ถังน้ำอะคริลิกใส — ระดับน้ำจะเพิ่มขึ้นจริงเมื่อสั่งเปิดปั๊มน้ำ 5V'
+            : 'Transparent acrylic tank — water level fills visibly when 5V Water Pump runs',
+        codeHint: '// Fills automatically when a wired Water Pump is HIGH',
+        accentColor: '#0284C7',
+      };
+    }
+  }
+}
+
+export function describeComponentPinCallout(
+  comp: PlacedComponent,
+  pinKey: string,
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+  lang: Language,
+): HoverCalloutInfo {
+  const spec = COMPONENT_CATALOG[comp.type];
+  const resolvedGpio = resolveEffectiveGpio(comp.id, pinKey, components, extraWires);
+
+  if (comp.type === 'breadboard') {
+    const socket = findBreadboardSocket(pinKey);
+    const label = socket?.label ?? pinKey;
+    const bus = socket?.busGroup ?? 'tie-strip';
+    const isRail = bus.startsWith('rail_');
+    const netText =
+      resolvedGpio !== null
+        ? lang === 'th'
+          ? `เชื่อมต่อกับ ESP32 D${resolvedGpio} (GPIO ${resolvedGpio}) ผ่านแถว ${bus}`
+          : `Connected to ESP32 D${resolvedGpio} (GPIO ${resolvedGpio}) via ${bus}`
+        : isRail
+          ? lang === 'th'
+            ? `รางจ่ายไฟ ${bus.includes('pos') ? '(+)' : '(-)'} เชื่อมถึงกันทั้งแถบ`
+            : `Power rail ${bus.includes('pos') ? '(+)' : '(-)'} — continuous bus`
+          : lang === 'th'
+            ? `แถวเชื่อมต่อ 5 รู (${bus}) · ยังไม่ต่อกับขา GPIO`
+            : `5-hole tie strip (${bus}) · Not connected to a GPIO`;
+
+    const codeHint =
+      resolvedGpio !== null
+        ? `// Net GPIO ${resolvedGpio} -> digitalWrite(${resolvedGpio}, HIGH);`
+        : isRail
+          ? bus.includes('pos')
+            ? '// + Power Rail (3V3 / 5V)'
+            : '// - Ground Rail (GND)'
+          : `// Plug wire from ESP32 GPIO to ${label} to bridge signal`;
+
+    return {
+      badge: `BREADBOARD · ${pinKey.toUpperCase()}`,
+      title: `${comp.label} · ${label}`,
+      subtitle: netText,
+      codeHint,
+      accentColor: resolvedGpio !== null ? '#EA580C' : isRail ? (bus.includes('pos') ? '#DC2626' : '#2563EB') : '#0F766E',
+    };
+  }
+
+  const pinDef = spec.pins.find((p) => p.key === pinKey);
+  const directTarget = comp.pinMap[pinKey];
+  const pinLabel = pinDef?.label ?? pinKey.toUpperCase();
+
+  let subtitle: string;
+  let codeHint: string;
+  if (resolvedGpio !== null) {
+    subtitle =
+      lang === 'th'
+        ? `ต่อถึง ESP32 D${resolvedGpio} (GPIO ${resolvedGpio})`
+        : `Wired to ESP32 D${resolvedGpio} (GPIO ${resolvedGpio})`;
+    codeHint = `const int ${toConstName(comp.label, comp.type.toUpperCase())}_${pinKey.toUpperCase()} = ${resolvedGpio};`;
+  } else if (directTarget) {
+    subtitle = lang === 'th' ? `ต่อกับขาไฟ ${directTarget}` : `Wired to ${directTarget}`;
+    codeHint = `// Power / Ground connection (${directTarget})`;
+  } else {
+    subtitle =
+      lang === 'th'
+        ? `ยังไม่ต่อสาย (แนะนำ: ${pinDef?.defaultGpio ?? 'GPIO'})`
+        : `Unwired (suggested: ${pinDef?.defaultGpio ?? 'GPIO'})`;
+    codeHint =
+      pinDef?.kind === 'gnd'
+        ? '// Connect to ESP32 GND'
+        : pinDef?.kind === 'power3v3' || pinDef?.kind === 'power5v'
+          ? `// Connect to ESP32 ${pinDef.kind === 'power5v' ? 'VIN (5V)' : '3V3'}`
+          : `// Connect ${pinLabel} to an ESP32 GPIO pin`;
+  }
+
+  return {
+    badge: `${comp.label.toUpperCase()} · PIN`,
+    title: `${comp.label} · ${pinLabel}`,
+    subtitle,
+    codeHint,
+    accentColor: resolvedGpio !== null ? '#EA580C' : '#0284C7',
+  };
+}
+
+export function describeWireCallout(
+  from: WireEndpointRef,
+  to: WireEndpointRef,
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+  lang: Language,
+): HoverCalloutInfo {
+  const fmtEndpoint = (ep: WireEndpointRef): string => {
+    if (ep.kind === 'esp32') return `ESP32.${ep.pinLabel}`;
+    const c = components.find((item) => item.id === ep.compId);
+    return `${c?.label ?? ep.compId}.${ep.pinKey}`;
+  };
+
+  let gpio: number | null = null;
+  if (from.kind === 'esp32') gpio = findPinByLabel(from.pinLabel)?.gpio ?? null;
+  else if (to.kind === 'esp32') gpio = findPinByLabel(to.pinLabel)?.gpio ?? null;
+  else gpio = resolveEffectiveGpio(from.compId, from.pinKey, components, extraWires);
+
+  return {
+    badge: lang === 'th' ? 'สายไฟ JUMPER' : 'JUMPER WIRE',
+    title: `${fmtEndpoint(from)} ↔ ${fmtEndpoint(to)}`,
+    subtitle:
+      gpio !== null
+        ? `Signal Net · GPIO ${gpio}`
+        : lang === 'th'
+          ? 'สายเชื่อมต่อ (คลิกเลือกหรือกด Delete เพื่อลบ)'
+          : 'Jumper connection (click to select or Delete)',
+    codeHint:
+      gpio !== null
+        ? `// GPIO ${gpio} signal path`
+        : '// Power / GND / Tie-strip bridge',
+    accentColor: '#EA580C',
+  };
+}
+
+export interface ComponentQuickSnippet {
+  compId: string;
+  label: string;
+  type: ComponentType;
+  wiredSummary: string;
+  isWired: boolean;
+  varDecl: string;
+  snippet: string;
+}
+
+export function buildComponentQuickSnippet(
+  comp: PlacedComponent,
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+): ComponentQuickSnippet {
+  const g = (k: string) => resolveEffectiveGpio(comp.id, k, components, extraWires);
+  const idVar = toConstName(comp.label, comp.type.toUpperCase());
+
+  switch (comp.type) {
+    case 'led': {
+      const p = g('anode');
+      const pin = p ?? 4;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int ${idVar}_PIN = ${pin};`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nconst int ${idVar}_PIN = ${pin};\n// In setup(): pinMode(${idVar}_PIN, OUTPUT);\n// In loop():  digitalWrite(${idVar}_PIN, HIGH); delay(500); digitalWrite(${idVar}_PIN, LOW);`,
+      };
+    }
+    case 'button': {
+      const p = g('sig');
+      const pin = p ?? 15;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int ${idVar}_PIN = ${pin};`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nconst int ${idVar}_PIN = ${pin};\n// In setup(): pinMode(${idVar}_PIN, INPUT_PULLUP);\n// In loop():  if (digitalRead(${idVar}_PIN) == LOW) { Serial.println("Pressed!"); }`,
+      };
+    }
+    case 'potentiometer': {
+      const p = g('sig');
+      const pin = p ?? 34;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int ${idVar}_PIN = ${pin};`,
+        snippet: `// ${comp.label} (ADC GPIO ${pin})\nconst int ${idVar}_PIN = ${pin};\n// In loop(): int pot = analogRead(${idVar}_PIN); Serial.println(pot);`,
+      };
+    }
+    case 'dht22': {
+      const p = g('data');
+      const pin = p ?? 14;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `DHT dht(${pin}, DHT22);`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nDHT dht(${pin}, DHT22);\n// In setup(): dht.begin();\n// In loop():  float t = dht.readTemperature(); float h = dht.readHumidity();`,
+      };
+    }
+    case 'hcsr04': {
+      const trig = g('trig');
+      const echo = g('echo');
+      const tPin = trig ?? 5;
+      const ePin = echo ?? 18;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: trig !== null && echo !== null ? `D${trig}/D${echo}` : 'unwired',
+        isWired: trig !== null && echo !== null,
+        varDecl: `const int TRIG_PIN = ${tPin}, ECHO_PIN = ${ePin};`,
+        snippet: `// ${comp.label} (TRIG D${tPin}, ECHO D${ePin})\nconst int TRIG_PIN = ${tPin};\nconst int ECHO_PIN = ${ePin};\n// In loop(): long dur = pulseIn(ECHO_PIN, HIGH); float cm = dur / 58.2;`,
+      };
+    }
+    case 'servo': {
+      const p = g('sig');
+      const pin = p ?? 13;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `Servo myServo; // pin ${pin}`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nServo myServo;\n// In setup(): myServo.attach(${pin});\n// In loop():  myServo.write(90);`,
+      };
+    }
+    case 'oled': {
+      const ok = g('sda') === 21 && g('scl') === 22;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: ok ? 'I2C D21/22' : 'check I2C',
+        isWired: ok,
+        varDecl: 'Adafruit_SSD1306 display(128, 64, &Wire, -1);',
+        snippet: `// ${comp.label} (I2C SDA=21, SCL=22)\nAdafruit_SSD1306 display(128, 64, &Wire, -1);\n// In loop(): display.clearDisplay(); display.setCursor(0, 0); display.println("ESP32 OK"); display.display();`,
+      };
+    }
+    case 'lcd1602': {
+      const ok = g('sda') === 21 && g('scl') === 22;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: ok ? 'I2C D21/22' : 'check I2C',
+        isWired: ok,
+        varDecl: 'LiquidCrystal_I2C lcd(0x27, 16, 2);',
+        snippet: `// ${comp.label} (I2C SDA=21, SCL=22)\nLiquidCrystal_I2C lcd(0x27, 16, 2);\n// In setup(): lcd.init(); lcd.backlight();\n// In loop():  lcd.setCursor(0, 0); lcd.print("Hello ESP32!");`,
+      };
+    }
+    case 'buzzer': {
+      const p = g('sig');
+      const pin = p ?? 25;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int BUZZER_PIN = ${pin};`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nconst int BUZZER_PIN = ${pin};\n// In loop(): tone(BUZZER_PIN, 1000, 200); delay(500);`,
+      };
+    }
+    case 'neopixel': {
+      const p = g('din');
+      const pin = p ?? 26;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `Adafruit_NeoPixel strip(8, ${pin}, NEO_GRB + NEO_KHZ800);`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nAdafruit_NeoPixel strip(8, ${pin}, NEO_GRB + NEO_KHZ800);\n// In loop(): strip.setPixelColor(0, strip.Color(255, 80, 0)); strip.show();`,
+      };
+    }
+    case 'relay': {
+      const p = g('in');
+      const pin = p ?? 27;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int RELAY_PIN = ${pin};`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nconst int RELAY_PIN = ${pin};\n// In setup(): pinMode(RELAY_PIN, OUTPUT);\n// In loop():  digitalWrite(RELAY_PIN, HIGH);`,
+      };
+    }
+    case 'ldr': {
+      const p = g('ao');
+      const pin = p ?? 35;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int LDR_PIN = ${pin};`,
+        snippet: `// ${comp.label} (ADC GPIO ${pin})\nconst int LDR_PIN = ${pin};\n// In loop(): int light = analogRead(LDR_PIN); Serial.println(light);`,
+      };
+    }
+    case 'pir': {
+      const p = g('out');
+      const pin = p ?? 19;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int PIR_PIN = ${pin};`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nconst int PIR_PIN = ${pin};\n// In setup(): pinMode(PIR_PIN, INPUT);\n// In loop():  if (digitalRead(PIR_PIN) == HIGH) { Serial.println("Motion!"); }`,
+      };
+    }
+    case 'microsd': {
+      const cs = g('cs');
+      const csPin = cs ?? 5;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: cs !== null ? `CS D${cs}` : 'unwired',
+        isWired: cs !== null,
+        varDecl: `SD.begin(${csPin});`,
+        snippet: `// ${comp.label} (SPI CS=D${csPin})\n// In setup(): if (SD.begin(${csPin})) { File f = SD.open("/log.txt", FILE_WRITE); f.println("Boot OK"); f.close(); }`,
+      };
+    }
+    case 'breadboard': {
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: '400-pt',
+        isWired: true,
+        varDecl: '// Breadboard 400pt tie-strip bridge',
+        snippet: '// Breadboard 400pt bridges ESP32 GPIOs to any plugged component on the same row (a-e or f-j).',
+      };
+    }
+    case 'battery18650': {
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: '3.7V',
+        isWired: true,
+        varDecl: '// 18650 3.7V Power Supply',
+        snippet: '// 18650 Li-Ion Battery supplies 3.7V power via VCC/GND.',
+      };
+    }
+    case 'radar': {
+      const p = g('out');
+      const pin = p ?? 32;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int RADAR_PIN = ${pin};`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nconst int RADAR_PIN = ${pin};\n// In setup(): pinMode(RADAR_PIN, INPUT);\n// In loop():  if (digitalRead(RADAR_PIN) == HIGH) { Serial.println("Radar Target!"); }`,
+      };
+    }
+    case 'water_pump': {
+      const p = g('in');
+      const pin = p ?? 26;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int PUMP_PIN = ${pin};`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nconst int PUMP_PIN = ${pin};\n// In setup(): pinMode(PUMP_PIN, OUTPUT);\n// In loop():  digitalWrite(PUMP_PIN, HIGH);`,
+      };
+    }
+    case 'robot_arm': {
+      const b = g('base');
+      const gr = g('grip');
+      const bPin = b ?? 13;
+      const gPin = gr ?? 12;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: b !== null || gr !== null ? `D${b ?? '—'}/D${gr ?? '—'}` : 'unwired',
+        isWired: b !== null || gr !== null,
+        varDecl: `Servo armBase, armGrip; // D${bPin}, D${gPin}`,
+        snippet: `// ${comp.label} (BASE D${bPin}, GRIP D${gPin})\nServo armBase;\nServo armGrip;\n// In setup(): armBase.attach(${bPin}); armGrip.attach(${gPin});\n// In loop():  armBase.write(120); armGrip.write(30);`,
+      };
+    }
+    case 'prop_box':
+    case 'prop_car':
+    case 'prop_water_tank': {
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: '3D Prop',
+        isWired: true,
+        varDecl: `// 3D Test Prop: ${comp.label}`,
+        snippet: `// ${comp.label} interacts physically with 3D Ultrasonic, Radar, and Water Pump modules.`,
+      };
+    }
+  }
+}
+
+export { ESP32_PINS };
