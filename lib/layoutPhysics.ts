@@ -35,6 +35,125 @@ export interface HardwareEnvelope {
   items: Footprint2D[];
 }
 
+export function getEffectiveRotXDeg(obj: { rotXDeg?: number; standVertical?: boolean }): number {
+  if (typeof obj.rotXDeg === 'number' && Number.isFinite(obj.rotXDeg)) {
+    return obj.rotXDeg;
+  }
+  return obj.standVertical ? 90 : 0;
+}
+
+export function getEffectiveRotZDeg(obj: { rotZDeg?: number }): number {
+  if (typeof obj.rotZDeg === 'number' && Number.isFinite(obj.rotZDeg)) {
+    return obj.rotZDeg;
+  }
+  return 0;
+}
+
+/**
+ * Computes exact 3D axis-aligned bounding extents of a box [width x height x length]
+ * whose local origin sits at the center of its bottom face (x in [-w/2, w/2], y in [0, h], z in [-l/2, l/2]),
+ * rotated in Euler order YXZ by (rotXDeg, rotYDeg, rotZDeg).
+ * Also returns `minLocalY` (negative when corners dip below local y=0) so the object can be lifted
+ * flush onto the y=0 workbench floor at ANY 360° angle!
+ */
+export function get3DRotatedBoxMetrics(
+  widthMm: number,
+  heightMm: number,
+  lengthMm: number,
+  rotXDeg: number,
+  rotYDeg: number,
+  rotZDeg: number,
+): {
+  halfW: number;
+  halfL: number;
+  totalHeightMm: number;
+  minLocalY: number;
+  maxLocalY: number;
+  groundLiftY: number;
+} {
+  const rx = (rotXDeg * Math.PI) / 180;
+  const ry = (rotYDeg * Math.PI) / 180;
+  const rz = (rotZDeg * Math.PI) / 180;
+
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  const cy = Math.cos(ry);
+  const sy = Math.sin(ry);
+  const cz = Math.cos(rz);
+  const sz = Math.sin(rz);
+
+  // Rotation matrix R = Ry * Rx * Rz (Euler order 'YXZ')
+  const m00 = cy * cz + sy * sx * sz;
+  const m01 = -cy * sz + sy * sx * cz;
+  const m02 = sy * cx;
+  const m10 = cx * sz;
+  const m11 = cx * cz;
+  const m12 = -sx;
+  const m20 = -sy * cz + cy * sx * sz;
+  const m21 = sy * sz + cy * sx * cz;
+  const m22 = cy * cx;
+
+  const hx = widthMm / 2;
+  const hz = lengthMm / 2;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (const lx of [-hx, hx]) {
+    for (const ly of [0, heightMm]) {
+      for (const lz of [-hz, hz]) {
+        const wx = m00 * lx + m01 * ly + m02 * lz;
+        const wy = m10 * lx + m11 * ly + m12 * lz;
+        const wz = m20 * lx + m21 * ly + m22 * lz;
+        if (wx < minX) minX = wx;
+        if (wx > maxX) maxX = wx;
+        if (wy < minY) minY = wy;
+        if (wy > maxY) maxY = wy;
+        if (wz < minZ) minZ = wz;
+        if (wz > maxZ) maxZ = wz;
+      }
+    }
+  }
+
+  return {
+    halfW: Math.max(2, (maxX - minX) / 2),
+    halfL: Math.max(2, (maxZ - minZ) / 2),
+    totalHeightMm: Math.max(2, maxY - minY),
+    minLocalY: minY,
+    maxLocalY: maxY,
+    groundLiftY: -minY,
+  };
+}
+
+/**
+ * Computes the world-space direction of a local +Y face normal rotated by Euler YXZ (rotX, rotY, rotZ).
+ */
+export function getRotatedUpNormal(
+  rotXDeg: number,
+  rotYDeg: number,
+  rotZDeg: number,
+): { x: number; y: number; z: number } {
+  const rx = (rotXDeg * Math.PI) / 180;
+  const ry = (rotYDeg * Math.PI) / 180;
+  const rz = (rotZDeg * Math.PI) / 180;
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  const cy = Math.cos(ry);
+  const sy = Math.sin(ry);
+  const cz = Math.cos(rz);
+  const sz = Math.sin(rz);
+  // Column 1 of R = Ry * Rx * Rz (transforms local [0, 1, 0])
+  return {
+    x: -cy * sz + sy * sx * cz,
+    y: cx * cz,
+    z: sy * sz + cy * sx * cz,
+  };
+}
+
 export function getRotatedHalfExtents(
   widthMm: number,
   lengthMm: number,
@@ -54,47 +173,45 @@ export function isPropComponent(type: ComponentType): boolean {
 }
 
 export function getEsp32Footprint(boardPose: BoardPose): Footprint2D {
-  const effLength = boardPose.standVertical
-    ? Math.max(12, ESP32_BOARD_DIMS.totalHeightMm)
-    : ESP32_BOARD_DIMS.lengthMm;
-  const effHeight = boardPose.standVertical
-    ? ESP32_BOARD_DIMS.lengthMm
-    : ESP32_BOARD_DIMS.totalHeightMm;
-  const { halfW, halfL } = getRotatedHalfExtents(
+  const rotX = getEffectiveRotXDeg(boardPose);
+  const rotZ = getEffectiveRotZDeg(boardPose);
+  const metrics = get3DRotatedBoxMetrics(
     ESP32_BOARD_DIMS.widthMm,
-    effLength,
+    ESP32_BOARD_DIMS.totalHeightMm,
+    ESP32_BOARD_DIMS.lengthMm,
+    rotX,
     boardPose.rotationDeg,
+    rotZ,
   );
   return {
     id: '__esp32__',
     xMm: boardPose.xMm,
     zMm: boardPose.zMm,
-    halfW,
-    halfL,
-    heightMm: effHeight,
+    halfW: metrics.halfW,
+    halfL: metrics.halfL,
+    heightMm: metrics.totalHeightMm + Math.max(0, boardPose.yMm ?? 0),
   };
 }
 
 export function getComponentFootprint(comp: PlacedComponent): Footprint2D {
   const spec = COMPONENT_CATALOG[comp.type];
-  const effLength = comp.standVertical
-    ? Math.max(8, spec.footprintMm.height)
-    : spec.footprintMm.length;
-  const effHeight = comp.standVertical
-    ? spec.footprintMm.length + comp.yMm
-    : spec.footprintMm.height + comp.yMm;
-  const { halfW, halfL } = getRotatedHalfExtents(
+  const rotX = getEffectiveRotXDeg(comp);
+  const rotZ = getEffectiveRotZDeg(comp);
+  const metrics = get3DRotatedBoxMetrics(
     spec.footprintMm.width,
-    effLength,
+    spec.footprintMm.height,
+    spec.footprintMm.length,
+    rotX,
     comp.rotationDeg,
+    rotZ,
   );
   return {
     id: comp.id,
     xMm: comp.xMm,
     zMm: comp.zMm,
-    halfW,
-    halfL,
-    heightMm: effHeight,
+    halfW: metrics.halfW,
+    halfL: metrics.halfL,
+    heightMm: metrics.totalHeightMm + Math.max(0, comp.yMm ?? 0),
   };
 }
 
@@ -745,10 +862,13 @@ export function compute3DSpatialSensorReadings(
     maxRangeMm: number,
     minConeDot: number,
   ): { edgeDistMm: number; label: string } | null => {
-    const rad = (sensor.rotationDeg * Math.PI) / 180;
-    // When standing vertical (rotation.x = +PI/2, order YXZ), face normal points toward (sin(rad), cos(rad))
-    const fwdX = Math.sin(rad);
-    const fwdZ = Math.cos(rad);
+    const rotX = getEffectiveRotXDeg(sensor);
+    const rotZ = getEffectiveRotZDeg(sensor);
+    const n = getRotatedUpNormal(rotX, sensor.rotationDeg, rotZ);
+    const horizLen = Math.hypot(n.x, n.z);
+    const isDirectional = horizLen > 0.25;
+    const fwdX = isDirectional ? n.x / horizLen : 0;
+    const fwdZ = isDirectional ? n.z / horizLen : 1;
     const sFp = getComponentFootprint(sensor);
     const sRadius = Math.max(sFp.halfW, sFp.halfL) * 0.65;
 
@@ -763,7 +883,7 @@ export function compute3DSpatialSensorReadings(
       const edgeDist = Math.max(0, dist - sRadius - pRadius);
       if (edgeDist > maxRangeMm) continue;
 
-      if (sensor.standVertical) {
+      if (isDirectional) {
         const dot = (dx * fwdX + dz * fwdZ) / dist;
         if (dot < minConeDot) continue;
       } else {

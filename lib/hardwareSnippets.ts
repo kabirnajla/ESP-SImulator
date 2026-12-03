@@ -757,6 +757,83 @@ export function describeComponentCallout(
         accentColor: '#0284C7',
       };
     }
+    case 'rpi_5':
+    case 'rpi_4b':
+    case 'rpi_zero2w': {
+      return {
+        badge: 'LINUX SBC · RASPBERRY PI',
+        title,
+        subtitle:
+          lang === 'th'
+            ? '40-Pin GPIO · รองรับ I2C (GPIO2/3) & UART (GPIO14/15) ต่อสื่อสารกับ ESP32 ได้'
+            : '40-Pin GPIO · I2C (GPIO2/3) & UART (GPIO14/15) bridgeable to ESP32',
+        codeHint: 'from gpiozero import LED; led = LED(17); led.on()',
+        accentColor: '#C2185B',
+      };
+    }
+    case 'rpi_pico_w': {
+      return {
+        badge: 'MCU · RP2040 WI-FI',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'Dual-Core ARM Cortex-M0+ · MicroPython / C++ · 3.3V Logic'
+            : 'Dual-Core ARM Cortex-M0+ · MicroPython / C++ · 3.3V Logic',
+        codeHint: 'from machine import Pin; Pin("LED", Pin.OUT).value(1)',
+        accentColor: '#059669',
+      };
+    }
+    case 'arduino_uno':
+    case 'arduino_mega':
+    case 'arduino_nano': {
+      return {
+        badge: 'MCU · ARDUINO AVR 5V',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'บอร์ด Arduino ตระกูล AVR · ต่อ I2C/UART/GPIO ร่วมกับโมดูลและบอร์ดอื่นได้'
+            : 'Classic AVR 5V Arduino board · Wire I2C, UART, or digital pins freely',
+        codeHint: 'pinMode(LED_BUILTIN, OUTPUT); digitalWrite(LED_BUILTIN, HIGH);',
+        accentColor: '#0F766E',
+      };
+    }
+    case 'esp32_s3':
+    case 'esp32_c3': {
+      return {
+        badge: comp.type === 'esp32_s3' ? 'MCU · ESP32-S3 AI' : 'MCU · ESP32-C3 RISC-V',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'ESP32 รุ่นใหม่ · Wi-Fi + BLE 5 · พอร์ต USB-C · ต่อ I2C/UART ข้ามบอร์ดได้'
+            : 'Next-gen ESP32 · Wi-Fi + BLE 5 · Native USB-C · I2C/UART bridgeable',
+        codeHint: 'Wire.begin(8, 9); // Default I2C SDA=IO8, SCL=IO9',
+        accentColor: '#EA580C',
+      };
+    }
+    case 'stm32_bluepill': {
+      return {
+        badge: 'MCU · STM32 ARM 72MHz',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'STM32F103C8T6 Cortex-M3 · ไฟบนบอร์ด PC13 · I2C PB7/PB6 · UART PA9/PA10'
+            : 'STM32F103C8T6 Cortex-M3 · Onboard LED PC13 · I2C PB7/PB6',
+        codeHint: 'pinMode(PC13, OUTPUT); digitalWrite(PC13, LOW);',
+        accentColor: '#2563EB',
+      };
+    }
+    case 'microbit_v2': {
+      return {
+        badge: 'STEM MCU · BBC MICRO:BIT V2',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'จอ LED 5×5 + ปุ่ม A/B + ขั้วปากจระเข้ 0/1/2/3V/GND'
+            : '5×5 LED matrix + A/B buttons + gold alligator edge rings 0/1/2/3V/GND',
+        codeHint: 'from microbit import *; display.show(Image.HEART)',
+        accentColor: '#7C3AED',
+      };
+    }
   }
 }
 
@@ -1153,6 +1230,28 @@ export function buildComponentQuickSnippet(
         isWired: true,
         varDecl: `// 3D Test Prop: ${comp.label}`,
         snippet: `// ${comp.label} interacts physically with 3D Ultrasonic, Radar, and Water Pump modules.`,
+      };
+    }
+    case 'rpi_5':
+    case 'rpi_4b':
+    case 'rpi_zero2w':
+    case 'rpi_pico_w':
+    case 'arduino_uno':
+    case 'arduino_mega':
+    case 'arduino_nano':
+    case 'esp32_s3':
+    case 'esp32_c3':
+    case 'stm32_bluepill':
+    case 'microbit_v2': {
+      const wiredCount = Object.values(comp.pinMap).filter(Boolean).length;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: wiredCount > 0 ? `${wiredCount} pins` : 'MCU Board',
+        isWired: wiredCount > 0,
+        varDecl: `// Board: ${comp.label} (${COMPONENT_CATALOG[comp.type].specTag ?? 'MCU'})`,
+        snippet: `// ${comp.label} — connect UART (TX/RX) or I2C (SDA/SCL) to exchange data with ESP32.\nSerial2.begin(115200, SERIAL_8N1, 16, 17);`,
       };
     }
   }

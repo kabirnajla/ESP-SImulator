@@ -3,6 +3,17 @@ export type Language = 'th' | 'en';
 export type WorkspaceMode = 'simulator' | 'enclosure';
 
 export type ComponentType =
+  | 'rpi_5'
+  | 'rpi_4b'
+  | 'rpi_zero2w'
+  | 'rpi_pico_w'
+  | 'arduino_uno'
+  | 'arduino_mega'
+  | 'arduino_nano'
+  | 'esp32_s3'
+  | 'esp32_c3'
+  | 'stm32_bluepill'
+  | 'microbit_v2'
   | 'breadboard'
   | 'led'
   | 'button'
@@ -32,7 +43,17 @@ export interface ComponentCatalogItem {
   nameEn: string;
   descTh: string;
   descEn: string;
-  category: 'board' | 'output' | 'input' | 'sensor' | 'display' | 'actuator' | 'power' | 'prop';
+  specTag?: string;
+  category:
+    | 'mcu'
+    | 'board'
+    | 'output'
+    | 'input'
+    | 'sensor'
+    | 'display'
+    | 'actuator'
+    | 'power'
+    | 'prop';
   footprintMm: { width: number; length: number; height: number };
   pins: {
     key: string;
@@ -58,8 +79,13 @@ export interface PlacedComponent {
   xMm: number;
   zMm: number;
   yMm: number;
+  /** Yaw rotation around vertical Y axis (degrees) */
   rotationDeg: number;
-  /** When true, stands the component upright (90° vertical) flush on the workbench */
+  /** Pitch rotation around X axis (degrees, -180..180) */
+  rotXDeg?: number;
+  /** Roll rotation around Z axis (degrees, -180..180) */
+  rotZDeg?: number;
+  /** Legacy vertical flag — maps to rotXDeg = 90 when rotXDeg is undefined */
   standVertical?: boolean;
   /** Map of component pin key -> ESP32 pin label (e.g. 'D4', '3V3', 'GND', 'GND_R') */
   pinMap: Record<string, string>;
@@ -80,7 +106,15 @@ export interface WireConnection {
 export interface BoardPose {
   xMm: number;
   zMm: number;
+  /** Optional manual elevation above grounded floor (mm) */
+  yMm?: number;
+  /** Yaw rotation around vertical Y axis (degrees) */
   rotationDeg: number;
+  /** Pitch rotation around X axis (degrees, -180..180) */
+  rotXDeg?: number;
+  /** Roll rotation around Z axis (degrees, -180..180) */
+  rotZDeg?: number;
+  /** Legacy vertical flag — maps to rotXDeg = 90 when rotXDeg is undefined */
   standVertical?: boolean;
 }
 

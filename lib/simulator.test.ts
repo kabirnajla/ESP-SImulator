@@ -11,9 +11,11 @@ import {
 } from './enclosureBuilder';
 import {
   BREADBOARD_SOCKETS,
+  COMPONENT_CATALOG,
   findBreadboardSocket,
   findNearestBreadboardSocket,
 } from './esp32Pinout';
+import { buildMcuBoardVisual, isMcuBoardType } from './boardModels';
 import {
   clampEnclosureConfigToHardware,
   compute3DSpatialSensorReadings,
@@ -24,9 +26,11 @@ import {
   disconnectExtraWire,
   findNonOverlappingSpawn,
   footprintsOverlap,
+  get3DRotatedBoxMetrics,
   getComponentFootprint,
   getEsp32Footprint,
   getRequiredHardwareEnvelope,
+  getRotatedUpNormal,
   isPropComponent,
   reconnectExtraWireEndpoint,
   reconnectWireEndpoint,
@@ -1035,6 +1039,95 @@ test('smart-water-pump and robot-arm-radar starter presets simulate cleanly with
   assert.equal(sArm.error, null, `robot-arm-radar error: ${sArm.error}`);
   assert.equal(sArm.servoAngles[13], 125, 'Robot arm base servo should rotate to 125° on radar detection');
   assert.equal(sArm.servoAngles[12], 30, 'Robot arm gripper should close to 30° on radar detection');
+});
+
+test('360° 3-axis rotation keeps any tilted/sideways/inverted board flush on y=0 and aims 3D sensors accurately', () => {
+  const flat = get3DRotatedBoxMetrics(28, 10, 52, 0, 0, 0);
+  assert.ok(Math.abs(flat.groundLiftY) < 1e-6);
+  assert.ok(Math.abs(flat.totalHeightMm - 10) < 1e-6);
+
+  // Sideways Roll Z = 90° -> stands on side edge, height becomes width (28mm), flush on y=0
+  const sideways = get3DRotatedBoxMetrics(28, 10, 52, 0, 0, 90);
+  assert.ok(Math.abs(sideways.totalHeightMm - 28) < 0.05, `expected ~28mm, got ${sideways.totalHeightMm}`);
+  assert.ok(Math.abs(sideways.groundLiftY + sideways.minLocalY) < 1e-6);
+
+  // Tilted 45° Pitch X + 30° Roll Z -> lowest rotated corner still sits at y = 0
+  const tilted = get3DRotatedBoxMetrics(28, 10, 52, 45, 35, 30);
+  assert.ok(tilted.groundLiftY > 10, 'tilted board must lift positively above y=0');
+  assert.ok(Math.abs(tilted.groundLiftY + tilted.minLocalY) < 1e-6);
+
+  // Rotated up-normal at Pitch X=45°, Yaw Y=90° points toward +X
+  const n = getRotatedUpNormal(45, 90, 0);
+  assert.ok(n.x > 0.65 && Math.abs(n.z) < 0.05 && n.y > 0.65);
+
+  // Sideways-tilted ultrasonic sensor (Roll Z = -60° -> faces +X) detects prop at +X!
+  const tiltedUs: PlacedComponent = {
+    id: 'us-tilt',
+    type: 'hcsr04',
+    label: 'Tilted US',
+    xMm: 0,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0,
+    rotXDeg: 0,
+    rotZDeg: -60,
+    pinMap: { trig: 'D5', echo: 'D18' },
+  };
+  const propRight: PlacedComponent = {
+    id: 'box-right',
+    type: 'prop_box',
+    label: 'Right Cube',
+    xMm: 45,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+  const r = compute3DSpatialSensorReadings([tiltedUs, propRight]);
+  assert.ok(r.ultrasonicCm !== null && r.ultrasonicCm <= 20, `Expected tilted sensor to detect +X prop, got ${r.ultrasonicCm}`);
+});
+
+test('all 11 new Raspberry Pi / Arduino / ESP32-S3 / C3 / STM32 / micro:bit 3D boards build, expose pins, and dispose cleanly', () => {
+  const mcuTypes = (Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>).filter(
+    (k) => COMPONENT_CATALOG[k].category === 'mcu',
+  );
+  assert.equal(mcuTypes.length, 11, `Expected 11 new MCU/SBC boards, found ${mcuTypes.length}`);
+
+  for (const type of mcuTypes) {
+    assert.equal(isMcuBoardType(type), true, `${type} must be recognized by isMcuBoardType`);
+    const spec = COMPONENT_CATALOG[type];
+    assert.ok(spec.nameTh.length > 3 && spec.descTh.length > 10, `${type} must have Thai name & description`);
+    assert.ok(spec.pins.length >= 5, `${type} must expose at least 5 clickable pins`);
+
+    const placed: PlacedComponent = {
+      id: `test-${type}`,
+      type,
+      label: spec.nameEn,
+      xMm: 0,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    };
+    const visual = buildMcuBoardVisual(placed);
+    assert.ok(visual.group.children.length >= 6, `${type} must be a multi-part composite 3D board`);
+    for (const p of spec.pins) {
+      assert.ok(visual.pinOffsets[p.key], `${type} missing 3D pinOffset for ${p.key}`);
+    }
+    const calloutTh = describeComponentCallout(placed, [placed], [], 'th');
+    assert.ok(calloutTh.title.length > 0 && calloutTh.codeHint.length > 0);
+    const quick = buildComponentQuickSnippet(placed, [placed], []);
+    assert.ok(quick.snippet.length > 10);
+    visual.dispose();
+  }
+
+  // Verify entire 33-part catalog has clean Thai & English copy
+  const allTypes = Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>;
+  assert.equal(allTypes.length, 33, `Expected 33 total catalog parts, got ${allTypes.length}`);
+  for (const t of allTypes) {
+    assert.ok(COMPONENT_CATALOG[t].descTh.length > 8, `Missing descTh on ${t}`);
+    assert.ok(COMPONENT_CATALOG[t].descEn.length > 8, `Missing descEn on ${t}`);
+  }
 });
 
 

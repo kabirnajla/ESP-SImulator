@@ -1,24 +1,51 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Trash2,
   RotateCw,
+  Rotate3d,
   Cpu,
   Move,
   Cable,
   MousePointer2,
   Compass,
   Crosshair,
-  RectangleVertical,
   Info,
+  Search,
+  X,
+  CircuitBoard,
+  Monitor,
+  Radar,
+  Thermometer,
+  Waves,
+  Sun,
+  Eye,
+  Lightbulb,
+  Volume2,
+  Sparkles,
+  ToggleLeft,
+  SlidersHorizontal,
+  Cog,
+  Droplets,
+  Bot,
+  Power,
+  BatteryCharging,
+  HardDrive,
+  Grid3X3,
+  Box,
+  Car,
+  GlassWater,
+  RotateCcw,
 } from 'lucide-react';
 import { COMPONENT_CATALOG, SELECTABLE_GPIO_PINS } from '@/lib/esp32Pinout';
 import type { UiCopy } from '@/lib/i18n/index';
+import { getEffectiveRotXDeg, getEffectiveRotZDeg } from '@/lib/layoutPhysics';
 import { renderCatalogThumbnails } from '@/lib/thumbnailRenderer';
 import {
   BoardPose,
+  ComponentCatalogItem,
   ComponentType,
   Language,
   PlacedComponent,
@@ -53,17 +80,149 @@ interface ComponentBuilderPanelProps {
 
 const LED_COLORS = ['#EF4444', '#10B981', '#3B82F6', '#F59E0B', '#F8FAFC'];
 
-const CATEGORIES = [
-  { id: 'all', th: 'ทั้งหมด', en: 'All' },
-  { id: 'board', th: 'บอร์ด/SD', en: 'Boards' },
-  { id: 'display', th: 'จอภาพ', en: 'Displays' },
-  { id: 'sensor', th: 'เซนเซอร์', en: 'Sensors' },
-  { id: 'output', th: 'ไฟ/เสียง', en: 'Output' },
-  { id: 'input', th: 'ปุ่ม/วอลุ่ม', en: 'Input' },
-  { id: 'actuator', th: 'มอเตอร์/แขนกล', en: 'Actuators' },
-  { id: 'prop', th: 'วัตถุจำลอง', en: 'Test Props' },
-  { id: 'power', th: 'พลังงาน', en: 'Power' },
-] as const;
+type CatalogCategoryId = 'all' | ComponentCatalogItem['category'];
+
+const CATEGORIES: Array<{
+  id: CatalogCategoryId;
+  th: string;
+  en: string;
+  sectionTh: string;
+  sectionEn: string;
+}> = [
+  { id: 'all', th: 'ทั้งหมด', en: 'All', sectionTh: 'ทั้งหมด', sectionEn: 'All Hardware' },
+  {
+    id: 'mcu',
+    th: 'บอร์ด MCU/Pi',
+    en: 'Boards & Pi',
+    sectionTh: 'บอร์ดไมโครคอนโทรลเลอร์ & Raspberry Pi',
+    sectionEn: 'Microcontrollers & Raspberry Pi Boards',
+  },
+  {
+    id: 'sensor',
+    th: 'เซนเซอร์',
+    en: 'Sensors',
+    sectionTh: 'เซนเซอร์วัดระยะ แสง อุณหภูมิ & เรดาร์',
+    sectionEn: 'Distance, Radar, Temp & Motion Sensors',
+  },
+  {
+    id: 'actuator',
+    th: 'มอเตอร์/ปั๊ม',
+    en: 'Motors & Arms',
+    sectionTh: 'มอเตอร์ ปั๊มน้ำ แขนกล & รีเลย์',
+    sectionEn: 'Servos, Water Pumps, Robotic Arms & Relays',
+  },
+  {
+    id: 'display',
+    th: 'จอภาพ',
+    en: 'Displays',
+    sectionTh: 'หน้าจอแสดงผล OLED & LCD',
+    sectionEn: 'OLED & LCD Display Modules',
+  },
+  {
+    id: 'output',
+    th: 'ไฟ/เสียง',
+    en: 'LED & Audio',
+    sectionTh: 'หลอดไฟ LED, RGB & ลำโพงเสียง',
+    sectionEn: 'LEDs, RGB Rings & Acoustic Buzzers',
+  },
+  {
+    id: 'input',
+    th: 'ปุ่ม/วอลุ่ม',
+    en: 'Inputs',
+    sectionTh: 'ปุ่มกดและตัวหมุนปรับค่า',
+    sectionEn: 'Buttons & Rotary Knobs',
+  },
+  {
+    id: 'prop',
+    th: 'วัตถุจำลอง',
+    en: 'Test Props',
+    sectionTh: 'วัตถุ 3D สำหรับทดสอบหน้าเซนเซอร์และปั๊มน้ำ',
+    sectionEn: '3D Test Props for Sensors & Pumps',
+  },
+  {
+    id: 'board',
+    th: 'บอร์ดต่อสาย',
+    en: 'Breadboard/SD',
+    sectionTh: 'แผงต่อวงจร Breadboard & โมดูลเก็บข้อมูล',
+    sectionEn: 'Prototyping Breadboards & Storage',
+  },
+  {
+    id: 'power',
+    th: 'พลังงาน',
+    en: 'Power',
+    sectionTh: 'แหล่งจ่ายไฟและแบตเตอรี่',
+    sectionEn: 'Power & Battery Modules',
+  },
+];
+
+function getPartVisualBadge(type: ComponentType): {
+  icon: React.ComponentType<{ className?: string }>;
+  bg: string;
+  fg: string;
+} {
+  switch (type) {
+    case 'rpi_5':
+    case 'rpi_4b':
+    case 'rpi_zero2w':
+      return { icon: CircuitBoard, bg: 'bg-rose-50 border-rose-200', fg: 'text-rose-700' };
+    case 'rpi_pico_w':
+      return { icon: Cpu, bg: 'bg-emerald-50 border-emerald-200', fg: 'text-emerald-700' };
+    case 'arduino_uno':
+    case 'arduino_mega':
+    case 'arduino_nano':
+      return { icon: CircuitBoard, bg: 'bg-teal-50 border-teal-200', fg: 'text-teal-700' };
+    case 'esp32_s3':
+    case 'esp32_c3':
+      return { icon: Cpu, bg: 'bg-orange-50 border-orange-200', fg: 'text-orange-700' };
+    case 'stm32_bluepill':
+      return { icon: Cpu, bg: 'bg-blue-50 border-blue-200', fg: 'text-blue-700' };
+    case 'microbit_v2':
+      return { icon: CircuitBoard, bg: 'bg-violet-50 border-violet-200', fg: 'text-violet-700' };
+    case 'breadboard':
+      return { icon: Grid3X3, bg: 'bg-stone-100 border-stone-300', fg: 'text-stone-700' };
+    case 'microsd':
+      return { icon: HardDrive, bg: 'bg-slate-100 border-slate-300', fg: 'text-slate-700' };
+    case 'oled':
+    case 'lcd1602':
+      return { icon: Monitor, bg: 'bg-sky-50 border-sky-200', fg: 'text-sky-700' };
+    case 'hcsr04':
+      return { icon: Waves, bg: 'bg-cyan-50 border-cyan-200', fg: 'text-cyan-700' };
+    case 'radar':
+      return { icon: Radar, bg: 'bg-amber-50 border-amber-200', fg: 'text-amber-700' };
+    case 'dht22':
+      return { icon: Thermometer, bg: 'bg-sky-50 border-sky-200', fg: 'text-sky-700' };
+    case 'ldr':
+      return { icon: Sun, bg: 'bg-yellow-50 border-yellow-200', fg: 'text-yellow-700' };
+    case 'pir':
+      return { icon: Eye, bg: 'bg-amber-50 border-amber-200', fg: 'text-amber-700' };
+    case 'led':
+      return { icon: Lightbulb, bg: 'bg-red-50 border-red-200', fg: 'text-red-600' };
+    case 'neopixel':
+      return { icon: Sparkles, bg: 'bg-fuchsia-50 border-fuchsia-200', fg: 'text-fuchsia-700' };
+    case 'buzzer':
+      return { icon: Volume2, bg: 'bg-purple-50 border-purple-200', fg: 'text-purple-700' };
+    case 'button':
+      return { icon: ToggleLeft, bg: 'bg-stone-100 border-stone-300', fg: 'text-stone-700' };
+    case 'potentiometer':
+      return { icon: SlidersHorizontal, bg: 'bg-indigo-50 border-indigo-200', fg: 'text-indigo-700' };
+    case 'servo':
+      return { icon: Cog, bg: 'bg-orange-50 border-orange-200', fg: 'text-orange-700' };
+    case 'water_pump':
+      return { icon: Droplets, bg: 'bg-sky-50 border-sky-200', fg: 'text-sky-700' };
+    case 'robot_arm':
+      return { icon: Bot, bg: 'bg-orange-50 border-orange-200', fg: 'text-orange-700' };
+    case 'relay':
+      return { icon: Power, bg: 'bg-blue-50 border-blue-200', fg: 'text-blue-700' };
+    case 'battery18650':
+      return { icon: BatteryCharging, bg: 'bg-emerald-50 border-emerald-200', fg: 'text-emerald-700' };
+    case 'prop_box':
+      return { icon: Box, bg: 'bg-amber-50 border-amber-200', fg: 'text-amber-700' };
+    case 'prop_car':
+      return { icon: Car, bg: 'bg-blue-50 border-blue-200', fg: 'text-blue-700' };
+    case 'prop_water_tank':
+      return { icon: GlassWater, bg: 'bg-cyan-50 border-cyan-200', fg: 'text-cyan-700' };
+  }
+}
 
 function formatWireEndpoint(ep: WireEndpointRef, components: PlacedComponent[]): string {
   if (ep.kind === 'esp32') {
@@ -95,7 +254,8 @@ export default function ComponentBuilderPanel({
   onChangeTool,
   pendingWireFrom,
 }: ComponentBuilderPanelProps) {
-  const [catFilter, setCatFilter] = useState<string>('all');
+  const [catFilter, setCatFilter] = useState<CatalogCategoryId>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [thumbnails, setThumbnails] = useState<Partial<Record<ComponentType, string>>>({});
 
   useEffect(() => {
@@ -123,9 +283,60 @@ export default function ComponentBuilderPanel({
       ? components.find((c) => c.id === selection.id) ?? null
       : null;
 
-  const filteredCatalog = (Object.keys(COMPONENT_CATALOG) as ComponentType[]).filter(
-    (type) => catFilter === 'all' || COMPONENT_CATALOG[type].category === catFilter,
-  );
+  const allCatalogTypes = useMemo(() => Object.keys(COMPONENT_CATALOG) as ComponentType[], []);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: allCatalogTypes.length };
+    for (const type of allCatalogTypes) {
+      const cat = COMPONENT_CATALOG[type].category;
+      counts[cat] = (counts[cat] ?? 0) + 1;
+    }
+    return counts;
+  }, [allCatalogTypes]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allCatalogTypes.filter((type) => {
+      const spec = COMPONENT_CATALOG[type];
+      if (catFilter !== 'all' && spec.category !== catFilter) return false;
+      if (!q) return true;
+      return (
+        spec.nameTh.toLowerCase().includes(q) ||
+        spec.nameEn.toLowerCase().includes(q) ||
+        spec.descTh.toLowerCase().includes(q) ||
+        spec.descEn.toLowerCase().includes(q) ||
+        (spec.specTag?.toLowerCase().includes(q) ?? false) ||
+        type.toLowerCase().includes(q)
+      );
+    });
+  }, [allCatalogTypes, catFilter, searchQuery]);
+
+  // Group into clear labeled sections when viewing "All" without an active search query
+  const groupedSections = useMemo(() => {
+    if (catFilter !== 'all' || searchQuery.trim().length > 0) {
+      return [
+        {
+          id: catFilter,
+          title:
+            searchQuery.trim().length > 0
+              ? lang === 'th'
+                ? `ผลการค้นหา (${filteredCatalog.length})`
+                : `Search Results (${filteredCatalog.length})`
+              : lang === 'th'
+                ? CATEGORIES.find((c) => c.id === catFilter)?.sectionTh ?? ''
+                : CATEGORIES.find((c) => c.id === catFilter)?.sectionEn ?? '',
+          items: filteredCatalog,
+        },
+      ];
+    }
+    return CATEGORIES.filter((c) => c.id !== 'all')
+      .map((c) => ({
+        id: c.id,
+        title: lang === 'th' ? c.sectionTh : c.sectionEn,
+        items: filteredCatalog.filter((type) => COMPONENT_CATALOG[type].category === c.id),
+      }))
+      .filter((sec) => sec.items.length > 0);
+  }, [catFilter, filteredCatalog, lang, searchQuery]);
 
   // Build flat wire list for inspection & deletion
   const wireList: Array<{ compId: string; compLabel: string; pinKey: string; espPin: string }> = [];
@@ -143,15 +354,203 @@ export default function ComponentBuilderPanel({
     }
   }
 
+  const render3DRotationControls = (opts: {
+    rotX: number;
+    rotY: number;
+    rotZ: number;
+    yMm: number;
+    onApply: (next: { rotXDeg: number; rotationDeg: number; rotZDeg: number; yMm: number }) => void;
+    testIdPrefix: string;
+  }) => {
+    const { rotX, rotY, rotZ, yMm, onApply, testIdPrefix } = opts;
+    const isUpright = Math.abs(rotX) >= 75 && Math.abs(rotX) <= 105 && Math.abs(rotZ) < 15;
+    const isFlat = Math.abs(rotX) < 5 && Math.abs(rotZ) < 5;
+    const isSideways = Math.abs(rotZ) >= 75 && Math.abs(rotZ) <= 105;
+
+    return (
+      <div className="rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] p-2.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-stone-800 flex items-center gap-1.5">
+            <Rotate3d className="w-3.5 h-3.5 text-[#EA580C]" />
+            <span>{lang === 'th' ? 'หมุนอิสระ 360° & ระดับความสูง' : 'Free 360° 3D Orientation & Height'}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onChangeTool(interactionTool === 'rotate' ? 'orbit' : 'rotate')}
+            className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+              interactionTool === 'rotate'
+                ? 'bg-[#EA580C] text-white'
+                : 'bg-white border border-[#D6D0C4] text-stone-700 hover:border-[#EA580C]'
+            }`}
+          >
+            {interactionTool === 'rotate'
+              ? lang === 'th'
+                ? 'กำลังเปิดวงแหวน 3D'
+                : '3D Gizmo Active'
+              : lang === 'th'
+                ? 'เปิดวงแหวน 3D'
+                : '3D Gizmo'}
+          </button>
+        </div>
+
+        {/* Quick 1-click orientation presets */}
+        <div className="grid grid-cols-5 gap-1">
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-preset-flat`}
+            onClick={() => onApply({ rotXDeg: 0, rotationDeg: rotY, rotZDeg: 0, yMm })}
+            className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+              isFlat
+                ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
+                : 'border-[#D6D0C4] bg-white text-stone-700 hover:bg-stone-50'
+            }`}
+          >
+            {lang === 'th' ? 'นอนราบ' : 'Flat'}
+          </button>
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-preset-upright`}
+            onClick={() => onApply({ rotXDeg: 90, rotationDeg: rotY, rotZDeg: 0, yMm })}
+            className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+              isUpright
+                ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
+                : 'border-[#D6D0C4] bg-white text-stone-700 hover:bg-stone-50'
+            }`}
+          >
+            {lang === 'th' ? 'ตั้ง 90°' : 'Stand'}
+          </button>
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-preset-tilt45`}
+            onClick={() => onApply({ rotXDeg: 45, rotationDeg: rotY, rotZDeg: 0, yMm })}
+            className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+              Math.abs(rotX - 45) < 5
+                ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
+                : 'border-[#D6D0C4] bg-white text-stone-700 hover:bg-stone-50'
+            }`}
+          >
+            {lang === 'th' ? 'เอียง 45°' : 'Tilt 45°'}
+          </button>
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-preset-side`}
+            onClick={() => onApply({ rotXDeg: 0, rotationDeg: rotY, rotZDeg: 90, yMm })}
+            className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+              isSideways
+                ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
+                : 'border-[#D6D0C4] bg-white text-stone-700 hover:bg-stone-50'
+            }`}
+          >
+            {lang === 'th' ? 'ตั้งข้าง' : 'Side 90°'}
+          </button>
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-preset-reset`}
+            onClick={() => onApply({ rotXDeg: 0, rotationDeg: 0, rotZDeg: 0, yMm: 0 })}
+            title={lang === 'th' ? 'รีเซ็ตมุมและความสูงทั้งหมด' : 'Reset all angles & height'}
+            className="inline-flex items-center justify-center gap-0.5 px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border border-[#D6D0C4] bg-white text-stone-600 hover:text-stone-900"
+          >
+            <RotateCcw className="w-2.5 h-2.5" />
+            <span>0°</span>
+          </button>
+        </div>
+
+        {/* 3-Axis 360° Sliders + Elevation Y */}
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+          <label className="block space-y-0.5">
+            <div className="flex justify-between text-[10.5px]">
+              <span className="font-semibold text-red-700">
+                {lang === 'th' ? 'ก้ม-เงย X' : 'Pitch X'}
+              </span>
+              <span className="font-mono tabular-nums text-stone-700">{rotX}°</span>
+            </div>
+            <input
+              type="range"
+              min={-180}
+              max={180}
+              step={1}
+              value={rotX}
+              onChange={(e) =>
+                onApply({ rotXDeg: Number(e.target.value), rotationDeg: rotY, rotZDeg: rotZ, yMm })
+              }
+              className="w-full accent-red-600"
+            />
+          </label>
+
+          <label className="block space-y-0.5">
+            <div className="flex justify-between text-[10.5px]">
+              <span className="font-semibold text-emerald-700">
+                {lang === 'th' ? 'หมุนรอบ Y' : 'Yaw Y'}
+              </span>
+              <span className="font-mono tabular-nums text-stone-700">{rotY}°</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={360}
+              step={1}
+              value={rotY}
+              onChange={(e) =>
+                onApply({ rotXDeg: rotX, rotationDeg: Number(e.target.value) % 360, rotZDeg: rotZ, yMm })
+              }
+              className="w-full accent-emerald-600"
+            />
+          </label>
+
+          <label className="block space-y-0.5">
+            <div className="flex justify-between text-[10.5px]">
+              <span className="font-semibold text-blue-700">
+                {lang === 'th' ? 'เอียงข้าง Z' : 'Roll Z'}
+              </span>
+              <span className="font-mono tabular-nums text-stone-700">{rotZ}°</span>
+            </div>
+            <input
+              type="range"
+              min={-180}
+              max={180}
+              step={1}
+              value={rotZ}
+              onChange={(e) =>
+                onApply({ rotXDeg: rotX, rotationDeg: rotY, rotZDeg: Number(e.target.value), yMm })
+              }
+              className="w-full accent-blue-600"
+            />
+          </label>
+
+          <label className="block space-y-0.5">
+            <div className="flex justify-between text-[10.5px]">
+              <span className="font-semibold text-[#C2410C]">
+                {lang === 'th' ? 'ยกสูง Y' : 'Height Y'}
+              </span>
+              <span className="font-mono tabular-nums text-stone-700">{yMm} mm</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={80}
+              step={1}
+              value={yMm}
+              onChange={(e) =>
+                onApply({ rotXDeg: rotX, rotationDeg: rotY, rotZDeg: rotZ, yMm: Number(e.target.value) })
+              }
+              className="w-full accent-[#EA580C]"
+            />
+          </label>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="flex flex-col h-full gap-3.5 overflow-y-auto pr-0.5">
-      {/* 3D Workbench Tool Switcher */}
+      {/* 3D Workbench Tool Switcher (Orbit | Drag | Rotate 360° | Wire) */}
       <div className="rounded-xl border border-[#E5E0D5] bg-white p-2.5 space-y-2">
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-4 gap-1">
           {(
             [
               { id: 'orbit', label: t.orbitTool, icon: MousePointer2 },
               { id: 'move', label: t.moveTool, icon: Move },
+              { id: 'rotate', label: t.rotateTool, icon: Rotate3d },
               { id: 'wire', label: t.wireTool, icon: Cable },
             ] as const
           ).map((tool) => {
@@ -162,88 +561,166 @@ export default function ComponentBuilderPanel({
                 key={tool.id}
                 type="button"
                 onClick={() => onChangeTool(tool.id)}
-                className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-[#EA580C] text-white'
                     : 'bg-[#FAF8F3] text-stone-700 border border-[#E5E0D5] hover:bg-stone-100'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{tool.label}</span>
+                <span className="truncate">{tool.label}</span>
               </button>
             );
           })}
         </div>
         <div className="text-[11px] text-stone-600 px-1 leading-snug">
-          {interactionTool === 'wire'
-            ? pendingWireFrom
-              ? lang === 'th'
-                ? `เลือกต้นทาง ${formatWireEndpoint(pendingWireFrom, components)} แล้ว — คลิกขาใดก็ได้บน ESP32, Breadboard หรืออุปกรณ์เพื่อเชื่อมสาย`
-                : `Picked ${formatWireEndpoint(pendingWireFrom, components)} — click any pin on ESP32, Breadboard, or modules to connect.`
+          {interactionTool === 'rotate'
+            ? lang === 'th'
+              ? 'คลิกเลือกบอร์ดหรืออุปกรณ์ แล้วจับวงแหวน แดง(X) / เขียว(Y) / น้ำเงิน(Z) หรือลูกศรส้มเพื่อหมุน 360° และยกสูงได้อิสระ (กด Shift เพื่อล็อกทีละ 15°)'
+              : 'Select any board or module, then drag the Red(X) / Green(Y) / Blue(Z) rings or orange arrow to rotate 360° or lift freely (hold Shift for 15° snap).'
+            : interactionTool === 'wire'
+              ? pendingWireFrom
+                ? lang === 'th'
+                  ? `เลือกต้นทาง ${formatWireEndpoint(pendingWireFrom, components)} แล้ว — คลิกขาใดก็ได้บน ESP32, Breadboard หรืออุปกรณ์เพื่อเชื่อมสาย`
+                  : `Picked ${formatWireEndpoint(pendingWireFrom, components)} — click any pin on ESP32, Breadboard, or modules to connect.`
+                : lang === 'th'
+                  ? 'คลิก หรือ กดลากระหว่างขาใดก็ได้ (ESP32, Breadboard, บอร์ด/อุปกรณ์) และลากปลั๊กสายเดิมเพื่อเปลี่ยนขาได้ทันที'
+                  : 'Click or drag between any pins (ESP32, Breadboard, boards, or modules), or drag an existing plug to rewire.'
               : lang === 'th'
-                ? 'คลิก หรือ กดลากระหว่างขาใดก็ได้ (ESP32, Breadboard, อุปกรณ์) และลากปลั๊กสายเดิมเพื่อเปลี่ยนขาได้ทันที'
-                : 'Click or drag between any pins (ESP32, Breadboard, or modules), or drag an existing DuPont plug to rewire.'
-            : lang === 'th'
-              ? 'คลิกวัตถุ กล่อง หรือสายไฟเพื่อโฟกัสกล้อง · กด Delete เพื่อลบที่เลือก · ลากปลั๊กสายไฟเพื่อย้ายขาได้ทันที'
-              : 'Click any part, case, or wire to focus camera · Press Delete to remove selected · Drag plugs to rewire.'}
+                ? 'คลิกวัตถุ กล่อง หรือสายไฟเพื่อโฟกัสกล้อง · กด Delete เพื่อลบที่เลือก · ลากปลั๊กสายไฟเพื่อย้ายขาได้ทันที'
+                : 'Click any part, case, or wire to focus camera · Press Delete to remove selected · Drag plugs to rewire.'}
         </div>
       </div>
 
-      {/* Add Component Grid with Cached Single-Context 3D Thumbnails */}
-      <div>
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-xs font-semibold text-stone-700">{t.addComponent}</h3>
+      {/* Redesigned, Self-Explanatory Hardware & Board Catalog */}
+      <div className="space-y-2.5" data-testid="hardware-catalog-panel">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-bold text-stone-800">{t.addComponent}</h3>
+          <span className="text-[10.5px] font-mono text-stone-500">
+            {filteredCatalog.length}/{allCatalogTypes.length}
+          </span>
         </div>
-        <div className="flex items-center gap-1 overflow-x-auto pb-1.5 mb-1.5">
-          {CATEGORIES.map((c) => (
+
+        {/* Instant Search Input */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            data-testid="catalog-search-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={
+              lang === 'th'
+                ? 'ค้นหา Raspberry Pi, Arduino, เซนเซอร์, ปั๊มน้ำ...'
+                : 'Search Raspberry Pi, Arduino, sensors, motors...'
+            }
+            className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#EA580C]"
+          />
+          {searchQuery && (
             <button
-              key={c.id}
               type="button"
-              onClick={() => setCatFilter(c.id)}
-              className={`px-2 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                catFilter === c.id
-                  ? 'bg-stone-900 text-white'
-                  : 'bg-[#EFECE3] text-stone-600 hover:text-stone-900'
-              }`}
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 cursor-pointer"
             >
-              {lang === 'th' ? c.th : c.en}
+              <X className="w-3.5 h-3.5" />
             </button>
-          ))}
+          )}
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          {filteredCatalog.map((type) => {
-            const spec = COMPONENT_CATALOG[type];
-            const thumb = thumbnails[type];
+
+        {/* Clean Multi-Row Category Tabs with Counts */}
+        <div className="flex flex-wrap gap-1" data-testid="catalog-category-tabs">
+          {CATEGORIES.map((c) => {
+            const count = categoryCounts[c.id] ?? 0;
+            const active = catFilter === c.id;
             return (
               <button
-                key={type}
+                key={c.id}
                 type="button"
-                onClick={() => onAddComponent(type)}
-                className="flex items-center gap-2 p-2 rounded-lg border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-orange-50/40 text-left transition-colors cursor-pointer"
+                data-testid={`cat-tab-${c.id}`}
+                onClick={() => setCatFilter(c.id)}
+                className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-stone-900 text-white'
+                    : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5] hover:text-stone-900'
+                }`}
               >
-                {thumb ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={thumb}
-                    alt={spec.nameEn}
-                    className="w-9 h-9 object-contain rounded bg-[#FAF8F3] border border-[#EFECE3] shrink-0"
-                  />
-                ) : (
-                  <div className="w-9 h-9 rounded bg-[#FAF8F3] border border-[#EFECE3] flex items-center justify-center shrink-0">
-                    <Plus className="w-3.5 h-3.5 text-[#EA580C]" />
-                  </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-semibold text-stone-900 truncate">
-                    {lang === 'th' ? spec.nameTh : spec.nameEn}
-                  </div>
-                  <div className="text-[10px] text-stone-500 font-mono">
-                    {spec.footprintMm.width}×{spec.footprintMm.length}mm
-                  </div>
-                </div>
+                {lang === 'th' ? c.th : c.en}{' '}
+                <span className={active ? 'text-stone-300' : 'text-stone-500'}>({count})</span>
               </button>
             );
           })}
+        </div>
+
+        {/* Grouped, Scannable 1-Column Hardware Cards */}
+        <div className="max-h-[340px] overflow-y-auto space-y-3 pr-1">
+          {filteredCatalog.length === 0 ? (
+            <div className="p-4 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
+              {lang === 'th'
+                ? 'ไม่พบอุปกรณ์ที่ตรงกับคำค้นหา — ลองเปลี่ยนหมวดหรือล้างคำค้นหา'
+                : 'No matching hardware found — try clearing your search.'}
+            </div>
+          ) : (
+            groupedSections.map((sec) => (
+              <div key={sec.id} className="space-y-1.5">
+                <div className="flex items-center justify-between px-0.5 pt-1 border-b border-[#EFECE3] pb-1">
+                  <span className="text-[11px] font-bold text-stone-700">{sec.title}</span>
+                  <span className="text-[10px] font-mono text-stone-400">{sec.items.length}</span>
+                </div>
+                <div className="space-y-1.5">
+                  {sec.items.map((type) => {
+                    const spec = COMPONENT_CATALOG[type];
+                    const thumb = thumbnails[type];
+                    const visual = getPartVisualBadge(type);
+                    const PartIcon = visual.icon;
+                    return (
+                      <button
+                        key={type}
+                        type="button"
+                        data-testid={`add-part-${type}`}
+                        onClick={() => onAddComponent(type)}
+                        className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-[#FFF9F5] text-left transition-colors cursor-pointer"
+                      >
+                        {thumb ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={thumb}
+                            alt={spec.nameEn}
+                            className="w-11 h-11 object-contain rounded-lg bg-[#FAF8F3] border border-[#EFECE3] shrink-0"
+                          />
+                        ) : (
+                          <div
+                            className={`w-11 h-11 rounded-lg border flex items-center justify-center shrink-0 ${visual.bg}`}
+                          >
+                            <PartIcon className={`w-5 h-5 ${visual.fg}`} />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors">
+                            {lang === 'th' ? spec.nameTh : spec.nameEn}
+                          </div>
+                          <div className="text-[11px] text-stone-600 leading-snug line-clamp-1 mt-0.5">
+                            {lang === 'th' ? spec.descTh : spec.descEn}
+                          </div>
+                          <div className="text-[10px] font-mono text-stone-500 mt-0.5 truncate">
+                            {spec.specTag ? `${spec.specTag} · ` : ''}
+                            {spec.footprintMm.width}×{spec.footprintMm.length}mm
+                            {spec.pins.length > 0
+                              ? ` · ${spec.pins.length} ${lang === 'th' ? 'ขา' : 'pins'}`
+                              : ''}
+                          </div>
+                        </div>
+                        <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
+                          <Plus className="w-3 h-3" />
+                          <span>{lang === 'th' ? 'เพิ่ม' : 'Add'}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
 
@@ -295,7 +772,7 @@ export default function ComponentBuilderPanel({
                   <span>ESP32 DevKit V1 (Main MCU)</span>
                 </div>
                 <div className="text-[10px] font-mono text-stone-500">
-                  X:{boardPose.xMm}mm · Z:{boardPose.zMm}mm · {boardPose.rotationDeg}°
+                  X:{boardPose.xMm} · Z:{boardPose.zMm} · ({getEffectiveRotXDeg(boardPose)}°/{boardPose.rotationDeg}°/{getEffectiveRotZDeg(boardPose)}°)
                 </div>
               </button>
               <button
@@ -349,7 +826,8 @@ export default function ComponentBuilderPanel({
                       {comp.label}
                     </div>
                     <div className="text-[10px] font-mono text-stone-500 truncate">
-                      {pinSummary || `${comp.xMm}mm, ${comp.zMm}mm`}
+                      {pinSummary ||
+                        `X:${comp.xMm} · Z:${comp.zMm} · (${getEffectiveRotXDeg(comp)}°/${comp.rotationDeg}°/${getEffectiveRotZDeg(comp)}°)`}
                     </div>
                   </button>
                   <button
@@ -535,48 +1013,21 @@ export default function ComponentBuilderPanel({
               <Compass className="w-3.5 h-3.5 text-[#EA580C]" />
               <span>{t.boardPose}</span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="toggle-board-vertical"
-                onClick={() =>
-                  onUpdateBoardPose({
-                    ...boardPose,
-                    standVertical: !boardPose.standVertical,
-                  })
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors ${
-                  boardPose.standVertical
-                    ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
-                    : 'border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700'
-                }`}
-              >
-                <RectangleVertical className="w-3 h-3" />
-                <span>
-                  {boardPose.standVertical
-                    ? lang === 'th'
-                      ? 'แนวตั้ง'
-                      : 'Vertical'
-                    : lang === 'th'
-                      ? 'นอนราบ'
-                      : 'Flat'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateBoardPose({
-                    ...boardPose,
-                    rotationDeg: (boardPose.rotationDeg + 90) % 360,
-                  })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer"
-              >
-                <RotateCw className="w-3 h-3" />
-                <span>{boardPose.rotationDeg}°</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateBoardPose({
+                  ...boardPose,
+                  rotationDeg: (boardPose.rotationDeg + 90) % 360,
+                })
+              }
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer"
+            >
+              <RotateCw className="w-3 h-3" />
+              <span>+90°</span>
+            </button>
           </div>
+
           <div className="grid grid-cols-2 gap-3">
             <label className="block space-y-1">
               <div className="flex justify-between text-[11px] text-stone-600">
@@ -614,7 +1065,24 @@ export default function ComponentBuilderPanel({
             </label>
           </div>
 
-          {/* Static ESP32 DevKit V1 Technical Summary (replaces intrusive PCB hover popup) */}
+          {render3DRotationControls({
+            rotX: getEffectiveRotXDeg(boardPose),
+            rotY: boardPose.rotationDeg,
+            rotZ: getEffectiveRotZDeg(boardPose),
+            yMm: boardPose.yMm ?? 0,
+            testIdPrefix: 'board',
+            onApply: (next) =>
+              onUpdateBoardPose({
+                ...boardPose,
+                rotXDeg: next.rotXDeg,
+                rotationDeg: next.rotationDeg,
+                rotZDeg: next.rotZDeg,
+                yMm: next.yMm,
+                standVertical: Math.abs(next.rotXDeg) >= 60 && Math.abs(next.rotXDeg) <= 120,
+              }),
+          })}
+
+          {/* Static ESP32 DevKit V1 Technical Summary */}
           <div className="rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] p-2.5 space-y-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-stone-800">
               <Info className="w-3.5 h-3.5 text-[#EA580C]" />
@@ -658,36 +1126,6 @@ export default function ComponentBuilderPanel({
               />
               <button
                 type="button"
-                data-testid="toggle-comp-vertical"
-                onClick={() =>
-                  onUpdateComponent(selectedComp.id, {
-                    standVertical: !selectedComp.standVertical,
-                  })
-                }
-                title={
-                  lang === 'th'
-                    ? 'พลิกตั้งแนวตั้ง 90° (เหมาะสำหรับเซนเซอร์ เรดาร์ และหน้าจอ)'
-                    : 'Flip upright 90° (ideal for sensors, radar, and displays)'
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium cursor-pointer shrink-0 transition-colors ${
-                  selectedComp.standVertical
-                    ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
-                    : 'border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700'
-                }`}
-              >
-                <RectangleVertical className="w-3 h-3" />
-                <span>
-                  {selectedComp.standVertical
-                    ? lang === 'th'
-                      ? 'แนวตั้ง'
-                      : 'Vertical'
-                    : lang === 'th'
-                      ? 'นอนราบ'
-                      : 'Flat'}
-                </span>
-              </button>
-              <button
-                type="button"
                 onClick={() =>
                   onUpdateComponent(selectedComp.id, {
                     rotationDeg: (selectedComp.rotationDeg + 90) % 360,
@@ -696,15 +1134,15 @@ export default function ComponentBuilderPanel({
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer shrink-0"
               >
                 <RotateCw className="w-3 h-3" />
-                <span>{selectedComp.rotationDeg}°</span>
+                <span>+90°</span>
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <div className="flex justify-between text-[10px] text-stone-600">
-                  <span>X</span>
-                  <span className="font-mono tabular-nums">{selectedComp.xMm}</span>
+                <div className="flex justify-between text-[11px] text-stone-600">
+                  <span>{t.positionX}</span>
+                  <span className="font-mono tabular-nums">{selectedComp.xMm} mm</span>
                 </div>
                 <input
                   type="range"
@@ -720,9 +1158,9 @@ export default function ComponentBuilderPanel({
               </label>
 
               <label className="block space-y-1">
-                <div className="flex justify-between text-[10px] text-stone-600">
-                  <span>Z</span>
-                  <span className="font-mono tabular-nums">{selectedComp.zMm}</span>
+                <div className="flex justify-between text-[11px] text-stone-600">
+                  <span>{t.positionZ}</span>
+                  <span className="font-mono tabular-nums">{selectedComp.zMm} mm</span>
                 </div>
                 <input
                   type="range"
@@ -736,25 +1174,23 @@ export default function ComponentBuilderPanel({
                   className="w-full accent-[#EA580C]"
                 />
               </label>
-
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[10px] text-stone-600">
-                  <span>Y (Lift)</span>
-                  <span className="font-mono tabular-nums">{selectedComp.yMm}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={25}
-                  step={0.5}
-                  value={selectedComp.yMm}
-                  onChange={(e) =>
-                    onUpdateComponent(selectedComp.id, { yMm: Number(e.target.value) })
-                  }
-                  className="w-full accent-[#EA580C]"
-                />
-              </label>
             </div>
+
+            {render3DRotationControls({
+              rotX: getEffectiveRotXDeg(selectedComp),
+              rotY: selectedComp.rotationDeg,
+              rotZ: getEffectiveRotZDeg(selectedComp),
+              yMm: selectedComp.yMm ?? 0,
+              testIdPrefix: 'comp',
+              onApply: (next) =>
+                onUpdateComponent(selectedComp.id, {
+                  rotXDeg: next.rotXDeg,
+                  rotationDeg: next.rotationDeg,
+                  rotZDeg: next.rotZDeg,
+                  yMm: next.yMm,
+                  standVertical: Math.abs(next.rotXDeg) >= 60 && Math.abs(next.rotXDeg) <= 120,
+                }),
+            })}
 
             {selectedComp.type === 'led' && (
               <div className="flex items-center justify-between">
@@ -782,7 +1218,7 @@ export default function ComponentBuilderPanel({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-stone-700">
-                    {lang === 'th' ? 'ช่องเสียบบน Breadboard (36 จุดต่อ)' : 'Breadboard Sockets (36 Tie Points)'}
+                    {lang === 'th' ? 'ช่องเสียบบน Breadboard (400 จุดต่อ)' : 'Breadboard Sockets (400 Tie Points)'}
                   </span>
                   <button
                     type="button"

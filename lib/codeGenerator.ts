@@ -562,6 +562,26 @@ export function buildSmartInsertForComponent(
         summaryEn: `Control robotic arm ${comp.label} (BASE D${basePin}, GRIP D${gripPin})`,
       };
     }
+    case 'rpi_5':
+    case 'rpi_4b':
+    case 'rpi_zero2w':
+    case 'rpi_pico_w':
+    case 'arduino_uno':
+    case 'arduino_mega':
+    case 'arduino_nano':
+    case 'esp32_s3':
+    case 'esp32_c3':
+    case 'stm32_bluepill':
+    case 'microbit_v2': {
+      return {
+        includes: ['#include <Wire.h>'],
+        setupLines: ['Serial.begin(115200);', 'Wire.begin(21, 22);'],
+        loopLines: [`Serial.println("Link active -> ${comp.label}");`, 'delay(1000);'],
+        cursorSnippet: `// Connected board: ${comp.label}`,
+        summaryTh: `สร้างโค้ดเชื่อมต่อสื่อสารกับ ${comp.label}`,
+        summaryEn: `Add I2C/Serial link code for ${comp.label}`,
+      };
+    }
     case 'breadboard':
     case 'battery18650':
     case 'prop_box':

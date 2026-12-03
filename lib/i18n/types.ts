@@ -74,6 +74,7 @@ export interface UiCopy {
   loadJson: string;
   orbitTool: string;
   moveTool: string;
+  rotateTool: string;
   wireTool: string;
   boardPose: string;
 }

@@ -9,6 +9,7 @@ import {
   findPinByLabel,
 } from './esp32Pinout';
 import type { Esp32SubpartId } from './hardwareSnippets';
+import { buildMcuBoardVisual, isMcuBoardType } from './boardModels';
 import { OledCommand, PlacedComponent, WireEndpointRef } from './types';
 
 // ---------------------------------------------------------------------------
@@ -101,6 +102,8 @@ function createHaloSprite(colorHex: string, scaleMm: number, opacity = 0): THREE
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(scaleMm, scaleMm, 1);
   sprite.layers.set(1); // Skip CAD ink outline pass
+  // CRITICAL: Decorative glow halo sprites must NEVER intercept pointer raycasts over bare PCB!
+  sprite.raycast = () => {};
   return sprite;
 }
 
@@ -705,6 +708,7 @@ export function buildEsp32BoardGroup(): Esp32BoardHandles {
   const pcbMesh = new THREE.Mesh(pcbGeo, [matTopPcb, matEdge]);
   pcbMesh.castShadow = true;
   pcbMesh.receiveShadow = true;
+  pcbMesh.userData.isBarePcb = true;
   boardOrigin.add(pcbMesh);
   disposables.push(pcbGeo);
 
@@ -935,35 +939,35 @@ export function buildEsp32BoardGroup(): Esp32BoardHandles {
     }
     placeOnBoard(sg, spec.x, spec.y, PCB_T, spec.rot ?? 0);
 
-    // Register EVERY single SMD part on the board as independently liftable & inspectable
+    // Register EVERY single SMD part on the board with tight physical pick bounds (no overhang onto bare PCB!)
     if (spec.type === 'usbc') {
       registerSubpart('usb_c', sg, 3.8);
     } else if (spec.type === 'button' && spec.name === 'EN') {
-      registerSubpart('btn_en', sg, 2.2, [5.4, 2.2, 4.4]);
+      registerSubpart('btn_en', sg, 2.2, [4.6, 1.8, 3.6]);
     } else if (spec.type === 'button' && spec.name === 'BOOT') {
-      registerSubpart('btn_boot', sg, 2.2, [5.4, 2.2, 4.4]);
+      registerSubpart('btn_boot', sg, 2.2, [4.6, 1.8, 3.6]);
     } else if (spec.type === 'sot223') {
-      registerSubpart('ams1117', sg, 2.4, [7.2, 2.2, 6.2]);
+      registerSubpart('ams1117', sg, 2.4, [6.6, 1.75, 5.6]);
     } else if (spec.type === 'qfn') {
-      registerSubpart('cp2102', sg, 1.8, [5.0, 1.8, 5.0]);
+      registerSubpart('cp2102', sg, 1.8, [4.1, 0.95, 4.1]);
     } else if (spec.type === 'sod') {
-      registerSubpart('diode_d1', sg, 1.8, [3.8, 1.8, 2.6]);
+      registerSubpart('diode_d1', sg, 1.8, [2.7, 1.1, 1.6]);
     } else if (spec.type === 'sot23') {
       sot23Idx++;
       const qId: Esp32SubpartId = sot23Idx === 1 ? 'q1_transistor' : 'q2_transistor';
-      registerSubpart(qId, sg, 1.8, [3.6, 2.0, 3.0]);
+      registerSubpart(qId, sg, 1.8, [2.9, 1.15, 2.3]);
     } else if (spec.type === 'c0603') {
       capIdx++;
       const cId = `smd_cap_${Math.min(7, capIdx)}` as Esp32SubpartId;
-      registerSubpart(cId, sg, 1.6, [2.7, 1.8, 2.1]);
+      registerSubpart(cId, sg, 1.6, [1.75, 0.85, 0.95]);
     } else if (spec.type === 'r0603') {
       resIdx++;
       const rId = `smd_res_${Math.min(7, resIdx)}` as Esp32SubpartId;
-      registerSubpart(rId, sg, 1.6, [2.7, 1.8, 2.1]);
+      registerSubpart(rId, sg, 1.6, [1.75, 0.65, 0.95]);
     } else if (spec.type === 'led' && spec.name === 'PWR') {
-      registerSubpart('led_pwr', sg, 1.8, [3.2, 2.2, 2.6]);
+      registerSubpart('led_pwr', sg, 1.8, [1.8, 0.85, 1.0]);
     } else if (spec.type === 'led' && spec.name === 'LED') {
-      registerSubpart('led_gpio2', sg, 1.8, [3.2, 2.2, 2.6]);
+      registerSubpart('led_gpio2', sg, 1.8, [1.8, 0.85, 1.0]);
     }
   }
 
@@ -1122,6 +1126,10 @@ function buildInlineResistor(disposables: Array<{ dispose: () => void }>): THREE
 }
 
 export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHandle {
+  if (isMcuBoardType(comp.type)) {
+    return buildMcuBoardVisual(comp);
+  }
+
   const group = new THREE.Group();
   group.name = `COMP_${comp.id}`;
   const disposables: Array<{ dispose: () => void }> = [];

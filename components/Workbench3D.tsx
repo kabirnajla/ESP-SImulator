@@ -30,7 +30,10 @@ import {
 } from '@/lib/esp32Pinout';
 import {
   areWireEndpointsEqual,
+  get3DRotatedBoxMetrics,
   getComponentFootprint,
+  getEffectiveRotXDeg,
+  getEffectiveRotZDeg,
   getEsp32Footprint,
   isPropComponent,
   resolveEffectiveGpio,
@@ -71,7 +74,7 @@ import {
 import { computeEnclosureMetrics } from '@/lib/stlExporter';
 
 export type CameraPreset = 'iso' | 'top' | 'front' | 'side' | 'enclosure' | 'print_bed';
-export type InteractionTool = 'orbit' | 'move' | 'wire';
+export type InteractionTool = 'orbit' | 'move' | 'rotate' | 'wire';
 
 export type WireEndpoint = WireEndpointRef;
 
@@ -88,6 +91,7 @@ export interface Workbench3DProps {
   onSelect: (target: SelectionTarget) => void;
   onMoveBoard: (nextPose: BoardPose) => void;
   onMoveComponent: (id: string, xMm: number, zMm: number) => void;
+  onTransformComponent?: (id: string, patch: Partial<PlacedComponent>) => void;
   onWirePinPick: (endpoint: WireEndpoint) => void;
   onConnectWire: (from: WireEndpoint, to: WireEndpoint) => void;
   onReconnectWire: (
@@ -163,6 +167,7 @@ export default function Workbench3D({
   onSelect,
   onMoveBoard,
   onMoveComponent,
+  onTransformComponent,
   onWirePinPick,
   onConnectWire,
   onReconnectWire,
@@ -198,6 +203,7 @@ export default function Workbench3D({
     onSelect,
     onMoveBoard,
     onMoveComponent,
+    onTransformComponent,
     onWirePinPick,
     onConnectWire,
     onReconnectWire,
@@ -234,6 +240,7 @@ export default function Workbench3D({
       onSelect,
       onMoveBoard,
       onMoveComponent,
+      onTransformComponent,
       onWirePinPick,
       onConnectWire,
       onReconnectWire,
@@ -247,6 +254,7 @@ export default function Workbench3D({
     onSelect,
     onMoveBoard,
     onMoveComponent,
+    onTransformComponent,
     onWirePinPick,
     onConnectWire,
     onReconnectWire,
@@ -515,6 +523,76 @@ export default function Workbench3D({
     uiBeaconComp.layers.set(1);
     circuitRoot.add(uiBeaconComp);
 
+    // Interactive 3-Axis 360° Rotation + Vertical Y-Lift CAD Gizmo (shown in 'rotate' tool mode)
+    const rotGizmoGroup = new THREE.Group();
+    rotGizmoGroup.visible = false;
+    const gizmoRingGeo = new THREE.TorusGeometry(1.0, 0.014, 14, 72);
+    const gizmoPickRingGeo = new THREE.TorusGeometry(1.0, 0.095, 8, 40);
+    const gizmoPickMat = new THREE.MeshBasicMaterial({ visible: false });
+    const gizmoMatX = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.82, depthTest: false });
+    const gizmoMatY = new THREE.MeshBasicMaterial({ color: 0x16a34a, transparent: true, opacity: 0.82, depthTest: false });
+    const gizmoMatZ = new THREE.MeshBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.82, depthTest: false });
+    const gizmoMatLift = new THREE.MeshBasicMaterial({ color: 0xea580c, transparent: true, opacity: 0.92, depthTest: false });
+
+    const makeGizmoRing = (
+      axis: 'x' | 'y' | 'z',
+      mat: THREE.MeshBasicMaterial,
+      rotX: number,
+      rotY: number,
+    ) => {
+      const vis = new THREE.Mesh(gizmoRingGeo, mat);
+      vis.rotation.set(rotX, rotY, 0);
+      vis.layers.set(1);
+      vis.renderOrder = 22;
+      vis.userData.gizmoAxis = axis;
+      const pick = new THREE.Mesh(gizmoPickRingGeo, gizmoPickMat);
+      pick.rotation.set(rotX, rotY, 0);
+      pick.layers.set(1);
+      pick.userData.gizmoAxis = axis;
+      rotGizmoGroup.add(vis, pick);
+      return vis;
+    };
+    const gizmoRingX = makeGizmoRing('x', gizmoMatX, 0, Math.PI / 2);
+    const gizmoRingY = makeGizmoRing('y', gizmoMatY, Math.PI / 2, 0);
+    const gizmoRingZ = makeGizmoRing('z', gizmoMatZ, 0, 0);
+
+    // Vertical Y-Lift stem + arrow cone on top of the sphere
+    const gizmoLiftStemGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.34, 10);
+    const gizmoLiftConeGeo = new THREE.ConeGeometry(0.072, 0.17, 14);
+    const gizmoLiftPickGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.62, 10);
+    const gizmoLiftStem = new THREE.Mesh(gizmoLiftStemGeo, gizmoMatLift);
+    gizmoLiftStem.position.y = 1.15;
+    gizmoLiftStem.layers.set(1);
+    gizmoLiftStem.renderOrder = 23;
+    gizmoLiftStem.userData.gizmoAxis = 'lift';
+    const gizmoLiftCone = new THREE.Mesh(gizmoLiftConeGeo, gizmoMatLift);
+    gizmoLiftCone.position.y = 1.38;
+    gizmoLiftCone.layers.set(1);
+    gizmoLiftCone.renderOrder = 23;
+    gizmoLiftCone.userData.gizmoAxis = 'lift';
+    const gizmoLiftPick = new THREE.Mesh(gizmoLiftPickGeo, gizmoPickMat);
+    gizmoLiftPick.position.y = 1.26;
+    gizmoLiftPick.layers.set(1);
+    gizmoLiftPick.userData.gizmoAxis = 'lift';
+    rotGizmoGroup.add(gizmoLiftStem, gizmoLiftCone, gizmoLiftPick);
+    circuitRoot.add(rotGizmoGroup);
+
+    let hoveredGizmoAxis: 'x' | 'y' | 'z' | 'lift' | null = null;
+    const syncGizmoHighlight = (axis: 'x' | 'y' | 'z' | 'lift' | null) => {
+      hoveredGizmoAxis = axis;
+      gizmoMatX.color.setHex(axis === 'x' ? 0xfca5a5 : 0xef4444);
+      gizmoMatY.color.setHex(axis === 'y' ? 0x86efac : 0x16a34a);
+      gizmoMatZ.color.setHex(axis === 'z' ? 0x93c5fd : 0x2563eb);
+      gizmoMatLift.color.setHex(axis === 'lift' ? 0xfdba74 : 0xea580c);
+      gizmoMatX.opacity = axis === 'x' ? 1 : 0.82;
+      gizmoMatY.opacity = axis === 'y' ? 1 : 0.82;
+      gizmoMatZ.opacity = axis === 'z' ? 1 : 0.82;
+      gizmoMatLift.opacity = axis === 'lift' ? 1 : 0.92;
+      gizmoRingX.scale.setScalar(axis === 'x' ? 1.04 : 1);
+      gizmoRingY.scale.setScalar(axis === 'y' ? 1.04 : 1);
+      gizmoRingZ.scale.setScalar(axis === 'z' ? 1.04 : 1);
+    };
+
     // Live rubber-band 3D preview wire during click-drag wiring
     const previewWireMat = new THREE.MeshStandardMaterial({
       color: 0xea580c,
@@ -619,25 +697,47 @@ export default function Workbench3D({
     }
 
     function applyBoardTransform(group: THREE.Object3D, bp: BoardPose) {
+      const rotX = getEffectiveRotXDeg(bp);
+      const rotZ = getEffectiveRotZDeg(bp);
+      const metrics = get3DRotatedBoxMetrics(
+        ESP32_BOARD_DIMS.widthMm,
+        ESP32_BOARD_DIMS.totalHeightMm,
+        ESP32_BOARD_DIMS.lengthMm,
+        rotX,
+        bp.rotationDeg,
+        rotZ,
+      );
       group.rotation.order = 'YXZ';
-      const baseY = bp.standVertical ? ESP32_BOARD_DIMS.lengthMm / 2 : 0;
-      group.position.set(bp.xMm, baseY, bp.zMm);
+      group.position.set(bp.xMm, metrics.groundLiftY + Math.max(0, bp.yMm ?? 0), bp.zMm);
       group.rotation.set(
-        bp.standVertical ? Math.PI / 2 : 0,
+        (rotX * Math.PI) / 180,
         (bp.rotationDeg * Math.PI) / 180,
-        0,
+        (rotZ * Math.PI) / 180,
       );
     }
 
     function applyCompTransform(group: THREE.Object3D, comp: PlacedComponent, liftY = 0) {
       const spec = COMPONENT_CATALOG[comp.type];
+      const rotX = getEffectiveRotXDeg(comp);
+      const rotZ = getEffectiveRotZDeg(comp);
+      const metrics = get3DRotatedBoxMetrics(
+        spec.footprintMm.width,
+        spec.footprintMm.height,
+        spec.footprintMm.length,
+        rotX,
+        comp.rotationDeg,
+        rotZ,
+      );
       group.rotation.order = 'YXZ';
-      const baseY = comp.yMm + (comp.standVertical ? spec.footprintMm.length / 2 : 0);
-      group.position.set(comp.xMm, baseY + liftY, comp.zMm);
+      group.position.set(
+        comp.xMm,
+        metrics.groundLiftY + Math.max(0, comp.yMm ?? 0) + liftY,
+        comp.zMm,
+      );
       group.rotation.set(
-        comp.standVertical ? Math.PI / 2 : 0,
+        (rotX * Math.PI) / 180,
         (comp.rotationDeg * Math.PI) / 180,
-        0,
+        (rotZ * Math.PI) / 180,
       );
     }
 
@@ -729,6 +829,34 @@ export default function Workbench3D({
         }
       } else {
         uiBeaconComp.visible = false;
+      }
+
+      // Position and scale 3-axis 360° Rotation + Lift CAD Gizmo when Rotate tool is active
+      if (!isPrintBed && st.interactionTool === 'rotate') {
+        if (st.selection?.kind === 'esp32' && st.boardPresent) {
+          const fp = getEsp32Footprint(st.boardPose);
+          const r = Math.max(20, Math.min(48, Math.hypot(fp.halfW, fp.halfL) * 1.08));
+          rotGizmoGroup.position.set(st.boardPose.xMm, Math.max(6, fp.heightMm * 0.55), st.boardPose.zMm);
+          rotGizmoGroup.scale.setScalar(r);
+          rotGizmoGroup.visible = true;
+          selRing.visible = false;
+        } else if (st.selection?.kind === 'comp') {
+          const entry = compHandlesMap.get(st.selection.id);
+          if (entry) {
+            const fp = getComponentFootprint(entry.comp);
+            const r = Math.max(15, Math.min(54, Math.hypot(fp.halfW, fp.halfL) * 1.12));
+            rotGizmoGroup.position.set(entry.comp.xMm, Math.max(6, fp.heightMm * 0.55), entry.comp.zMm);
+            rotGizmoGroup.scale.setScalar(r);
+            rotGizmoGroup.visible = true;
+            selRing.visible = false;
+          } else {
+            rotGizmoGroup.visible = false;
+          }
+        } else {
+          rotGizmoGroup.visible = false;
+        }
+      } else {
+        rotGizmoGroup.visible = false;
       }
     }
 
@@ -1424,6 +1552,19 @@ export default function Workbench3D({
       | { kind: 'board'; offsetX: number; offsetZ: number }
       | { kind: 'comp'; compId: string; offsetX: number; offsetZ: number }
       | null = null;
+    let rotateSession:
+      | {
+          targetKind: 'board' | 'comp';
+          compId?: string;
+          axis: 'x' | 'y' | 'z' | 'lift' | 'free';
+          startClientX: number;
+          startClientY: number;
+          initRotX: number;
+          initRotY: number;
+          initRotZ: number;
+          initY: number;
+        }
+      | null = null;
     let wireDragSession:
       | {
           kind: 'new';
@@ -1669,13 +1810,30 @@ export default function Workbench3D({
       return null;
     };
 
+    const pickRotGizmoAtPointer = (): 'x' | 'y' | 'z' | 'lift' | null => {
+      if (!rotGizmoGroup.visible) return null;
+      const prevMask = raycaster.layers.mask;
+      raycaster.layers.set(1);
+      const hits = raycaster.intersectObjects(rotGizmoGroup.children, false);
+      raycaster.layers.mask = prevMask;
+      for (const h of hits) {
+        const ax = h.object.userData?.gizmoAxis as 'x' | 'y' | 'z' | 'lift' | undefined;
+        if (ax) return ax;
+      }
+      return null;
+    };
+
     const pickEsp32SubpartAtPointer = (): Esp32SubpartId | null => {
       const st = liveStateRef.current;
       if (!esp32Handles || !st.boardPresent) return null;
       if (st.interactionTool === 'wire' && !st.inspectSubparts) return null;
       const hits = raycaster.intersectObjects([esp32Handles.group], true);
       for (const h of hits) {
+        // Never allow decorative glow sprites or pin hit-spheres to leak subpart hits!
+        if ((h.object as THREE.Sprite).isSprite) continue;
         if (h.object.userData?.esp32PinLabel) continue;
+        // If bare PCB substrate is the closest hit, stop immediately -> zero false subpart leaks!
+        if (h.object.userData?.isBarePcb) return null;
         let cur: THREE.Object3D | null = h.object;
         while (cur && cur !== esp32Handles.group) {
           if (cur.userData?.esp32SubpartId) {
@@ -1683,8 +1841,8 @@ export default function Workbench3D({
           }
           cur = cur.parent;
         }
-        // Hit the bare PCB substrate first -> don't look through PCB to something behind it
-        break;
+        // Hit any non-subpart structural mesh (pin strip / bare board) -> stop cleanly
+        return null;
       }
       return null;
     };
@@ -1806,6 +1964,60 @@ export default function Workbench3D({
         }
       }
 
+      // 3b. Rotate 360° tool: grab any 3D gizmo axis ring / lift arrow OR grab object directly for free trackball rotation
+      if (tool === 'rotate') {
+        const startRotateForSelection = (
+          target: SelectionTarget,
+          axis: 'x' | 'y' | 'z' | 'lift' | 'free',
+        ): boolean => {
+          if (target?.kind === 'esp32' && st.boardPresent) {
+            controls.enabled = false;
+            rotateSession = {
+              targetKind: 'board',
+              axis,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              initRotX: getEffectiveRotXDeg(st.boardPose),
+              initRotY: st.boardPose.rotationDeg,
+              initRotZ: getEffectiveRotZDeg(st.boardPose),
+              initY: st.boardPose.yMm ?? 0,
+            };
+            return true;
+          }
+          if (target?.kind === 'comp') {
+            const comp = st.components.find((c) => c.id === target.id);
+            if (comp) {
+              controls.enabled = false;
+              rotateSession = {
+                targetKind: 'comp',
+                compId: comp.id,
+                axis,
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+                initRotX: getEffectiveRotXDeg(comp),
+                initRotY: comp.rotationDeg,
+                initRotZ: getEffectiveRotZDeg(comp),
+                initY: comp.yMm ?? 0,
+              };
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const gizmoAx = pickRotGizmoAtPointer();
+        if (gizmoAx && startRotateForSelection(st.selection, gizmoAx)) {
+          return;
+        }
+        const hwHit = pickHardwareAtPointer();
+        if (hwHit && (hwHit.kind === 'esp32' || hwHit.kind === 'comp')) {
+          callbacksRef.current.onSelect(hwHit);
+          if (startRotateForSelection(hwHit, 'free')) {
+            return;
+          }
+        }
+      }
+
       // 4. Tactile 3D button press
       const btnHits = raycaster.intersectObjects(compGroups, true);
       if (btnHits.length > 0 && btnHits[0].object.userData?.interactiveButtonId) {
@@ -1844,6 +2056,65 @@ export default function Workbench3D({
           setHoverUi(null, 'crosshair');
         }
         requestRender();
+        return;
+      }
+
+      if (rotateSession) {
+        const dx = e.clientX - rotateSession.startClientX;
+        const dy = e.clientY - rotateSession.startClientY;
+        const snap = (deg: number) => (e.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg));
+        const wrap180 = (deg: number) => {
+          let v = ((deg + 180) % 360 + 360) % 360 - 180;
+          if (v === -180 && deg > 0) v = 180;
+          return v;
+        };
+        const wrap360 = (deg: number) => ((deg % 360) + 360) % 360;
+
+        let nextRotX = rotateSession.initRotX;
+        let nextRotY = rotateSession.initRotY;
+        let nextRotZ = rotateSession.initRotZ;
+        let nextY = rotateSession.initY;
+        let hudText = '';
+
+        if (rotateSession.axis === 'x') {
+          nextRotX = wrap180(snap(rotateSession.initRotX + dy * 0.9));
+          hudText = `Pitch X: ${nextRotX}°`;
+        } else if (rotateSession.axis === 'y') {
+          nextRotY = wrap360(snap(rotateSession.initRotY + dx * 0.9));
+          hudText = `Yaw Y: ${nextRotY}°`;
+        } else if (rotateSession.axis === 'z') {
+          nextRotZ = wrap180(snap(rotateSession.initRotZ - dx * 0.9));
+          hudText = `Roll Z: ${nextRotZ}°`;
+        } else if (rotateSession.axis === 'lift') {
+          nextY = Math.max(0, Math.min(80, Math.round(rotateSession.initY - dy * 0.35)));
+          hudText = `Height Y: +${nextY} mm`;
+        } else {
+          // Free 360° trackball drag on object body
+          nextRotY = wrap360(snap(rotateSession.initRotY + dx * 0.85));
+          nextRotX = wrap180(snap(rotateSession.initRotX + dy * 0.85));
+          hudText = `X:${nextRotX}° · Y:${nextRotY}°`;
+        }
+
+        if (rotateSession.targetKind === 'board') {
+          callbacksRef.current.onMoveBoard({
+            ...st.boardPose,
+            rotXDeg: nextRotX,
+            rotationDeg: nextRotY,
+            rotZDeg: nextRotZ,
+            yMm: nextY,
+            standVertical: Math.abs(nextRotX) >= 60 && Math.abs(nextRotX) <= 120,
+          });
+        } else if (rotateSession.compId) {
+          callbacksRef.current.onTransformComponent?.(rotateSession.compId, {
+            rotXDeg: nextRotX,
+            rotationDeg: nextRotY,
+            rotZDeg: nextRotZ,
+            yMm: nextY,
+            standVertical: Math.abs(nextRotX) >= 60 && Math.abs(nextRotX) <= 120,
+          });
+        }
+        setHoverUi({ text: hudText, x: relX, y: relY }, 'grabbing');
+        clearHoverInspection();
         return;
       }
 
@@ -1914,6 +2185,31 @@ export default function Workbench3D({
           requestRender();
         }
         return;
+      }
+
+      // Hover highlight for 3-Axis 360° Rotation + Lift Gizmo rings
+      if (st.interactionTool === 'rotate' && rotGizmoGroup.visible) {
+        const gAx = pickRotGizmoAtPointer();
+        if (gAx !== hoveredGizmoAxis) {
+          syncGizmoHighlight(gAx);
+          requestRender();
+        }
+        if (gAx) {
+          const axisHint =
+            gAx === 'x'
+              ? st.lang === 'th' ? 'หมุนแกน X (ก้ม-เงย 360°)' : 'Rotate X (Pitch 360°)'
+              : gAx === 'y'
+                ? st.lang === 'th' ? 'หมุนแกน Y (รอบทิศ 360°)' : 'Rotate Y (Yaw 360°)'
+                : gAx === 'z'
+                  ? st.lang === 'th' ? 'หมุนแกน Z (เอียงข้าง 360°)' : 'Rotate Z (Roll 360°)'
+                  : st.lang === 'th' ? 'ดึงขึ้น-ลง ปรับความสูง Y (mm)' : 'Drag up/down for Height Y (mm)';
+          clearHoverInspection();
+          setHoverUi({ text: axisHint, x: relX, y: relY }, 'grab');
+          return;
+        }
+      } else if (hoveredGizmoAxis !== null) {
+        syncGizmoHighlight(null);
+        requestRender();
       }
 
       // Update live rubber-band wire preview if two-click wiring is in progress
@@ -2309,6 +2605,12 @@ export default function Workbench3D({
         return;
       }
 
+      if (rotateSession) {
+        rotateSession = null;
+        controls.enabled = true;
+        setHoverUi(null, null);
+        requestRender();
+      }
       if (dragSession) {
         dragSession = null;
         controls.enabled = true;
@@ -2505,6 +2807,16 @@ export default function Workbench3D({
       uiBeaconPinMat.dispose();
       uiBeaconCompGeo.dispose();
       uiBeaconCompMat.dispose();
+      gizmoRingGeo.dispose();
+      gizmoPickRingGeo.dispose();
+      gizmoPickMat.dispose();
+      gizmoMatX.dispose();
+      gizmoMatY.dispose();
+      gizmoMatZ.dispose();
+      gizmoMatLift.dispose();
+      gizmoLiftStemGeo.dispose();
+      gizmoLiftConeGeo.dispose();
+      gizmoLiftPickGeo.dispose();
       envTex.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -2531,6 +2843,7 @@ export default function Workbench3D({
     sceneCtrlRef.current?.requestRender();
   }, [
     mode,
+    interactionTool,
     showEnclosureInSim,
     viewPresentation,
     explodeAmount,
@@ -2566,7 +2879,11 @@ export default function Workbench3D({
   const cursorClass = hoverCursor
     ? hoverCursor === 'crosshair'
       ? 'cursor-crosshair'
-      : 'cursor-pointer'
+      : hoverCursor === 'grabbing'
+        ? 'cursor-grabbing'
+        : hoverCursor === 'grab'
+          ? 'cursor-grab'
+          : 'cursor-pointer'
     : interactionTool === 'move'
       ? 'cursor-move'
       : interactionTool === 'wire'

@@ -14,6 +14,7 @@ import {
   Globe,
   FolderOpen,
   Move,
+  Rotate3d,
   Cable,
   MousePointer2,
   X,
@@ -581,20 +582,28 @@ export default function Esp32StudioApp() {
     );
 
     const pinMap: Record<string, string> = {};
-    for (const p of spec.pins) {
-      if (p.defaultGpio !== undefined) {
-        pinMap[p.key] = String(p.defaultGpio);
+    // Keep standalone MCU/SBC boards & breadboards cleanly unwired on spawn so users can inspect or wire selectively
+    if (spec.category !== 'mcu' && type !== 'breadboard') {
+      for (const p of spec.pins) {
+        if (p.defaultGpio !== undefined) {
+          pinMap[p.key] = String(p.defaultGpio);
+        }
       }
     }
 
     const newComp: PlacedComponent = {
       id: `${type}-${Date.now()}`,
       type,
-      label: `${spec.nameEn.split(' ')[0]} ${components.filter((c) => c.type === type).length + 1}`,
+      label:
+        spec.category === 'mcu'
+          ? `${spec.nameEn} #${components.filter((c) => c.type === type).length + 1}`
+          : `${spec.nameEn.split(' ')[0]} ${components.filter((c) => c.type === type).length + 1}`,
       xMm: spawn.xMm,
       zMm: spawn.zMm,
       yMm: 0,
       rotationDeg: 0,
+      rotXDeg: 0,
+      rotZDeg: 0,
       pinMap,
       color: type === 'led' ? '#EF4444' : undefined,
     };
@@ -641,6 +650,8 @@ export default function Esp32StudioApp() {
         let nextX = patch.xMm ?? current.xMm;
         let nextZ = patch.zMm ?? current.zMm;
         const nextRot = patch.rotationDeg ?? current.rotationDeg;
+        const nextRotX = patch.rotXDeg !== undefined ? patch.rotXDeg : current.rotXDeg;
+        const nextRotZ = patch.rotZDeg !== undefined ? patch.rotZDeg : current.rotZDeg;
         const nextVertical =
           patch.standVertical !== undefined ? patch.standVertical : current.standVertical;
 
@@ -648,11 +659,15 @@ export default function Esp32StudioApp() {
           patch.xMm !== undefined ||
           patch.zMm !== undefined ||
           patch.rotationDeg !== undefined ||
+          patch.rotXDeg !== undefined ||
+          patch.rotZDeg !== undefined ||
           patch.standVertical !== undefined
         ) {
           const { halfW, halfL } = getComponentFootprint({
             ...current,
             rotationDeg: nextRot,
+            rotXDeg: nextRotX,
+            rotZDeg: nextRotZ,
             standVertical: nextVertical,
           });
           const resolved = resolveNonOverlappingPose({
@@ -681,6 +696,8 @@ export default function Esp32StudioApp() {
                 xMm: nextX,
                 zMm: nextZ,
                 rotationDeg: nextRot,
+                rotXDeg: nextRotX,
+                rotZDeg: nextRotZ,
                 standVertical: nextVertical,
               }
             : c,
@@ -1291,6 +1308,7 @@ export default function Esp32StudioApp() {
             onSelect={(target) => handleSelect(target, false)}
             onMoveBoard={handleUpdateBoardPose}
             onMoveComponent={handleMoveComponent}
+            onTransformComponent={handleUpdateComponent}
             onWirePinPick={handleWirePinPick}
             onConnectWire={handleConnectWire}
             onReconnectWire={handleReconnectWire}
@@ -1350,6 +1368,7 @@ export default function Esp32StudioApp() {
                       [
                         { id: 'orbit', icon: MousePointer2, label: 'Orbit' },
                         { id: 'move', icon: Move, label: 'Drag' },
+                        { id: 'rotate', icon: Rotate3d, label: 'Rotate' },
                         { id: 'wire', icon: Cable, label: 'Wire' },
                       ] as const
                     ).map((tl) => {
@@ -1358,6 +1377,7 @@ export default function Esp32StudioApp() {
                         <button
                           key={tl.id}
                           type="button"
+                          data-testid={`dock-tool-${tl.id}`}
                           onClick={() => {
                             setInteractionTool(tl.id);
                             setPendingWireFrom(null);
