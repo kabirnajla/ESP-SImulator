@@ -264,6 +264,60 @@ function getEnclosureScrewBossObstacles(cfg: EnclosureConfig): Footprint2D[] {
   return list;
 }
 
+export function computeEnclosureCornerRadius(
+  cfg: Pick<EnclosureConfig, 'shapeProfile' | 'cornerRadiusMm' | 'innerWidthMm' | 'innerLengthMm' | 'wallThicknessMm'>,
+): { outerCornerR: number; innerCornerR: number } {
+  const w = Math.max(1.2, cfg.wallThicknessMm);
+  const outerW = Math.max(34, cfg.innerWidthMm) + w * 2;
+  const outerL = Math.max(50, cfg.innerLengthMm) + w * 2;
+  const maxR = Math.min(outerW, outerL) * 0.42;
+  let outerCornerR = Math.max(1.5, Math.min(cfg.cornerRadiusMm, maxR));
+  if (cfg.shapeProfile === 'chamfered_oct') {
+    outerCornerR = Math.max(2.0, Math.min(cfg.cornerRadiusMm * 1.15, Math.min(outerW, outerL) * 0.35));
+  } else if (cfg.shapeProfile === 'pill_stadium') {
+    outerCornerR = Math.min(outerW, outerL) * 0.42;
+  }
+  const innerCornerR = Math.max(0, outerCornerR - w);
+  return { outerCornerR, innerCornerR };
+}
+
+function isPointInsideInnerProfile(
+  lx: number,
+  lz: number,
+  innerW: number,
+  innerL: number,
+  innerCornerR: number,
+  shapeProfile: EnclosureConfig['shapeProfile'],
+  style: EnclosureConfig['style'],
+  marginMm: number,
+): boolean {
+  const halfW = innerW / 2 - marginMm;
+  const halfL = innerL / 2 - marginMm;
+  const ax = Math.abs(lx);
+  const az = Math.abs(lz);
+  if (ax > halfW + 1e-4 || az > halfL + 1e-4) return false;
+
+  if (style === 'screw_lid') {
+    const bossEdgeX = innerW / 2 - 5.9 - marginMm * 0.5;
+    const bossEdgeZ = innerL / 2 - 5.9 - marginMm * 0.5;
+    if (ax > bossEdgeX && az > bossEdgeZ) return false;
+  }
+
+  if (innerCornerR <= 0.2) return true;
+  const coreX = innerW / 2 - innerCornerR;
+  const coreZ = innerL / 2 - innerCornerR;
+  if (ax <= coreX || az <= coreZ) return true;
+
+  const dx = ax - coreX;
+  const dz = az - coreZ;
+  const clearR = innerCornerR - marginMm;
+  if (clearR <= 0) return false;
+  if (shapeProfile === 'chamfered_oct') {
+    return dx + dz <= clearR + 1e-4;
+  }
+  return dx * dx + dz * dz <= clearR * clearR + 1e-4;
+}
+
 export function clampInsideEnclosure(
   xMm: number,
   zMm: number,
@@ -272,11 +326,52 @@ export function clampInsideEnclosure(
   cfg: EnclosureConfig,
   wallMarginMm = 2.0,
 ): { xMm: number; zMm: number } {
-  const maxDx = Math.max(0, cfg.innerWidthMm / 2 - halfW - wallMarginMm);
-  const maxDz = Math.max(0, cfg.innerLengthMm / 2 - halfL - wallMarginMm);
+  const hasLip =
+    cfg.style !== 'open_frame' &&
+    cfg.style !== 'screw_lid' &&
+    cfg.style !== 'sloped_console' &&
+    cfg.lidStyle !== 'none';
+  const effMargin = wallMarginMm + (hasLip ? 1.0 : 0);
+  const maxDx = Math.max(0, cfg.innerWidthMm / 2 - halfW - effMargin);
+  const maxDz = Math.max(0, cfg.innerLengthMm / 2 - halfL - effMargin);
+  let lx = Math.max(-maxDx, Math.min(maxDx, xMm - cfg.offsetXMm));
+  let lz = Math.max(-maxDz, Math.min(maxDz, zMm - cfg.offsetZMm));
+
+  // Push inward away from rounded/chamfered/pill corners & corner screw bosses if any corner hits
+  const { innerCornerR } = computeEnclosureCornerRadius(cfg);
+  const cornerCheck = (cx: number, cz: number) =>
+    isPointInsideInnerProfile(
+      Math.abs(cx) + halfW,
+      Math.abs(cz) + halfL,
+      cfg.innerWidthMm,
+      cfg.innerLengthMm,
+      innerCornerR,
+      cfg.shapeProfile,
+      cfg.style,
+      effMargin,
+    );
+
+  if (!cornerCheck(lx, lz)) {
+    for (let step = 0; step < 12; step++) {
+      const shrinkX = Math.max(0, Math.abs(lx) - 1.5) * Math.sign(lx);
+      const shrinkZ = Math.max(0, Math.abs(lz) - 1.5) * Math.sign(lz);
+      if (cornerCheck(shrinkX, lz)) {
+        lx = shrinkX;
+        break;
+      }
+      if (cornerCheck(lx, shrinkZ)) {
+        lz = shrinkZ;
+        break;
+      }
+      lx = shrinkX;
+      lz = shrinkZ;
+      if (cornerCheck(lx, lz)) break;
+    }
+  }
+
   return {
-    xMm: Math.round(Math.max(cfg.offsetXMm - maxDx, Math.min(cfg.offsetXMm + maxDx, xMm))),
-    zMm: Math.round(Math.max(cfg.offsetZMm - maxDz, Math.min(cfg.offsetZMm + maxDz, zMm))),
+    xMm: Math.round(cfg.offsetXMm + lx),
+    zMm: Math.round(cfg.offsetZMm + lz),
   };
 }
 
@@ -368,6 +463,17 @@ export function resolveNonOverlappingPose(opts: {
 
   if (isFree(pushX, pushZ)) {
     return { xMm: Math.round(pushX), zMm: Math.round(pushZ), collided: true };
+  }
+
+  // Spiral search around target/previous spot so rotating next to a neighbor ALWAYS finds a valid non-overlapping spot
+  for (let rad = 4; rad <= 76; rad += 6) {
+    for (let a = 0; a < 16; a++) {
+      const ang = (a / 16) * Math.PI * 2;
+      const cand = clampBounds(cur.xMm + Math.cos(ang) * rad, cur.zMm + Math.sin(ang) * rad);
+      if (isFree(cand.xMm, cand.zMm)) {
+        return { ...cand, collided: true };
+      }
+    }
   }
 
   // Fallback: stay at previous non-overlapping position if completely blocked
@@ -497,7 +603,7 @@ export function getRequiredHardwareEnvelope(
 export function computeRequiredInnerHeightMm(
   cfg: Pick<
     EnclosureConfig,
-    'style' | 'lidStyle' | 'includePcbStandoffs' | 'standoffHeightMm' | 'slopeDropMm' | 'innerLengthMm' | 'offsetZMm'
+    'style' | 'lidStyle' | 'includePcbStandoffs' | 'standoffHeightMm' | 'slopeDropMm' | 'innerLengthMm' | 'offsetZMm' | 'lipHeightMm'
   >,
   env: HardwareEnvelope,
 ): number {
@@ -511,13 +617,17 @@ export function computeRequiredInnerHeightMm(
   const isSloped = cfg.style === 'sloped_console';
   const drop = isSloped ? Math.max(0, cfg.slopeDropMm) : 0;
   const len = Math.max(52, cfg.innerLengthMm, env.minInnerLengthMm);
+  const lidHang =
+    cfg.style !== 'screw_lid' && !isSloped
+      ? Math.max(0.8, Math.min(4.5, cfg.lipHeightMm ?? 2.8) * 0.5)
+      : 0;
 
-  let reqBackH = Math.ceil(env.maxHeightMm + standoffH + 2.0);
+  let reqBackH = Math.ceil(env.maxHeightMm + standoffH + lidHang + 2.2);
   if (drop > 0) {
     for (const item of env.items) {
       const frontZLocal = item.zMm + item.halfL - cfg.offsetZMm;
       const t = Math.max(0, Math.min(1, (frontZLocal + len / 2) / len));
-      const itemTop = item.heightMm + standoffH + 2.2;
+      const itemTop = item.heightMm + standoffH + 2.5;
       const reqForItem = Math.ceil(itemTop + t * drop);
       if (reqForItem > reqBackH) reqBackH = reqForItem;
     }
@@ -526,8 +636,113 @@ export function computeRequiredInnerHeightMm(
 }
 
 /**
+ * Computes minimum inner width/length expansion so NO hardware corner protrudes
+ * through rounded corners, chamfered octagons, pill/stadium ends, lid lips, or M3 screw bosses.
+ */
+export function expandEnclosureForCornerClearance(
+  baseWidthMm: number,
+  baseLengthMm: number,
+  offsetXMm: number,
+  offsetZMm: number,
+  cfg: Pick<EnclosureConfig, 'style' | 'shapeProfile' | 'lidStyle' | 'wallThicknessMm' | 'cornerRadiusMm'>,
+  env: HardwareEnvelope,
+  marginMm = 2.4,
+): { innerWidthMm: number; innerLengthMm: number } {
+  let w = baseWidthMm;
+  let l = baseLengthMm;
+  if (env.empty || env.items.length === 0) return { innerWidthMm: w, innerLengthMm: l };
+
+  const hasLip =
+    cfg.style !== 'open_frame' &&
+    cfg.style !== 'screw_lid' &&
+    cfg.style !== 'sloped_console' &&
+    cfg.lidStyle !== 'none';
+  const effMargin = marginMm + (hasLip ? 1.2 : 0);
+
+  for (let pass = 0; pass < 36; pass++) {
+    const { innerCornerR } = computeEnclosureCornerRadius({
+      ...cfg,
+      innerWidthMm: w,
+      innerLengthMm: l,
+    });
+    let worstOverflowW = 0;
+    let worstOverflowL = 0;
+
+    for (const item of env.items) {
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const px = item.xMm + sx * item.halfW - offsetXMm;
+          const pz = item.zMm + sz * item.halfL - offsetZMm;
+          if (
+            isPointInsideInnerProfile(
+              px,
+              pz,
+              w,
+              l,
+              innerCornerR,
+              cfg.shapeProfile,
+              cfg.style,
+              effMargin,
+            )
+          ) {
+            continue;
+          }
+          const ax = Math.abs(px);
+          const az = Math.abs(pz);
+          // Determine whether expanding W or L is tighter/more natural
+          const reqHalfWFromFlat = ax + effMargin;
+          const reqHalfLFromFlat = az + effMargin;
+          if (reqHalfWFromFlat > w / 2) {
+            worstOverflowW = Math.max(worstOverflowW, Math.ceil((reqHalfWFromFlat - w / 2) * 2));
+          }
+          if (reqHalfLFromFlat > l / 2) {
+            worstOverflowL = Math.max(worstOverflowL, Math.ceil((reqHalfLFromFlat - l / 2) * 2));
+          }
+          if (cfg.style === 'screw_lid') {
+            const overBossX = ax - (w / 2 - 5.9 - effMargin * 0.5);
+            const overBossZ = az - (l / 2 - 5.9 - effMargin * 0.5);
+            if (overBossX > 0 && overBossZ > 0) {
+              if (overBossX <= overBossZ) {
+                worstOverflowW = Math.max(worstOverflowW, Math.ceil(overBossX * 2));
+              } else {
+                worstOverflowL = Math.max(worstOverflowL, Math.ceil(overBossZ * 2));
+              }
+            }
+          }
+          if (innerCornerR > 0.2) {
+            const coreX = w / 2 - innerCornerR;
+            const coreZ = l / 2 - innerCornerR;
+            if (ax > coreX && az > coreZ) {
+              const dx = ax - coreX;
+              const dz = az - coreZ;
+              const clearR = Math.max(0.5, innerCornerR - effMargin);
+              const err =
+                cfg.shapeProfile === 'chamfered_oct'
+                  ? dx + dz - clearR
+                  : Math.hypot(dx, dz) - clearR;
+              if (err > 0) {
+                worstOverflowW = Math.max(worstOverflowW, Math.ceil(err * 2));
+                worstOverflowL = Math.max(worstOverflowL, Math.ceil(err * 2));
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (worstOverflowW <= 0 && worstOverflowL <= 0) break;
+    w = Math.min(215, w + Math.max(worstOverflowW > 0 ? Math.min(8, worstOverflowW) : 0, worstOverflowW === 0 && worstOverflowL === 0 ? 0 : 0));
+    l = Math.min(215, l + Math.max(worstOverflowL > 0 ? Math.min(8, worstOverflowL) : 0, 0));
+    if (worstOverflowW <= 0 && worstOverflowL <= 0) break;
+    if (w >= 215 && l >= 215) break;
+  }
+
+  return { innerWidthMm: Math.round(w), innerLengthMm: Math.round(l) };
+}
+
+/**
  * Clamps enclosure inner dimensions & center offsets so the case cannot be shrunk
- * or shifted to overlap/penetrate enclosed boards, components, corner bosses, or sloped lids.
+ * or shifted to overlap/penetrate enclosed boards, components, rounded/pill corners, corner bosses, or sloped lids.
  */
 export function clampEnclosureConfigToHardware(
   candidate: EnclosureConfig,
@@ -535,20 +750,26 @@ export function clampEnclosureConfigToHardware(
   boardPresent: boolean,
   components: PlacedComponent[],
 ): EnclosureConfig {
-  const cornerBossClearance = candidate.style === 'screw_lid' ? 5.2 : 2.5;
+  const hasLip =
+    candidate.style !== 'open_frame' &&
+    candidate.style !== 'screw_lid' &&
+    candidate.style !== 'sloped_console' &&
+    candidate.lidStyle !== 'none';
+  const baseSideClearance =
+    candidate.style === 'screw_lid' ? 5.5 : hasLip ? 3.4 : 2.5;
   const env = getRequiredHardwareEnvelope(
     boardPose,
     boardPresent,
     components,
-    cornerBossClearance,
+    baseSideClearance,
   );
 
-  const innerWidthMm = Math.max(
+  let innerWidthMm = Math.max(
     36,
     env.empty ? 36 : env.minInnerWidthMm,
     Math.min(215, Math.round(candidate.innerWidthMm)),
   );
-  const innerLengthMm = Math.max(
+  let innerLengthMm = Math.max(
     52,
     env.empty ? 52 : env.minInnerLengthMm,
     Math.min(215, Math.round(candidate.innerLengthMm)),
@@ -573,6 +794,18 @@ export function clampEnclosureConfigToHardware(
     } else {
       offsetZMm = Math.round((env.minZ + env.maxZ) / 2);
     }
+
+    const expanded = expandEnclosureForCornerClearance(
+      innerWidthMm,
+      innerLengthMm,
+      offsetXMm,
+      offsetZMm,
+      candidate,
+      env,
+      2.4,
+    );
+    innerWidthMm = expanded.innerWidthMm;
+    innerLengthMm = expanded.innerLengthMm;
   }
 
   const requiredHeight = computeRequiredInnerHeightMm(
@@ -806,6 +1039,28 @@ export function resolveEffectiveGpio(
           }
         }
       }
+
+      // Active transistor / driver / H-bridge / relay stage signal pass-through
+      const driverPassPins: string[] = [];
+      if (curComp.type === 'mosfet_driver' && cur.pinKey === 'out') {
+        driverPassPins.push('sig');
+      } else if (curComp.type === 'npn_transistor' && cur.pinKey === 'collector') {
+        driverPassPins.push('base');
+      } else if (curComp.type === 'motor_driver' && cur.pinKey === 'out_a') {
+        driverPassPins.push('in1', 'ena');
+      } else if (curComp.type === 'motor_driver' && cur.pinKey === 'out_b') {
+        driverPassPins.push('in3', 'enb');
+      } else if (curComp.type === 'relay' && (cur.pinKey === 'no' || cur.pinKey === 'nc')) {
+        driverPassPins.push('in');
+      }
+      for (const dp of driverPassPins) {
+        const ep: WireEndpointRef = { kind: 'comp', compId: curComp.id, pinKey: dp };
+        const k = epKey(ep);
+        if (!visited.has(k)) {
+          visited.add(k);
+          queue.push(ep);
+        }
+      }
     }
 
     for (const w of extraWires) {
@@ -866,14 +1121,69 @@ export function compute3DSpatialSensorReadings(
   let pirDetected = false;
   const clampedWaterPct = Math.max(0, Math.min(100, waterLevelPct));
 
+  const getPoseMetrics = (c: PlacedComponent) => {
+    const spec = COMPONENT_CATALOG[c.type];
+    const rotX = getEffectiveRotXDeg(c);
+    const rotZ = getEffectiveRotZDeg(c);
+    const n = getRotatedUpNormal(rotX, c.rotationDeg, rotZ);
+    const metrics = get3DRotatedBoxMetrics(
+      spec.footprintMm.width,
+      spec.footprintMm.height,
+      spec.footprintMm.length,
+      rotX,
+      c.rotationDeg,
+      rotZ,
+    );
+    const floorY = metrics.groundLiftY + Math.max(0, c.yMm ?? 0);
+    return { rotX, rotZ, n, metrics, floorY };
+  };
+
+  // True 3D ray-to-water-meniscus cast for overhead/angled HC-SR04 aimed into an upright prop_water_tank
+  const evalUltrasonicTankMeniscus = (
+    sensor: PlacedComponent,
+  ): { cm: number; label: string } | null => {
+    const { n, floorY } = getPoseMetrics(sensor);
+    if (n.y >= -0.18) return null; // Must be aimed downward toward water surface
+    const ox = sensor.xMm + 12.0 * n.x;
+    const oy = floorY + 12.0 * n.y;
+    const oz = sensor.zMm + 12.0 * n.z;
+
+    let best: { cm: number; label: string } | null = null;
+    for (const prop of props) {
+      if (prop.type !== 'prop_water_tank') continue;
+      const tankPose = getPoseMetrics(prop);
+      if (tankPose.n.y < 0.7) continue; // Tank must be upright
+      const waterY = tankPose.floorY + 2.9 + (clampedWaterPct / 100) * 28.5;
+      if (oy <= waterY) continue;
+      const t = (waterY - oy) / n.y;
+      if (t <= 0 || t > 260) continue;
+
+      const hx = ox + t * n.x;
+      const hz = oz + t * n.z;
+      const yawRad = (-prop.rotationDeg * Math.PI) / 180;
+      const dx = hx - prop.xMm;
+      const dz = hz - prop.zMm;
+      const localX = dx * Math.cos(yawRad) - dz * Math.sin(yawRad);
+      const localZ = dx * Math.sin(yawRad) + dz * Math.cos(yawRad);
+
+      // Inside 33.2 x 33.2 mm open tank interior
+      if (Math.abs(localX) <= 16.6 && Math.abs(localZ) <= 16.6) {
+        const cm = Math.max(2, Math.min(200, Math.round(t * 0.45)));
+        if (!best || cm < best.cm) {
+          best = { cm, label: prop.label };
+        }
+      }
+    }
+    return best;
+  };
+
   const evalSensorVsProps = (
     sensor: PlacedComponent,
     maxRangeMm: number,
     minConeDot: number,
   ): { edgeDistMm: number; label: string; propType: PlacedComponent['type'] } | null => {
-    const rotX = getEffectiveRotXDeg(sensor);
-    const rotZ = getEffectiveRotZDeg(sensor);
-    const n = getRotatedUpNormal(rotX, sensor.rotationDeg, rotZ);
+    const { n, floorY } = getPoseMetrics(sensor);
+    const sensorFaceY = floorY + 12.0 * n.y;
     const horizLen = Math.hypot(n.x, n.z);
     const isDirectional = horizLen > 0.25;
     const fwdX = isDirectional ? n.x / horizLen : 0;
@@ -883,11 +1193,14 @@ export function compute3DSpatialSensorReadings(
 
     let closest: { edgeDistMm: number; label: string; propType: PlacedComponent['type'] } | null = null;
     for (const prop of props) {
+      const pFp = getComponentFootprint(prop);
+      const propTopY = pFp.heightMm;
+      if (sensorFaceY > propTopY + 12 && n.y >= -0.05) continue;
+
       const dx = prop.xMm - sensor.xMm;
       const dz = prop.zMm - sensor.zMm;
       const dist = Math.hypot(dx, dz);
       if (dist < 0.001) continue;
-      const pFp = getComponentFootprint(prop);
       const pRadius = Math.max(pFp.halfW, pFp.halfL) * 0.85;
       const edgeDist = Math.max(0, dist - sRadius - pRadius);
       if (edgeDist > maxRangeMm) continue;
@@ -909,6 +1222,14 @@ export function compute3DSpatialSensorReadings(
 
   for (const comp of components) {
     if (comp.type === 'hcsr04') {
+      const meniscusHit = evalUltrasonicTankMeniscus(comp);
+      if (meniscusHit) {
+        if (bestUltraCm === null || meniscusHit.cm < bestUltraCm) {
+          bestUltraCm = meniscusHit.cm;
+          bestUltraLabel = meniscusHit.label;
+        }
+        continue;
+      }
       const hit = evalSensorVsProps(comp, 180, 0.42);
       if (hit) {
         // Map workbench mm -> realistic cm test reading; for prop_water_tank add live meniscus depth

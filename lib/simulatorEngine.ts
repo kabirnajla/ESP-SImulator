@@ -7,7 +7,12 @@ import {
   SimulationState,
   WireConnection,
 } from './types';
-import { resolveEffectiveGpio } from './layoutPhysics';
+import {
+  getEffectiveRotXDeg,
+  getEffectiveRotZDeg,
+  getRotatedUpNormal,
+  resolveEffectiveGpio,
+} from './layoutPhysics';
 
 // ---------------------------------------------------------------------------
 // Safe Pure-TypeScript Arduino / ESP32 C++ Subset Interpreter
@@ -195,7 +200,7 @@ const TYPE_KEYWORDS = new Set([
   'void', 'int', 'long', 'short', 'byte', 'float', 'double', 'bool', 'boolean',
   'char', 'String', 'unsigned', 'uint8_t', 'uint16_t', 'uint32_t', 'int32_t',
   'Servo', 'DHT', 'Adafruit_SSD1306', 'Adafruit_NeoPixel', 'LiquidCrystal_I2C',
-  'File',
+  'Adafruit_INA219', 'File',
 ]);
 
 class Parser {
@@ -686,6 +691,8 @@ export interface SimulatorRuntime {
   waterLevelPct: number;
   pumpActive: boolean;
   pumpVelocity: number;
+  pumpFlowLph: number;
+  tankOverflow: boolean;
   lastEnvWaterLevelPct?: number;
   elapsedMs: number;
   waitUntilMs: number;
@@ -741,7 +748,8 @@ export function createInitialSimulationState(): SimulationState {
     sdActive: false,
     waterLevelPct: 25,
     pumpActive: false,
-    pumpVelocity: 0,
+    pumpFlowLph: 0,
+    tankOverflow: false,
     error: null,
   };
 }
@@ -788,6 +796,8 @@ export function createSimulatorRuntime(
     waterLevelPct: envInputs.waterLevelPct ?? 25,
     pumpActive: false,
     pumpVelocity: 0,
+    pumpFlowLph: 0,
+    tankOverflow: false,
     lastEnvWaterLevelPct: envInputs.waterLevelPct,
     elapsedMs: 0,
     waitUntilMs: 0,
@@ -1165,6 +1175,40 @@ function evalCall(
         : runtime.envInputs.humidityPct;
     }
 
+    // Adafruit_INA219 I2C Current / Voltage / Power Sensor
+    if (objVal && typeof objVal === 'object' && objVal.__type === 'Adafruit_INA219') {
+      if (callee === 'begin') {
+        const inaComps = runtime.components.filter((c) => c.type === 'ina219');
+        if (inaComps.length > 0) {
+          return inaComps.some(
+            (c) =>
+              resolveEffectiveGpio(c.id, 'sda', runtime.components, runtime.extraWires) === 21 &&
+              resolveEffectiveGpio(c.id, 'scl', runtime.components, runtime.extraWires) === 22,
+          );
+        }
+        return true;
+      }
+      if (callee === 'getBusVoltage_V') {
+        const hasSolar = runtime.components.some((c) => c.type === 'solar_panel');
+        if (hasSolar) {
+          return Number((3.6 + (runtime.envInputs.lightLux / 1000) * 2.4).toFixed(2));
+        }
+        return runtime.pumpActive ? 4.85 : 5.02;
+      }
+      if (callee === 'getCurrent_mA') {
+        const baseMa = 65;
+        const pumpMa = runtime.pumpActive ? Math.round(runtime.pumpVelocity * 320) : 0;
+        const servoMa = Object.keys(runtime.servoAngles).length * 45;
+        return baseMa + pumpMa + servoMa;
+      }
+      if (callee === 'getPower_mW') {
+        const hasSolar = runtime.components.some((c) => c.type === 'solar_panel');
+        const busV = hasSolar ? 3.6 + (runtime.envInputs.lightLux / 1000) * 2.4 : runtime.pumpActive ? 4.85 : 5.02;
+        const ma = 65 + (runtime.pumpActive ? Math.round(runtime.pumpVelocity * 320) : 0) + Object.keys(runtime.servoAngles).length * 45;
+        return Math.round(busV * ma);
+      }
+    }
+
     // OLED SSD1306
     if (callee === 'begin') return true;
     if (callee === 'clearDisplay') {
@@ -1337,6 +1381,18 @@ function evalCall(
             return runtime.envInputs.lightLux < 300 ? 1 : 0;
           }
         }
+        if (comp.type === 'water_level_sensor') {
+          const doGpio = resolveEffectiveGpio(comp.id, 'do', runtime.components, runtime.extraWires);
+          if (doGpio === pin) {
+            return runtime.waterLevelPct >= 70 ? 1 : 0;
+          }
+        }
+        if (comp.type === 'soil_moisture') {
+          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          if (aoGpio === pin) {
+            return runtime.envInputs.humidityPct < 45 ? 1 : 0;
+          }
+        }
       }
       return pState ? pState.digital : 0;
     }
@@ -1353,6 +1409,33 @@ function evalCall(
           const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
           if (aoGpio === pin) {
             return Math.round(Math.max(0, Math.min(4095, (runtime.envInputs.lightLux / 1000) * 4095)));
+          }
+        }
+        if (comp.type === 'water_level_sensor') {
+          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          if (aoGpio === pin) {
+            return Math.round(Math.max(0, Math.min(4095, (runtime.waterLevelPct / 100) * 4095)));
+          }
+        }
+        if (comp.type === 'soil_moisture') {
+          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          if (aoGpio === pin) {
+            // Capacitive sensor outputs higher voltage/ADC when dry, lower when wet
+            const dryFactor = (100 - Math.max(0, Math.min(100, runtime.envInputs.humidityPct))) / 100;
+            return Math.round(1150 + dryFactor * 2650);
+          }
+        }
+        if (comp.type === 'solar_panel') {
+          const senseGpio = resolveEffectiveGpio(comp.id, 'sense', runtime.components, runtime.extraWires);
+          if (senseGpio === pin) {
+            const up = getRotatedUpNormal(
+              getEffectiveRotXDeg(comp),
+              comp.rotationDeg,
+              getEffectiveRotZDeg(comp),
+            );
+            const tiltFactor = Math.max(0.25, Math.min(1, up.y));
+            const luxNorm = Math.max(0, Math.min(1, runtime.envInputs.lightLux / 1000));
+            return Math.round(luxNorm * tiltFactor * 4095);
           }
         }
       }
@@ -1569,10 +1652,12 @@ export function stepSimulation(
     runtime.buzzerUntilMs = 0;
   }
 
-  // Update physical 5V Water Pump impeller inertia, spatial tank hose reach & drain valve
+  // Update physical 5V Water Pump impeller inertia, hydraulic head curve, upright/reach checks, Torricelli drain & overflow
   const tanks = runtime.components.filter((c) => c.type === 'prop_water_tank');
   let maxPumpFlow = 0;
-  let maxTankFillFlow = 0;
+  let maxTankFillRatePct = 0;
+  let activeHeadFactor = 1.0;
+
   for (const comp of runtime.components) {
     if (comp.type !== 'water_pump') continue;
     const gpio = resolveEffectiveGpio(comp.id, 'in', runtime.components, runtime.extraWires);
@@ -1581,11 +1666,41 @@ export function stepSimulation(
       const flow = p.mode === 'PWM' ? p.pwmDuty / 255 : p.digital;
       if (flow > maxPumpFlow) maxPumpFlow = flow;
       if (flow > 0.05) {
-        const reachesTank =
-          tanks.length === 0 ||
-          tanks.some((t) => Math.hypot(comp.xMm - t.xMm, comp.zMm - t.zMm) <= 95);
-        if (reachesTank && flow > maxTankFillFlow) {
-          maxTankFillFlow = flow;
+        const pumpUp = getRotatedUpNormal(
+          getEffectiveRotXDeg(comp),
+          comp.rotationDeg,
+          getEffectiveRotZDeg(comp),
+        );
+        // Pump only delivers water smoothly when reasonably upright (not tipped over)
+        if (pumpUp.y >= 0.65) {
+          let nearestTank: PlacedComponent | null = null;
+          let nearestDist = Infinity;
+          for (const t of tanks) {
+            const tankUp = getRotatedUpNormal(
+              getEffectiveRotXDeg(t),
+              t.rotationDeg,
+              getEffectiveRotZDeg(t),
+            );
+            if (tankUp.y < 0.7) continue;
+            const d = Math.hypot(comp.xMm - t.xMm, comp.zMm - t.zMm);
+            if (d <= 95 && d < nearestDist) {
+              nearestDist = d;
+              nearestTank = t;
+            }
+          }
+
+          if (nearestTank) {
+            // Centrifugal head-flow curve: static head from impeller height up to tank rim/water level
+            const impellerY = (comp.yMm ?? 0) + 12;
+            const waterSurfaceY = (nearestTank.yMm ?? 0) + 2.9 + (runtime.waterLevelPct / 100) * 28.5;
+            const deltaHeadMm = Math.max(0, waterSurfaceY + 6 - impellerY);
+            const headFactor = Math.max(0.22, Math.min(1.15, 1.05 - deltaHeadMm / 130));
+            const effectiveRate = flow * headFactor;
+            if (effectiveRate > maxTankFillRatePct) {
+              maxTankFillRatePct = effectiveRate;
+              activeHeadFactor = headFactor;
+            }
+          }
         }
       }
     }
@@ -1597,14 +1712,20 @@ export function stepSimulation(
     Math.min(1, runtime.pumpVelocity + (maxPumpFlow - runtime.pumpVelocity) * Math.min(1, dtSec * rampRate)),
   );
   runtime.pumpActive = maxPumpFlow > 0.05 || runtime.pumpVelocity > 0.08;
-  if (maxTankFillFlow > 0.05) {
-    // Smoothly fill reachable tank at ~14% per simulated second at full speed
-    runtime.waterLevelPct = Math.min(100, runtime.waterLevelPct + dtSec * 14 * maxTankFillFlow);
-  }
-  if (runtime.envInputs.drainValveOpen) {
-    // Open brass drain valve bleeds water cleanly at ~8% per simulated second
-    runtime.waterLevelPct = Math.max(0, runtime.waterLevelPct - dtSec * 8);
-  }
+  runtime.pumpFlowLph = Math.round(runtime.pumpVelocity * activeHeadFactor * 120);
+
+  const inflowPctPerSec = maxTankFillRatePct > 0.05 ? 14 * maxTankFillRatePct : 0;
+  // Torricelli's Law: gravity drain outflow scales with sqrt(water column height)
+  const drainPctPerSec = runtime.envInputs.drainValveOpen
+    ? 8 * Math.sqrt(Math.max(0.05, runtime.waterLevelPct / 100))
+    : 0;
+
+  runtime.waterLevelPct = Math.max(
+    0,
+    Math.min(100, runtime.waterLevelPct + dtSec * (inflowPctPerSec - drainPctPerSec)),
+  );
+  runtime.tankOverflow =
+    tanks.length > 0 && runtime.waterLevelPct >= 99.5 && inflowPctPerSec > drainPctPerSec + 0.2;
 
   if (runtime.phase === 'error') {
     return snapshotState(runtime);
@@ -1800,7 +1921,8 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
     sdActive: runtime.sdActiveUntilMs > runtime.elapsedMs,
     waterLevelPct: Math.round(runtime.waterLevelPct * 10) / 10,
     pumpActive: runtime.pumpActive,
-    pumpFlowLph: Math.round(runtime.pumpVelocity * 120),
+    pumpFlowLph: runtime.pumpFlowLph,
+    tankOverflow: runtime.tankOverflow,
     error: runtime.error,
   };
 }

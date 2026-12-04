@@ -242,6 +242,8 @@ export function buildSmartInsertForEsp32Pin(
     if (
       comp.type === 'breadboard' ||
       comp.type === 'battery18650' ||
+      comp.type === 'tp4056_charger' ||
+      comp.type === 'buck_converter' ||
       COMPONENT_CATALOG[comp.type]?.category === 'prop'
     ) {
       continue;
@@ -582,8 +584,113 @@ export function buildSmartInsertForComponent(
         summaryEn: `Add I2C/Serial link code for ${comp.label}`,
       };
     }
+    case 'mosfet_driver': {
+      const pin = g('sig') ?? 26;
+      const v = `${idVar}_GATE`;
+      return {
+        globals: [`const int ${v} = ${pin};`],
+        setupLines: [`pinMode(${v}, OUTPUT);`],
+        loopLines: [`digitalWrite(${v}, HIGH); // Drive MOSFET load`],
+        cursorSnippet: `digitalWrite(${pin}, HIGH);`,
+        summaryTh: `ขับโหลดกำลังสูงผ่าน ${comp.label} (GPIO ${pin})`,
+        summaryEn: `Drive power load via ${comp.label} (GPIO ${pin})`,
+      };
+    }
+    case 'npn_transistor': {
+      const pin = g('base') ?? 25;
+      const v = `${idVar}_BASE`;
+      return {
+        globals: [`const int ${v} = ${pin};`],
+        setupLines: [`pinMode(${v}, OUTPUT);`],
+        loopLines: [`digitalWrite(${v}, HIGH);`],
+        cursorSnippet: `digitalWrite(${pin}, HIGH);`,
+        summaryTh: `ควบคุมสวิตช์ทรานซิสเตอร์ ${comp.label} (GPIO ${pin})`,
+        summaryEn: `Switch NPN transistor ${comp.label} (GPIO ${pin})`,
+      };
+    }
+    case 'motor_driver': {
+      const ena = g('ena') ?? 25;
+      const in1 = g('in1') ?? 26;
+      const in2 = g('in2') ?? 27;
+      return {
+        globals: [
+          `const int L298N_ENA = ${ena};`,
+          `const int L298N_IN1 = ${in1};`,
+          `const int L298N_IN2 = ${in2};`,
+        ],
+        setupLines: ['pinMode(L298N_ENA, OUTPUT);', 'pinMode(L298N_IN1, OUTPUT);', 'pinMode(L298N_IN2, OUTPUT);'],
+        loopLines: ['digitalWrite(L298N_IN1, HIGH);', 'digitalWrite(L298N_IN2, LOW);', 'analogWrite(L298N_ENA, 220);'],
+        cursorSnippet: `analogWrite(${ena}, 220);`,
+        summaryTh: `ขับมอเตอร์ด้วย ${comp.label} (ENA D${ena}, IN1 D${in1})`,
+        summaryEn: `Drive motor with ${comp.label} (ENA D${ena}, IN1 D${in1})`,
+      };
+    }
+    case 'water_level_sensor': {
+      const pin = g('ao') ?? 34;
+      const v = `${idVar}_PIN`;
+      return {
+        globals: [`const int ${v} = ${pin};`],
+        setupLines: ['Serial.begin(115200);'],
+        loopLines: [
+          `int waterLvlPct = map(analogRead(${v}), 0, 4095, 0, 100);`,
+          'Serial.print("Water Level: "); Serial.print(waterLvlPct); Serial.println("%");',
+        ],
+        cursorSnippet: `map(analogRead(${pin}), 0, 4095, 0, 100)`,
+        summaryTh: `อ่านระดับน้ำจาก ${comp.label} (ADC GPIO ${pin})`,
+        summaryEn: `Read water tank level from ${comp.label} (GPIO ${pin})`,
+      };
+    }
+    case 'soil_moisture': {
+      const pin = g('ao') ?? 34;
+      const v = `${idVar}_PIN`;
+      return {
+        globals: [`const int ${v} = ${pin};`],
+        setupLines: ['Serial.begin(115200);'],
+        loopLines: [
+          `int soilRaw = analogRead(${v});`,
+          'int moisturePct = constrain(map(soilRaw, 3800, 1150, 0, 100), 0, 100);',
+          'Serial.print("Soil Moisture: "); Serial.print(moisturePct); Serial.println("%");',
+        ],
+        cursorSnippet: `analogRead(${pin})`,
+        summaryTh: `อ่านความชื้นดินจาก ${comp.label} (ADC GPIO ${pin})`,
+        summaryEn: `Read soil moisture from ${comp.label} (GPIO ${pin})`,
+      };
+    }
+    case 'ina219': {
+      return {
+        includes: ['#include <Wire.h>', '#include <Adafruit_INA219.h>'],
+        globals: ['Adafruit_INA219 ina219;'],
+        setupLines: ['Serial.begin(115200);', 'ina219.begin();'],
+        loopLines: [
+          'float busV = ina219.getBusVoltage_V();',
+          'float currentMa = ina219.getCurrent_mA();',
+          'Serial.print("Bus V="); Serial.print(busV); Serial.print(" I="); Serial.print(currentMa); Serial.println("mA");',
+        ],
+        cursorSnippet: 'ina219.getCurrent_mA()',
+        summaryTh: `วัดแรงดันและกระแส I2C ด้วย ${comp.label}`,
+        summaryEn: `Measure bus voltage & current with ${comp.label}`,
+      };
+    }
+    case 'solar_panel': {
+      const pin = g('sense') ?? 35;
+      const v = `${idVar}_VSENSE`;
+      return {
+        globals: [`const int ${v} = ${pin};`],
+        setupLines: ['Serial.begin(115200);'],
+        loopLines: [
+          `int solarAdc = analogRead(${v});`,
+          'float solarV = (solarAdc / 4095.0) * 6.0;',
+          'Serial.print("Solar PV: "); Serial.print(solarV); Serial.println("V");',
+        ],
+        cursorSnippet: `analogRead(${pin})`,
+        summaryTh: `อ่านแรงดันแสงแดดจาก ${comp.label} (ADC GPIO ${pin})`,
+        summaryEn: `Read solar PV voltage from ${comp.label} (GPIO ${pin})`,
+      };
+    }
     case 'breadboard':
     case 'battery18650':
+    case 'tp4056_charger':
+    case 'buck_converter':
     case 'prop_box':
     case 'prop_car':
     case 'prop_water_tank':
@@ -710,6 +817,8 @@ export function generateCircuitStarterSketch(
     (c) =>
       c.type !== 'breadboard' &&
       c.type !== 'battery18650' &&
+      c.type !== 'tp4056_charger' &&
+      c.type !== 'buck_converter' &&
       COMPONENT_CATALOG[c.type]?.category !== 'prop',
   );
 
@@ -935,6 +1044,82 @@ export function generateCircuitStarterSketch(
           setupLines.push(`armGrip.attach(${grip});`);
           loopLines.push('armGrip.write((tick % 2 == 0) ? 140 : 35);');
         }
+        break;
+      }
+      case 'mosfet_driver': {
+        const sig = g('sig');
+        if (sig === null) break;
+        const v = uniqueVar(`${idVar}_GATE`);
+        globals.push(`const int ${v} = ${sig}; // ${comp.label}`);
+        setupLines.push(`pinMode(${v}, OUTPUT);`);
+        loopLines.push(`digitalWrite(${v}, (tick % 4 < 3) ? HIGH : LOW);`);
+        break;
+      }
+      case 'npn_transistor': {
+        const base = g('base');
+        if (base === null) break;
+        const v = uniqueVar(`${idVar}_BASE`);
+        globals.push(`const int ${v} = ${base}; // ${comp.label}`);
+        setupLines.push(`pinMode(${v}, OUTPUT);`);
+        loopLines.push(`digitalWrite(${v}, (tick % 2 == 0) ? HIGH : LOW);`);
+        break;
+      }
+      case 'motor_driver': {
+        const ena = g('ena');
+        const in1 = g('in1');
+        if (in1 === null && ena === null) break;
+        if (in1 !== null) {
+          const v = uniqueVar('L298N_IN1');
+          globals.push(`const int ${v} = ${in1};`);
+          setupLines.push(`pinMode(${v}, OUTPUT);`);
+          loopLines.push(`digitalWrite(${v}, (tick % 4 < 3) ? HIGH : LOW);`);
+        }
+        if (ena !== null) {
+          const ve = uniqueVar('L298N_ENA');
+          globals.push(`const int ${ve} = ${ena};`);
+          setupLines.push(`pinMode(${ve}, OUTPUT);`);
+          loopLines.push(`analogWrite(${ve}, (tick % 4 < 3) ? 220 : 0);`);
+        }
+        break;
+      }
+      case 'water_level_sensor': {
+        const ao = g('ao');
+        if (ao === null) break;
+        const v = uniqueVar(`${idVar}_PIN`);
+        const valVar = uniqueVar('waterPct');
+        globals.push(`const int ${v} = ${ao}; // ${comp.label}`);
+        loopLines.push(`int ${valVar} = map(analogRead(${v}), 0, 4095, 0, 100);`);
+        loopLines.push(`Serial.print("Water Level: "); Serial.print(${valVar}); Serial.println("%");`);
+        break;
+      }
+      case 'soil_moisture': {
+        const ao = g('ao');
+        if (ao === null) break;
+        const v = uniqueVar(`${idVar}_PIN`);
+        const valVar = uniqueVar('soilPct');
+        globals.push(`const int ${v} = ${ao}; // ${comp.label}`);
+        loopLines.push(`int ${valVar} = constrain(map(analogRead(${v}), 3800, 1150, 0, 100), 0, 100);`);
+        loopLines.push(`Serial.print("Soil Moisture: "); Serial.print(${valVar}); Serial.println("%");`);
+        break;
+      }
+      case 'ina219': {
+        if (g('sda') !== 21 || g('scl') !== 22 || seenSingletons.has('ina219')) break;
+        seenSingletons.add('ina219');
+        pushUnique(includes, '#include <Wire.h>');
+        pushUnique(includes, '#include <Adafruit_INA219.h>');
+        globals.push('Adafruit_INA219 ina219;');
+        setupLines.push('ina219.begin();');
+        loopLines.push('Serial.print("Power mW="); Serial.println(ina219.getPower_mW());');
+        break;
+      }
+      case 'solar_panel': {
+        const sense = g('sense');
+        if (sense === null) break;
+        const v = uniqueVar(`${idVar}_VSENSE`);
+        const vVar = uniqueVar('solarV');
+        globals.push(`const int ${v} = ${sense}; // ${comp.label}`);
+        loopLines.push(`float ${vVar} = (analogRead(${v}) / 4095.0) * 6.0;`);
+        loopLines.push(`Serial.print("Solar PV: "); Serial.print(${vVar}); Serial.println("V");`);
         break;
       }
     }

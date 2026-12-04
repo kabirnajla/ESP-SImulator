@@ -103,20 +103,18 @@ type ActiveSection = 'simulator' | 'components' | 'enclosure' | 'pinout' | 'temp
 
 const STORAGE_KEY = 'esp32_studio_workspace_v3';
 
+const INITIAL_BOARD_POSE: BoardPose = { xMm: 0, zMm: 0, rotationDeg: 0 };
+
 export default function Esp32StudioApp() {
   const [lang, setLang] = useState<Language>('th');
   const [t, setT] = useState<UiCopy>(DEFAULT_LOCALE_DICT);
   const [activeSection, setActiveSection] = useState<ActiveSection>('simulator');
-  const [projectName, setProjectName] = useState<string>(STARTER_PRESETS[0].titleTh);
+  const [projectName, setProjectName] = useState<string>('โปรเจกต์ใหม่');
   const [boardPresent, setBoardPresent] = useState<boolean>(true);
-  const [boardPose, setBoardPose] = useState<BoardPose>(STARTER_PRESETS[0].boardPose);
-  const [code, setCode] = useState<string>(STARTER_PRESETS[0].code);
-  const [components, setComponents] = useState<PlacedComponent[]>(
-    STARTER_PRESETS[0].components,
-  );
-  const [extraWires, setExtraWires] = useState<WireConnection[]>(
-    STARTER_PRESETS[0].extraWires ?? [],
-  );
+  const [boardPose, setBoardPose] = useState<BoardPose>(INITIAL_BOARD_POSE);
+  const [code, setCode] = useState<string>(DEFAULT_FREEFORM_CODE);
+  const [components, setComponents] = useState<PlacedComponent[]>([]);
+  const [extraWires, setExtraWires] = useState<WireConnection[]>([]);
   const [selection, setSelection] = useState<SelectionTarget>(null);
   const [interactionTool, setInteractionTool] = useState<InteractionTool>('move');
   const [pendingWireFrom, setPendingWireFrom] = useState<WireEndpoint | null>(null);
@@ -133,11 +131,14 @@ export default function Esp32StudioApp() {
     clampEnclosureConfigToHardware(
       {
         ...DEFAULT_ENCLOSURE_CONFIG,
-        ...STARTER_PRESETS[0].enclosureOverrides,
+        innerWidthMm: 52,
+        innerLengthMm: 74,
+        offsetXMm: 0,
+        offsetZMm: 0,
       },
-      STARTER_PRESETS[0].boardPose,
+      INITIAL_BOARD_POSE,
       true,
-      STARTER_PRESETS[0].components,
+      [],
     ),
   );
   const [showEnclosureInSim, setShowEnclosureInSim] = useState<boolean>(false);
@@ -227,7 +228,7 @@ export default function Esp32StudioApp() {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed.code === 'string' && Array.isArray(parsed.components)) {
           const nextPresent = parsed.boardPresent !== false;
-          const nextPose = parsed.boardPose ?? STARTER_PRESETS[0].boardPose;
+          const nextPose = parsed.boardPose ?? INITIAL_BOARD_POSE;
           setBoardPresent(nextPresent);
           setCode(parsed.code);
           setComponents(parsed.components);

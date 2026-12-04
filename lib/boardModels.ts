@@ -299,10 +299,10 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       kind === 'female'
         ? y + 0.1
         : kind === 'ring'
-          ? y - 0.3
+          ? y + 0.65
           : kind === 'edge'
-            ? y + 0.25
-            : y + 2.8;
+            ? y + 0.65
+            : y + 2.95;
     const hit = new THREE.Mesh(geo, matHit);
     hit.position.set(x, yCenter, z);
     hit.userData.compId = comp.id;
@@ -1115,32 +1115,32 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
 
   const buildPinHeader2x3 = (is2x3 = true, count = 6): THREE.Group => {
     const g = new THREE.Group();
-    const pinGeo = makePointedPinGeo(is2x3 ? 5.5 : 5.1, 0.64);
+    const pinGeo = makePointedPinGeo(5.4, 0.64);
     if (is2x3) {
-      g.add(makeBox(5.1, 2.4, 7.62, matBlackPlastic, 0, 0, 0, disposables));
+      g.add(makeBox(5.1, 2.5, 7.62, matBlackPlastic, 0, 0, 0, disposables));
       for (const sz of [-1.27, 1.27]) {
-        g.add(makeBox(5.14, 0.45, 0.14, matHole, 0, 2.0, sz, disposables));
+        g.add(makeBox(5.14, 0.45, 0.14, matHole, 0, 2.1, sz, disposables));
       }
-      g.add(makeBox(0.14, 0.45, 7.64, matHole, 0, 2.0, 0, disposables));
+      g.add(makeBox(0.14, 0.45, 7.64, matHole, 0, 2.1, 0, disposables));
       for (const sx of [-1.27, 1.27]) {
         for (const sz of [-2.54, 0, 2.54]) {
           const pin = new THREE.Mesh(pinGeo, matGold);
-          pin.position.set(sx, 2.4, sz);
+          pin.position.set(sx, 2.5, sz);
           pin.castShadow = true;
           g.add(pin);
         }
       }
     } else {
       const stripW = count * 2.54;
-      g.add(makeBox(stripW, 2.4, 2.54, matBlackPlastic, 0, 0, 0, disposables));
+      g.add(makeBox(stripW, 2.5, 2.54, matBlackPlastic, 0, 0, 0, disposables));
       for (let i = 1; i < count; i++) {
         const nx = -stripW / 2 + i * 2.54;
-        g.add(makeBox(0.14, 0.45, 2.56, matHole, nx, 2.0, 0, disposables));
+        g.add(makeBox(0.14, 0.45, 2.56, matHole, nx, 2.1, 0, disposables));
       }
       for (let i = 0; i < count; i++) {
         const px = -((count - 1) * 2.54) / 2 + i * 2.54;
         const pin = new THREE.Mesh(pinGeo, matGold);
-        pin.position.set(px, 2.4, 0);
+        pin.position.set(px, 2.5, 0);
         pin.castShadow = true;
         g.add(pin);
       }
@@ -1171,7 +1171,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       disposables.push(mergedNotches);
     }
 
-    const pinGeo = makePointedPinGeo(5.8, 0.64);
+    const pinGeo = makePointedPinGeo(5.4, 0.64);
     const inst = new THREE.InstancedMesh(pinGeo, matGold, 40);
     const dummy = new THREE.Object3D();
     let idx = 0;
@@ -1201,8 +1201,8 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     const midZ = along === 'z' ? zStart + ((count - 1) * pitch) / 2 : zStart;
     const base =
       along === 'z'
-        ? makeBox(2.5, 2.4, len, matBlackPlastic, midX, pcbT, midZ, disposables)
-        : makeBox(len, 2.4, 2.5, matBlackPlastic, midX, pcbT, midZ, disposables);
+        ? makeBox(2.5, 2.5, len, matBlackPlastic, midX, pcbT, midZ, disposables)
+        : makeBox(len, 2.5, 2.5, matBlackPlastic, midX, pcbT, midZ, disposables);
     group.add(base);
 
     const notchParts: THREE.BufferGeometry[] = [];
@@ -1211,8 +1211,8 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         along === 'z'
           ? new THREE.BoxGeometry(2.54, 0.45, 0.14)
           : new THREE.BoxGeometry(0.14, 0.45, 2.54);
-      if (along === 'z') ng.translate(x, pcbT + 2.2, zStart + (i - 0.5) * pitch);
-      else ng.translate(x + (i - 0.5) * pitch, pcbT + 2.2, zStart);
+      if (along === 'z') ng.translate(x, pcbT + 2.3, zStart + (i - 0.5) * pitch);
+      else ng.translate(x + (i - 0.5) * pitch, pcbT + 2.3, zStart);
       notchParts.push(ng.toNonIndexed());
       ng.dispose();
     }
@@ -1223,13 +1223,13 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       disposables.push(mergedNotches);
     }
 
-    const pinGeo = makePointedPinGeo(5.3, 0.62);
+    const pinGeo = makePointedPinGeo(5.4, 0.62);
     const inst = new THREE.InstancedMesh(pinGeo, matGold, count);
     const dummy = new THREE.Object3D();
     for (let i = 0; i < count; i++) {
       const px = along === 'x' ? x + i * pitch : x;
       const pz = along === 'z' ? zStart + i * pitch : zStart;
-      dummy.position.set(px, pcbT + 2.4, pz);
+      dummy.position.set(px, pcbT + 2.5, pz);
       dummy.updateMatrix();
       inst.setMatrixAt(i, dummy.matrix);
     }
@@ -1435,12 +1435,12 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         registerSubpart('csi_port', buildFfcConnector(3.0, 5.4, 21.5, false), 5.5, 12.8, 6.0);
         registerSubpart('dsi_port', buildFfcConnector(3.0, 5.4, 21.5, false), -39.0, 0.5, 6.0);
         const poe = new THREE.Group();
-        poe.add(makeBox(5.2, 2.4, 5.2, matBlackPlastic, 0, 0, 0, disposables));
-        const poePinGeo = makePointedPinGeo(5.5, 0.64);
+        poe.add(makeBox(5.2, 2.5, 5.2, matBlackPlastic, 0, 0, 0, disposables));
+        const poePinGeo = makePointedPinGeo(5.4, 0.64);
         for (const sx of [-1.27, 1.27]) {
           for (const sz of [-1.27, 1.27]) {
             const p = new THREE.Mesh(poePinGeo, matGold);
-            p.position.set(sx, 2.4, sz);
+            p.position.set(sx, 2.5, sz);
             p.castShadow = true;
             poe.add(p);
           }

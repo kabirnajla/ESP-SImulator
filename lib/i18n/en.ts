@@ -5,7 +5,7 @@ export const EN_COPY: UiCopy = {
   navComponents: 'Parts & Wiring',
   navEnclosure: '3D Case CAD',
   navPinout: 'Schematic & Pinout',
-  navTemplates: 'Templates',
+  navTemplates: 'Template',
   templatesTitle: 'Circuit & Hardware Templates',
   templatesSubtitle: 'Choose whether to create a fresh Simulator from a template or append its circuit into your current main Simulator.',
   createFromTemplate: 'Create Simulator from Template',

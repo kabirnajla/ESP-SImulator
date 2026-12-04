@@ -8,6 +8,14 @@ import {
   EnclosureShapeProfile,
   PlacedComponent,
 } from './types';
+import {
+  clampEnclosureConfigToHardware,
+  computeRequiredInnerHeightMm,
+  expandEnclosureForCornerClearance,
+  getComponentFootprint,
+  getEsp32Footprint,
+  getRequiredHardwareEnvelope,
+} from './layoutPhysics';
 
 export const DEFAULT_BOARD_POSE: BoardPose = {
   xMm: -26,
@@ -79,73 +87,70 @@ export function computeAutoFitEnclosurePatch(
   current: EnclosureConfig,
   boardPresent = true,
 ): Partial<EnclosureConfig> {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  let maxCompH = boardPresent ? ESP32_BOARD_DIMS.totalHeightMm : 10;
+  const hasLip =
+    current.style !== 'open_frame' &&
+    current.style !== 'screw_lid' &&
+    current.style !== 'sloped_console' &&
+    current.lidStyle !== 'none';
+  const sideClear = current.style === 'screw_lid' ? 6.5 : hasLip ? 5.2 : 4.4;
+  const env = getRequiredHardwareEnvelope(boardPose, boardPresent, components, sideClear);
 
-  const sideClear = current.style === 'screw_lid' ? 6.5 : 5;
-
-  if (boardPresent) {
-    const bRad = (boardPose.rotationDeg * Math.PI) / 180;
-    const bCos = Math.abs(Math.cos(bRad));
-    const bSin = Math.abs(Math.sin(bRad));
-    const bLen = boardPose.standVertical
-      ? Math.max(12, ESP32_BOARD_DIMS.totalHeightMm)
-      : ESP32_BOARD_DIMS.lengthMm;
-    const espEffW = ESP32_BOARD_DIMS.widthMm * bCos + bLen * bSin;
-    const espEffL = ESP32_BOARD_DIMS.widthMm * bSin + bLen * bCos;
-    minX = boardPose.xMm - espEffW / 2 - sideClear;
-    maxX = boardPose.xMm + espEffW / 2 + sideClear;
-    minZ = boardPose.zMm - espEffL / 2 - sideClear;
-    maxZ = boardPose.zMm + espEffL / 2 + sideClear;
-    if (boardPose.standVertical) {
-      maxCompH = Math.max(maxCompH, ESP32_BOARD_DIMS.lengthMm);
-    }
+  if (env.empty) {
+    return {
+      innerWidthMm: 52,
+      innerLengthMm: 68,
+      innerHeightMm: 22,
+      offsetXMm: 0,
+      offsetZMm: 0,
+      usbCutoutOffsetXMm: 0,
+    };
   }
 
-  for (const comp of components) {
-    const spec = COMPONENT_CATALOG[comp.type];
-    if (spec.category === 'prop') continue;
-    const rad = (comp.rotationDeg * Math.PI) / 180;
-    const cos = Math.abs(Math.cos(rad));
-    const sin = Math.abs(Math.sin(rad));
-    const effLen = comp.standVertical ? Math.max(8, spec.footprintMm.height) : spec.footprintMm.length;
-    const effH = comp.standVertical ? spec.footprintMm.length : spec.footprintMm.height;
-    const effW = spec.footprintMm.width * cos + effLen * sin;
-    const effL = spec.footprintMm.width * sin + effLen * cos;
+  const offsetXMm = Math.round((env.minX + env.maxX) / 2);
+  const offsetZMm = Math.round((env.minZ + env.maxZ) / 2);
+  const baseW = Math.round(Math.max(38, env.minInnerWidthMm));
+  const baseL = Math.round(Math.max(56, env.minInnerLengthMm));
 
-    minX = Math.min(minX, comp.xMm - effW / 2 - sideClear);
-    maxX = Math.max(maxX, comp.xMm + effW / 2 + sideClear);
-    minZ = Math.min(minZ, comp.zMm - effL / 2 - sideClear);
-    maxZ = Math.max(maxZ, comp.zMm + effL / 2 + sideClear);
-    maxCompH = Math.max(maxCompH, effH + comp.yMm + 4);
-  }
-
-  if (!Number.isFinite(minX)) {
-    minX = -26;
-    maxX = 26;
-    minZ = -34;
-    maxZ = 34;
-  }
-
-  const innerWidthMm = Math.round(Math.max(38, maxX - minX));
-  const innerLengthMm = Math.round(Math.max(56, maxZ - minZ));
-  const slopeExtra = current.style === 'sloped_console' ? current.slopeDropMm * 0.75 : 0;
-  const innerHeightMm = Math.round(
-    Math.max(20, current.standoffHeightMm + maxCompH + 4 + slopeExtra),
-  );
-  const offsetXMm = Math.round((minX + maxX) / 2);
-  const offsetZMm = Math.round((minZ + maxZ) / 2);
-
-  return {
-    innerWidthMm,
-    innerLengthMm,
-    innerHeightMm,
+  const cornerExpanded = expandEnclosureForCornerClearance(
+    baseW,
+    baseL,
     offsetXMm,
     offsetZMm,
-    usbCutoutOffsetXMm: Math.round((boardPresent ? boardPose.xMm : offsetXMm) - offsetXMm),
+    current,
+    env,
+    hasLip ? 3.4 : 2.6,
+  );
+
+  const reqH = computeRequiredInnerHeightMm(
+    {
+      ...current,
+      innerLengthMm: cornerExpanded.innerLengthMm,
+      offsetZMm,
+    },
+    env,
+  );
+
+  const clamped = clampEnclosureConfigToHardware(
+    {
+      ...current,
+      innerWidthMm: cornerExpanded.innerWidthMm,
+      innerLengthMm: cornerExpanded.innerLengthMm,
+      innerHeightMm: Math.max(20, reqH + 2),
+      offsetXMm,
+      offsetZMm,
+    },
+    boardPose,
+    boardPresent,
+    components,
+  );
+
+  return {
+    innerWidthMm: clamped.innerWidthMm,
+    innerLengthMm: clamped.innerLengthMm,
+    innerHeightMm: clamped.innerHeightMm,
+    offsetXMm: clamped.offsetXMm,
+    offsetZMm: clamped.offsetZMm,
+    usbCutoutOffsetXMm: Math.round((boardPresent ? boardPose.xMm : clamped.offsetXMm) - clamped.offsetXMm),
   };
 }
 
@@ -275,6 +280,54 @@ function makeRectPath(
     p.lineTo(cx - hw, cy + hh);
     p.lineTo(cx + hw, cy + hh);
     p.lineTo(cx + hw, cy - hh);
+  }
+  p.closePath();
+  return p;
+}
+
+function makeRotatedRectPath(
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  rotRad: number,
+  radius = 0.8,
+): THREE.Path {
+  if (Math.abs(rotRad) < 0.015) {
+    return makeRectPath(cx, cy, w, h, radius);
+  }
+  const hw = w / 2;
+  const hh = h / 2;
+  const r = Math.max(0, Math.min(radius, hw - 0.1, hh - 0.1));
+  const c = Math.cos(rotRad);
+  const s = Math.sin(rotRad);
+  const toWorld = (lx: number, ly: number): [number, number] => [
+    cx + lx * c - ly * s,
+    cy + lx * s + ly * c,
+  ];
+  // Clockwise corner-chamfered path (for Shape holes)
+  const pts: Array<[number, number]> =
+    r > 0.15
+      ? [
+          toWorld(-hw + r, -hh),
+          toWorld(-hw, -hh + r),
+          toWorld(-hw, hh - r),
+          toWorld(-hw + r, hh),
+          toWorld(hw - r, hh),
+          toWorld(hw, hh - r),
+          toWorld(hw, -hh + r),
+          toWorld(hw - r, -hh),
+        ]
+      : [
+          toWorld(-hw, -hh),
+          toWorld(-hw, hh),
+          toWorld(hw, hh),
+          toWorld(hw, -hh),
+        ];
+  const p = new THREE.Path();
+  p.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    p.lineTo(pts[i][0], pts[i][1]);
   }
   p.closePath();
   return p;
@@ -1076,13 +1129,78 @@ export function buildEnclosureGeometries(
     }
   }
 
-  // Check if ESP32 board protrudes beyond enclosure walls
-  if (
-    boardPresent &&
-    (Math.abs(bounds.pcbOffsetXMm) + ESP32_BOARD_DIMS.widthMm / 2 > innerW / 2 + 0.5 ||
-      Math.abs(bounds.pcbOffsetZMm) + ESP32_BOARD_DIMS.lengthMm / 2 > innerL / 2 + 0.5)
-  ) {
-    warnings.push('ESP32 board extends outside current enclosure inner walls — widen or shift offset.');
+  // Helper to verify a 2D footprint's 4 corners stay strictly inside inner cavity + corner profile + screw bosses
+  const innerCornerClearR = Math.max(0, cornerR - w);
+  const isFootprintInsideCase = (fp: { xMm: number; zMm: number; halfW: number; halfL: number; heightMm: number }): { ok: boolean; heightOk: boolean } => {
+    const lipInset =
+      config.style !== 'open_frame' &&
+      config.style !== 'screw_lid' &&
+      config.style !== 'sloped_console' &&
+      hasLid
+        ? 0.9
+        : 0;
+    const minWallClear = 0.25 + lipInset;
+    let ok = true;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const lx = fp.xMm + sx * fp.halfW - bounds.centerXMm;
+        const lz = fp.zMm + sz * fp.halfL - bounds.centerZMm;
+        const ax = Math.abs(lx);
+        const az = Math.abs(lz);
+        if (ax > innerW / 2 - minWallClear || az > innerL / 2 - minWallClear) {
+          ok = false;
+        }
+        if (config.style === 'screw_lid') {
+          const bossLeft = bossInsetX - bossRadius + 0.15;
+          const bossTop = bossInsetZ - bossRadius + 0.15;
+          if (ax > bossLeft && az > bossTop) {
+            ok = false;
+          }
+        }
+        if (innerCornerClearR > 0.3) {
+          const coreX = innerW / 2 - innerCornerClearR;
+          const coreZ = innerL / 2 - innerCornerClearR;
+          if (ax > coreX && az > coreZ) {
+            const dx = ax - coreX;
+            const dz = az - coreZ;
+            const limitR = Math.max(0.1, innerCornerClearR - minWallClear);
+            if (config.shapeProfile === 'chamfered_oct') {
+              const chamferIn = Math.max(0.1, cornerR - w * Math.SQRT2) - minWallClear;
+              if (dx + dz > chamferIn) ok = false;
+            } else if (Math.hypot(dx, dz) > limitR) {
+              ok = false;
+            }
+          }
+        }
+      }
+    }
+
+    let heightOk = true;
+    if (hasLid) {
+      const standoffH = config.includePcbStandoffs ? config.standoffHeightMm : 0.5;
+      const frontZLocal = fp.zMm + fp.halfL - bounds.centerZMm;
+      const tSlope = Math.max(0, Math.min(1, (frontZLocal + innerL / 2) / Math.max(1, innerL)));
+      const localRoofH = backH - tSlope * (backH - frontH);
+      const lipDrop = config.style !== 'screw_lid' && config.style !== 'sloped_console' ? Math.min(2.5, lipH * 0.45) : 0;
+      if (fp.heightMm + standoffH > localRoofH - lipDrop + 0.35) {
+        heightOk = false;
+      }
+    }
+
+    return { ok, heightOk };
+  };
+
+  // Check if ESP32 board protrudes beyond enclosure walls, rounded corners, bosses, or roof
+  if (boardPresent) {
+    const espFp = getEsp32Footprint(boardPose);
+    const check = isFootprintInsideCase(espFp);
+    if (!check.ok || !check.heightOk) {
+      warnings.push(
+        !check.ok
+          ? 'ESP32 board extends outside current enclosure inner walls or corners — widen or shift offset.'
+          : 'ESP32 board height touches the enclosure lid — increase Inner Height.',
+      );
+    }
   }
 
   // 4. Printable Mounts & Hardware Brackets
@@ -1115,40 +1233,52 @@ export function buildEnclosureGeometries(
       }
     }
 
-    if (config.autoComponentCutouts) {
-      for (const comp of components) {
-        const spec = COMPONENT_CATALOG[comp.type];
-        if (spec.category === 'prop' || !spec.cutoutHint) continue;
+    for (const comp of components) {
+      const spec = COMPONENT_CATALOG[comp.type];
+      if (spec.category === 'prop') continue;
+      const compFp = getComponentFootprint(comp);
+      const fpCheck = isFootprintInsideCase(compFp);
+      if (!fpCheck.ok) {
+        warnings.push(`${comp.label} extends close to or outside the enclosure wall/corner.`);
+      } else if (!fpCheck.heightOk) {
+        warnings.push(`${comp.label} is taller than the enclosure cavity at its position.`);
+      }
 
-        const lx = comp.xMm - bounds.centerXMm;
-        const lz = comp.zMm - bounds.centerZMm;
-        const sx = lx;
-        const sy = -lz / (Math.cos(bounds.lidTiltRad) || 1);
+      if (!config.autoComponentCutouts || !spec.cutoutHint) continue;
 
-        if (Math.abs(sx) > innerW / 2 - 2 || Math.abs(sy) > lidLen / 2 - w - 2) {
-          warnings.push(`${comp.label} extends close to or outside the enclosure wall.`);
-          continue;
+      const lx = comp.xMm - bounds.centerXMm;
+      const lz = comp.zMm - bounds.centerZMm;
+      const sx = lx;
+      const sy = -lz / (Math.cos(bounds.lidTiltRad) || 1);
+
+      if (!fpCheck.ok || Math.abs(sx) > innerW / 2 - 2 || Math.abs(sy) > lidLen / 2 - w - 2) {
+        continue;
+      }
+
+      if (spec.cutoutHint.shape === 'circle') {
+        const r = (spec.cutoutHint.diameterMm ?? 6) / 2 + 0.35;
+        lidShape.holes.push(makeCirclePath(sx, sy, r));
+        occupiedZones.push({ x: sx, y: sy, w: r * 2 + 3, h: r * 2 + 3 });
+      } else if (spec.cutoutHint.shape === 'rect') {
+        const rotRad = (-comp.rotationDeg * Math.PI) / 180;
+        const cw = spec.cutoutHint.widthMm + 0.6;
+        const ch = spec.cutoutHint.lengthMm + 0.6;
+        const c = Math.abs(Math.cos(rotRad));
+        const s = Math.abs(Math.sin(rotRad));
+        const aabbW = cw * c + ch * s;
+        const aabbH = cw * s + ch * c;
+        if (Math.abs(sx) + aabbW / 2 <= innerW / 2 - 0.8 && Math.abs(sy) + aabbH / 2 <= lidLen / 2 - w - 0.8) {
+          lidShape.holes.push(makeRotatedRectPath(sx, sy, cw, ch, rotRad, 0.9));
+          occupiedZones.push({ x: sx, y: sy, w: aabbW + 3, h: aabbH + 3 });
         }
-
-        if (spec.cutoutHint.shape === 'circle') {
-          const r = (spec.cutoutHint.diameterMm ?? 6) / 2 + 0.35;
-          lidShape.holes.push(makeCirclePath(sx, sy, r));
-          occupiedZones.push({ x: sx, y: sy, w: r * 2 + 3, h: r * 2 + 3 });
-        } else if (spec.cutoutHint.shape === 'rect') {
-          const is90 = Math.round(comp.rotationDeg / 90) % 2 !== 0;
-          const cw = (is90 ? spec.cutoutHint.lengthMm : spec.cutoutHint.widthMm) + 0.6;
-          const ch = (is90 ? spec.cutoutHint.widthMm : spec.cutoutHint.lengthMm) + 0.6;
-          lidShape.holes.push(makeRectPath(sx, sy, cw, ch, 1.0));
-          occupiedZones.push({ x: sx, y: sy, w: cw + 3, h: ch + 3 });
-        } else if (spec.cutoutHint.shape === 'dual_circle') {
-          const rad = (comp.rotationDeg * Math.PI) / 180;
-          const dx = Math.cos(rad) * 13;
-          const dy = -Math.sin(rad) * 13;
-          const r = (spec.cutoutHint.diameterMm ?? 16.4) / 2;
-          lidShape.holes.push(makeCirclePath(sx - dx, sy - dy, r));
-          lidShape.holes.push(makeCirclePath(sx + dx, sy + dy, r));
-          occupiedZones.push({ x: sx, y: sy, w: 46, h: 22 });
-        }
+      } else if (spec.cutoutHint.shape === 'dual_circle') {
+        const rad = (comp.rotationDeg * Math.PI) / 180;
+        const dx = Math.cos(rad) * 13;
+        const dy = -Math.sin(rad) * 13;
+        const r = (spec.cutoutHint.diameterMm ?? 16.4) / 2;
+        lidShape.holes.push(makeCirclePath(sx - dx, sy - dy, r));
+        lidShape.holes.push(makeCirclePath(sx + dx, sy + dy, r));
+        occupiedZones.push({ x: sx, y: sy, w: 46, h: 22 });
       }
     }
 

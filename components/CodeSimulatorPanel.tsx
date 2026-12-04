@@ -88,6 +88,8 @@ export default function CodeSimulatorPanel({
           (c) =>
             c.type !== 'breadboard' &&
             c.type !== 'battery18650' &&
+            c.type !== 'tp4056_charger' &&
+            c.type !== 'buck_converter' &&
             !isPropComponent(c.type),
         )
         .map((c) => buildComponentQuickSnippet(c, components, extraWires)),
@@ -95,12 +97,15 @@ export default function CodeSimulatorPanel({
   );
 
   const hasDht = components.some((c) => c.type === 'dht22');
+  const hasSoilMoisture = components.some((c) => c.type === 'soil_moisture');
   const hasUltrasonic = components.some((c) => c.type === 'hcsr04');
   const hasLdr = components.some((c) => c.type === 'ldr');
+  const hasSolarPanel = components.some((c) => c.type === 'solar_panel');
   const hasPir = components.some((c) => c.type === 'pir');
   const hasRadar = components.some((c) => c.type === 'radar');
   const hasWaterTank = components.some((c) => c.type === 'prop_water_tank');
   const hasWaterPump = components.some((c) => c.type === 'water_pump');
+  const hasWaterLevel = components.some((c) => c.type === 'water_level_sensor');
   const hasLcd = components.some((c) => c.type === 'lcd1602');
   const hasMicroSd = components.some((c) => c.type === 'microsd');
   const hasBuzzer = components.some((c) => c.type === 'buzzer');
@@ -108,12 +113,15 @@ export default function CodeSimulatorPanel({
   const buttons = components.filter((c) => c.type === 'button');
   const hasInteractiveInputs =
     hasDht ||
+    hasSoilMoisture ||
     hasUltrasonic ||
     hasLdr ||
+    hasSolarPanel ||
     hasPir ||
     hasRadar ||
     hasWaterTank ||
     hasWaterPump ||
+    hasWaterLevel ||
     pots.length > 0 ||
     buttons.length > 0;
 
@@ -486,7 +494,7 @@ export default function CodeSimulatorPanel({
             </div>
           )}
 
-          {(hasWaterTank || hasWaterPump) && (
+          {(hasWaterTank || hasWaterPump || hasWaterLevel) && (
             <div className="space-y-1.5 rounded-lg border border-sky-200/80 bg-sky-50/50 p-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-sky-900">
@@ -494,6 +502,14 @@ export default function CodeSimulatorPanel({
                   <span>{lang === 'th' ? 'ระดับน้ำในถัง' : 'Tank Water Level'}</span>
                 </span>
                 <div className="flex items-center gap-1.5">
+                  {simState.tankOverflow && (
+                    <span
+                      data-testid="tank-overflow-badge"
+                      className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[10px] font-mono font-bold"
+                    >
+                      {lang === 'th' ? 'น้ำล้น!' : 'OVERFLOW'}
+                    </span>
+                  )}
                   {simState.pumpActive && (
                     <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono font-bold">
                       PUMP ON{typeof simState.pumpFlowLph === 'number' && simState.pumpFlowLph > 0 ? ` · ${simState.pumpFlowLph} L/h` : ''}
@@ -656,7 +672,29 @@ export default function CodeSimulatorPanel({
             </label>
           )}
 
-          {hasLdr && (
+          {hasSoilMoisture && !hasDht && (
+            <label className="block space-y-1">
+              <div className="flex justify-between text-xs">
+                <span className="text-stone-600">{lang === 'th' ? 'ความชื้นในดิน' : 'Soil Moisture'}</span>
+                <span className="font-mono tabular-nums font-semibold">
+                  {envInputs.humidityPct}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={5}
+                max={99}
+                step={1}
+                value={envInputs.humidityPct}
+                onChange={(e) =>
+                  onUpdateEnvInputs((p) => ({ ...p, humidityPct: Number(e.target.value) }))
+                }
+                className="w-full accent-[#EA580C]"
+              />
+            </label>
+          )}
+
+          {(hasLdr || hasSolarPanel) && (
             <label className="block space-y-1">
               <div className="flex justify-between text-xs">
                 <span className="text-stone-600">{t.lightLux}</span>

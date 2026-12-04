@@ -834,6 +834,135 @@ export function describeComponentCallout(
         accentColor: '#7C3AED',
       };
     }
+    case 'mosfet_driver': {
+      const sig = g('sig');
+      return {
+        badge: 'DRIVER · IRLZ44N MOSFET',
+        title,
+        subtitle:
+          sig !== null
+            ? `SIG (Gate) -> D${sig} (GPIO ${sig}) · เชื่อม LOAD ไปยังปั๊ม/มอเตอร์`
+            : notWired,
+        codeHint:
+          sig !== null
+            ? `digitalWrite(${sig}, HIGH); // เปิด Gate MOSFET ขับปั๊ม/มอเตอร์`
+            : `// ต่อ SIG เข้า GPIO และต่อ LOAD เข้าขั้วควบคุมโหลด`,
+        accentColor: '#EA580C',
+      };
+    }
+    case 'npn_transistor': {
+      const base = g('base');
+      return {
+        badge: 'SWITCH · 2N2222 NPN BJT',
+        title,
+        subtitle:
+          base !== null
+            ? `BASE -> D${base} (GPIO ${base}) · Collector ขับโหลดกระแสต่ำ-กลาง`
+            : notWired,
+        codeHint:
+          base !== null
+            ? `digitalWrite(${base}, HIGH); // อิ่มตัวขา Base ขับโหลด`
+            : `// ต่อ BASE เข้า GPIO และ Collector เข้าโหลด`,
+        accentColor: '#2563EB',
+      };
+    }
+    case 'motor_driver': {
+      const ena = g('ena');
+      const in1 = g('in1');
+      const in2 = g('in2');
+      return {
+        badge: 'DRIVER · L298N H-BRIDGE',
+        title,
+        subtitle: `ENA->${fmtGpio('ena', '—')} · IN1->${fmtGpio('in1', '—')} · IN2->${fmtGpio('in2', '—')}`,
+        codeHint:
+          in1 !== null || ena !== null
+            ? `digitalWrite(${in1 ?? 26}, HIGH); analogWrite(${ena ?? 25}, 220);`
+            : `// ต่อ ENA (D25), IN1 (D26), IN2 (D27) และต่อ OUT A เข้ามอเตอร์/ปั๊ม`,
+        accentColor: '#DC2626',
+      };
+    }
+    case 'water_level_sensor': {
+      const ao = g('ao');
+      const d = g('do');
+      return {
+        badge: 'SENSOR · WATER LEVEL LM393',
+        title,
+        subtitle: `AO->${fmtGpio('ao', '—')} · DO->${fmtGpio('do', '—')}`,
+        codeHint:
+          ao !== null
+            ? `int lvlPct = map(analogRead(${ao}), 0, 4095, 0, 100);`
+            : d !== null
+              ? `bool highWater = digitalRead(${d}) == HIGH;`
+              : `// ต่อ AO เข้า D34 (ADC) เพื่ออ่านระดับน้ำในถังแบบเรียลไทม์`,
+        accentColor: '#0284C7',
+      };
+    }
+    case 'soil_moisture': {
+      const ao = g('ao');
+      return {
+        badge: 'SENSOR · CAPACITIVE SOIL',
+        title,
+        subtitle: ao !== null ? `AOUT -> D${ao} (GPIO ${ao})` : notWired,
+        codeHint:
+          ao !== null
+            ? `int raw = analogRead(${ao}); // ค่าต่ำ = ดินชื้น`
+            : `// ต่อ AOUT เข้าขา ADC เช่น D34`,
+        accentColor: '#16A34A',
+      };
+    }
+    case 'ina219': {
+      const sda = g('sda');
+      const scl = g('scl');
+      return {
+        badge: 'SENSOR · INA219 I2C POWER',
+        title,
+        subtitle: `SDA->${sda ?? '—'} · SCL->${scl ?? '—'} (I2C 0x40)`,
+        codeHint: `float busV = ina219.getBusVoltage_V(); float mA = ina219.getCurrent_mA();`,
+        accentColor: '#0284C7',
+      };
+    }
+    case 'solar_panel': {
+      const sense = g('sense');
+      return {
+        badge: 'SOLAR · 6V PV CELL',
+        title,
+        subtitle:
+          sense !== null
+            ? `VSENSE -> D${sense} (GPIO ${sense}) · V+ จ่ายไฟ 6V`
+            : lang === 'th'
+              ? 'แผงโซลาร์เซลล์ 6V · ต่อ V+ เข้า TP4056 IN+ และ VSENSE เข้า ADC'
+              : '6V PV cell · wire V+ to TP4056 IN+ and VSENSE to ADC',
+        codeHint:
+          sense !== null
+            ? `int sunAdc = analogRead(${sense}); // แรงดันแสงแดดโซลาร์เซลล์`
+            : `// ต่อ VSENSE (D35) เพื่ออ่านความเข้มแสงแดดจริง`,
+        accentColor: '#0F766E',
+      };
+    }
+    case 'tp4056_charger': {
+      return {
+        badge: 'POWER · TP4056 CHARGER',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'โมดูลชาร์จ Li-Ion 1A (DW01A) · รับไฟ 5V/Solar -> แบต 18650 -> ESP32'
+            : '1A Li-Ion charger + protection · Solar/USB IN+ -> Battery B+ -> OUT+',
+        codeHint: '// Hardware charger & battery protection (no GPIO required)',
+        accentColor: '#0284C7',
+      };
+    }
+    case 'buck_converter': {
+      return {
+        badge: 'POWER · LM2596 5V BUCK',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'โมดูลลดแรงดัน DC-DC 3A จ่าย 5V เสถียรให้เซอร์โวและมอเตอร์'
+            : '3A Step-Down DC-DC regulator supplying clean 5V to motors/servos',
+        codeHint: '// Hardware 5V step-down power regulator (no GPIO required)',
+        accentColor: '#2563EB',
+      };
+    }
   }
 }
 
@@ -1269,6 +1398,120 @@ export function buildComponentQuickSnippet(
         isWired: wiredCount > 0,
         varDecl: `// Board: ${comp.label} (${COMPONENT_CATALOG[comp.type].specTag ?? 'MCU'})`,
         snippet: `// ${comp.label} — connect UART (TX/RX) or I2C (SDA/SCL) to exchange data with ESP32.\nSerial2.begin(115200, SERIAL_8N1, 16, 17);`,
+      };
+    }
+    case 'mosfet_driver': {
+      const p = g('sig');
+      const pin = p ?? 26;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int MOSFET_GATE_PIN = ${pin};`,
+        snippet: `// ${comp.label} (Gate D${pin})\nconst int MOSFET_GATE_PIN = ${pin};\n// In setup(): pinMode(MOSFET_GATE_PIN, OUTPUT);\n// In loop():  digitalWrite(MOSFET_GATE_PIN, HIGH); // Drive load`,
+      };
+    }
+    case 'npn_transistor': {
+      const p = g('base');
+      const pin = p ?? 25;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int NPN_BASE_PIN = ${pin};`,
+        snippet: `// ${comp.label} (Base D${pin})\nconst int NPN_BASE_PIN = ${pin};\n// In setup(): pinMode(NPN_BASE_PIN, OUTPUT);\n// In loop():  digitalWrite(NPN_BASE_PIN, HIGH);`,
+      };
+    }
+    case 'motor_driver': {
+      const ena = g('ena');
+      const in1 = g('in1');
+      const ePin = ena ?? 25;
+      const i1Pin = in1 ?? 26;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: in1 !== null ? `D${in1}` : 'unwired',
+        isWired: in1 !== null || ena !== null,
+        varDecl: `const int L298N_ENA = ${ePin}, L298N_IN1 = ${i1Pin};`,
+        snippet: `// ${comp.label} (ENA D${ePin}, IN1 D${i1Pin})\nconst int L298N_ENA = ${ePin};\nconst int L298N_IN1 = ${i1Pin};\n// In loop(): digitalWrite(L298N_IN1, HIGH); analogWrite(L298N_ENA, 220);`,
+      };
+    }
+    case 'water_level_sensor': {
+      const p = g('ao');
+      const pin = p ?? 34;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int WATER_LVL_PIN = ${pin};`,
+        snippet: `// ${comp.label} (AO D${pin})\nconst int WATER_LVL_PIN = ${pin};\n// In loop(): int lvlPct = map(analogRead(WATER_LVL_PIN), 0, 4095, 0, 100);`,
+      };
+    }
+    case 'soil_moisture': {
+      const p = g('ao');
+      const pin = p ?? 34;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int SOIL_PIN = ${pin};`,
+        snippet: `// ${comp.label} (AOUT D${pin})\nconst int SOIL_PIN = ${pin};\n// In loop(): int soilAdc = analogRead(SOIL_PIN);`,
+      };
+    }
+    case 'ina219': {
+      const ok = g('sda') === 21 && g('scl') === 22;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: ok ? 'I2C D21/22' : 'check I2C',
+        isWired: ok,
+        varDecl: 'Adafruit_INA219 ina219;',
+        snippet: `// ${comp.label} (I2C SDA=21, SCL=22)\nAdafruit_INA219 ina219;\n// In setup(): ina219.begin();\n// In loop():  float v = ina219.getBusVoltage_V(); float ma = ina219.getCurrent_mA();`,
+      };
+    }
+    case 'solar_panel': {
+      const p = g('sense');
+      const pin = p ?? 35;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : '6V PV',
+        isWired: p !== null,
+        varDecl: `const int SOLAR_SENSE_PIN = ${pin};`,
+        snippet: `// ${comp.label} (VSENSE D${pin})\nconst int SOLAR_SENSE_PIN = ${pin};\n// In loop(): int solarAdc = analogRead(SOLAR_SENSE_PIN);`,
+      };
+    }
+    case 'tp4056_charger': {
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: 'Charger',
+        isWired: true,
+        varDecl: '// TP4056 1A Li-Ion Charger + DW01A Protection',
+        snippet: '// TP4056 handles solar/USB battery charging in hardware.',
+      };
+    }
+    case 'buck_converter': {
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: '5V Reg',
+        isWired: true,
+        varDecl: '// LM2596 5V 3A Step-Down Buck Converter',
+        snippet: '// LM2596 supplies regulated 5V in hardware.',
       };
     }
   }

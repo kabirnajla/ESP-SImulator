@@ -38,6 +38,9 @@ import {
   Car,
   GlassWater,
   RotateCcw,
+  Zap,
+  Gauge,
+  Activity,
 } from 'lucide-react';
 import { COMPONENT_CATALOG, SELECTABLE_GPIO_PINS } from '@/lib/esp32Pinout';
 import type { UiCopy } from '@/lib/i18n/index';
@@ -221,6 +224,23 @@ function getPartVisualBadge(type: ComponentType): {
       return { icon: Car, bg: 'bg-blue-50 border-blue-200', fg: 'text-blue-700' };
     case 'prop_water_tank':
       return { icon: GlassWater, bg: 'bg-cyan-50 border-cyan-200', fg: 'text-cyan-700' };
+    case 'mosfet_driver':
+    case 'npn_transistor':
+      return { icon: Zap, bg: 'bg-amber-50 border-amber-200', fg: 'text-amber-700' };
+    case 'motor_driver':
+      return { icon: Cog, bg: 'bg-red-50 border-red-200', fg: 'text-red-700' };
+    case 'water_level_sensor':
+      return { icon: Droplets, bg: 'bg-sky-50 border-sky-200', fg: 'text-sky-700' };
+    case 'soil_moisture':
+      return { icon: Waves, bg: 'bg-emerald-50 border-emerald-200', fg: 'text-emerald-700' };
+    case 'ina219':
+      return { icon: Activity, bg: 'bg-blue-50 border-blue-200', fg: 'text-blue-700' };
+    case 'solar_panel':
+      return { icon: Sun, bg: 'bg-teal-50 border-teal-200', fg: 'text-teal-700' };
+    case 'tp4056_charger':
+      return { icon: BatteryCharging, bg: 'bg-sky-50 border-sky-200', fg: 'text-sky-700' };
+    case 'buck_converter':
+      return { icon: Gauge, bg: 'bg-indigo-50 border-indigo-200', fg: 'text-indigo-700' };
   }
 }
 

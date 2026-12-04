@@ -29,10 +29,19 @@ export type ComponentType =
   | 'buzzer'
   | 'neopixel'
   | 'relay'
+  | 'mosfet_driver'
+  | 'npn_transistor'
+  | 'motor_driver'
   | 'ldr'
   | 'pir'
+  | 'water_level_sensor'
+  | 'soil_moisture'
+  | 'ina219'
   | 'microsd'
   | 'battery18650'
+  | 'solar_panel'
+  | 'tp4056_charger'
+  | 'buck_converter'
   | 'prop_box'
   | 'prop_car'
   | 'prop_water_tank';
@@ -272,6 +281,7 @@ export interface SimulationState {
   waterLevelPct?: number;
   pumpActive?: boolean;
   pumpFlowLph?: number;
+  tankOverflow?: boolean;
   error: string | null;
 }
 

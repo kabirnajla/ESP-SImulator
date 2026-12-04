@@ -16,7 +16,15 @@ import {
   findBreadboardSocket,
   findNearestBreadboardSocket,
 } from './esp32Pinout';
-import { buildEsp32BoardGroup, buildComponentVisual } from './esp32Model';
+import {
+  buildCircuitWireObstacles,
+  buildComponentVisual,
+  buildEsp32BoardGroup,
+  buildJumperWireMesh,
+  buildWireCurve,
+  DUPONT_PLUG_H,
+  setQuaternionFromUnitVectorsSafe,
+} from './esp32Model';
 import { getMcuBoardPinout } from './boardPinouts';
 import { buildMcuBoardVisual, isMcuBoardType } from './boardModels';
 import {
@@ -25,6 +33,7 @@ import {
 } from './boardSubpartCatalog';
 import {
   clampEnclosureConfigToHardware,
+  clampInsideEnclosure,
   compute3DSpatialSensorReadings,
   computeRequiredInnerHeightMm,
   connectAnyWire,
@@ -64,7 +73,7 @@ import {
   insertAtCursor,
   smartInsertIntoSketch,
 } from './codeGenerator';
-import { STARTER_PRESETS } from './templates';
+import { DEFAULT_FREEFORM_CODE, mergeTemplateIntoWorkspace, STARTER_PRESETS } from './templates';
 import { EnclosureConfig, EnvironmentInputs, PlacedComponent, WireConnection } from './types';
 
 const defaultEnv: EnvironmentInputs = {
@@ -1017,6 +1026,20 @@ test('compute3DSpatialSensorReadings couples upright Radar and HC-SR04 live to 3
 test('smart-water-pump and robot-arm-radar starter presets simulate cleanly with pump filling & robotic arm actuation', () => {
   const pumpPreset = STARTER_PRESETS.find((p) => p.id === 'smart-water-pump');
   assert.ok(pumpPreset, 'smart-water-pump preset must exist');
+  assert.ok(
+    pumpPreset.components.some((c) => c.type === 'mosfet_driver'),
+    'smart-water-pump must use a MOSFET driver stage',
+  );
+  assert.ok(
+    pumpPreset.components.some((c) => c.type === 'water_level_sensor'),
+    'smart-water-pump must use a liquid water level sensor',
+  );
+  assert.equal(
+    resolveEffectiveGpio('pump-1', 'in', pumpPreset.components, pumpPreset.extraWires ?? []),
+    26,
+    'pump-1 IN pin must resolve GPIO 26 through mosfet-pump',
+  );
+
   const pumpEnv: EnvironmentInputs = { ...defaultEnv, distanceCm: 25, waterLevelPct: 20 };
   const rtPump = createSimulatorRuntime(
     pumpPreset.code,
@@ -1024,13 +1047,13 @@ test('smart-water-pump and robot-arm-radar starter presets simulate cleanly with
     pumpEnv,
     pumpPreset.extraWires ?? [],
   );
-  // Step enough time for loop() to drive pump HIGH and fill water tank
+  // Step enough time for loop() to drive MOSFET HIGH -> pump fills water tank
   let sPump = stepSimulation(rtPump, 100, pumpEnv);
   for (let i = 0; i < 6; i++) {
     sPump = stepSimulation(rtPump, 250, pumpEnv);
   }
   assert.equal(sPump.error, null, `smart-water-pump error: ${sPump.error}`);
-  assert.equal(sPump.pumpActive, true, 'Water pump should be active');
+  assert.equal(sPump.pumpActive, true, 'Water pump should be active via MOSFET driver');
   assert.ok((sPump.waterLevelPct ?? 0) > 25, `Water level should rise above 20%, got ${sPump.waterLevelPct}`);
 
   const armPreset = STARTER_PRESETS.find((p) => p.id === 'robot-arm-radar');
@@ -1128,9 +1151,9 @@ test('all 11 new Raspberry Pi / Arduino / ESP32-S3 / C3 / STM32 / micro:bit 3D b
     visual.dispose();
   }
 
-  // Verify entire 33-part catalog has clean Thai & English copy
+  // Verify entire 42-part catalog has clean Thai & English copy
   const allTypes = Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>;
-  assert.equal(allTypes.length, 33, `Expected 33 total catalog parts, got ${allTypes.length}`);
+  assert.equal(allTypes.length, 42, `Expected 42 total catalog parts, got ${allTypes.length}`);
   for (const t of allTypes) {
     assert.ok(COMPONENT_CATALOG[t].descTh.length > 8, `Missing descTh on ${t}`);
     assert.ok(COMPONENT_CATALOG[t].descEn.length > 8, `Missing descEn on ${t}`);
@@ -1368,9 +1391,323 @@ test('open workbench expands past 110mm, exposes secondary ICSP/PoE/SWD/relay pi
   }
 });
 
+test('DuPont sleeves fully cover male header shafts and rotated wires exit collinearly along pin normals', () => {
+  // 1. DuPont sleeve height (6.5mm) exceeds pointed male pin protrusion (5.88mm) on boards
+  assert.ok(DUPONT_PLUG_H >= 6.4, `Expected DUPONT_PLUG_H >= 6.4mm, got ${DUPONT_PLUG_H}`);
 
+  // 2. Antipodal 180-degree rotation normal produces a valid orthonormal quaternion
+  const q180 = new THREE.Quaternion();
+  setQuaternionFromUnitVectorsSafe(q180, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, -1, 0));
+  const rotatedUp = new THREE.Vector3(0, 1, 0).applyQuaternion(q180);
+  assert.ok(Math.abs(rotatedUp.y + 1) < 1e-5, `Expected rotated +Y to equal -Y, got ${rotatedUp.y}`);
 
+  // 3. Wire curve tangents exit strictly along rotated pin normals (e.g. sideways 90deg & inverted 180deg)
+  const pStart = new THREE.Vector3(0, 12, 0);
+  const pEnd = new THREE.Vector3(45, 18, 20);
+  const nSide = new THREE.Vector3(1, 0, 0);
+  const nDown = new THREE.Vector3(0, -1, 0);
+  const curve = buildWireCurve(pStart, pEnd, nSide, nDown);
+  assert.ok(curve.v0 && curve.v1 && curve.v2 && curve.v3);
+  const exitTangent = curve.v1.clone().sub(curve.v0).normalize();
+  const entryTangent = curve.v3.clone().sub(curve.v2).normalize();
+  assert.ok(exitTangent.dot(nSide) > 0.99, `Wire start tangent must align with rotated normal, dot=${exitTangent.dot(nSide)}`);
+  assert.ok(entryTangent.dot(nDown.clone().negate()) > 0.95, `Wire end tangent must arrive along inverted normal`);
 
+  // 4. Jumper wire mesh builds cleanly for male/female/pad combinations and disposes cleanly
+  const wireHandle = buildJumperWireMesh(pStart, pEnd, '#ea580c', undefined, {
+    startNormal: nSide,
+    endNormal: nDown,
+    startKind: 'male',
+    endKind: 'female',
+  });
+  assert.equal(wireHandle.mesh.children.length, 4);
+  wireHandle.dispose();
+});
 
+test('realistic pump hydraulics, Torricelli drain law, overflow flag, overhead meniscus raycast, and template merging work end-to-end', () => {
+  const pumpCode = `
+    void setup() { pinMode(26, OUTPUT); }
+    void loop() { digitalWrite(26, HIGH); delay(200); }
+  `;
 
+  // 1. Tipped upside-down pump (rotXDeg = 180) must NOT fill the water tank
+  const tippedPump: PlacedComponent = {
+    id: 'pump-tip',
+    type: 'water_pump',
+    label: 'Tipped Pump',
+    xMm: 18,
+    zMm: -27,
+    yMm: 0,
+    rotationDeg: 0,
+    rotXDeg: 180,
+    pinMap: { in: 'D26' },
+  };
+  const tank: PlacedComponent = {
+    id: 'tank-phys',
+    type: 'prop_water_tank',
+    label: 'Water Tank',
+    xMm: 18,
+    zMm: 12,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+  const envStart: EnvironmentInputs = { ...defaultEnv, waterLevelPct: 30 };
+  const rtTipped = createSimulatorRuntime(pumpCode, [tippedPump, tank], envStart);
+  const sTipped = stepSimulation(rtTipped, 1000, envStart);
+  assert.equal(sTipped.waterLevelPct, 30, 'Upside-down pump must not fill tank');
 
+  // 2. Torricelli drain rate scales with sqrt(height): drains faster when 85% full than when 15% full
+  const drainEnvHigh: EnvironmentInputs = { ...defaultEnv, waterLevelPct: 85, drainValveOpen: true };
+  const rtDrainHigh = createSimulatorRuntime('void setup(){} void loop(){ delay(100); }', [tank], drainEnvHigh);
+  const sDrainHigh = stepSimulation(rtDrainHigh, 1000, drainEnvHigh);
+  const dropHigh = 85 - (sDrainHigh.waterLevelPct ?? 85);
+
+  const drainEnvLow: EnvironmentInputs = { ...defaultEnv, waterLevelPct: 15, drainValveOpen: true };
+  const rtDrainLow = createSimulatorRuntime('void setup(){} void loop(){ delay(100); }', [tank], drainEnvLow);
+  const sDrainLow = stepSimulation(rtDrainLow, 1000, drainEnvLow);
+  const dropLow = 15 - (sDrainLow.waterLevelPct ?? 15);
+  assert.ok(dropHigh > dropLow * 1.8, `Expected Torricelli drain at 85% (${dropHigh.toFixed(2)}%) >> 15% (${dropLow.toFixed(2)}%)`);
+
+  // 3. Overflow flag triggers when pumping into an already-full tank
+  const uprightPump: PlacedComponent = { ...tippedPump, rotXDeg: 0 };
+  const overflowEnv: EnvironmentInputs = { ...defaultEnv, waterLevelPct: 100 };
+  const rtOverflow = createSimulatorRuntime(pumpCode, [uprightPump, tank], overflowEnv);
+  stepSimulation(rtOverflow, 250, overflowEnv);
+  const sOverflow = stepSimulation(rtOverflow, 250, overflowEnv);
+  assert.equal(sOverflow.tankOverflow, true, 'Expected tankOverflow=true when pumping into 100% tank');
+
+  // 4. Overhead angled HC-SR04 reads live water meniscus depth (cm decreases as waterLevelPct rises)
+  const overheadTankRig: PlacedComponent[] = [
+    tank,
+    {
+      id: 'ultra-overhead-test',
+      type: 'hcsr04',
+      label: 'HC-SR04 (Overhead)',
+      xMm: 18,
+      zMm: 42,
+      yMm: 34,
+      rotationDeg: 180,
+      rotXDeg: 138,
+      standVertical: false,
+      pinMap: { vcc: 'VIN', trig: 'D5', echo: 'D18', gnd: 'GND' },
+    },
+  ];
+  const readLow = compute3DSpatialSensorReadings(overheadTankRig, 10);
+  const readHigh = compute3DSpatialSensorReadings(overheadTankRig, 90);
+  assert.ok(readLow.ultrasonicCm !== null && readHigh.ultrasonicCm !== null);
+  assert.ok(
+    readLow.ultrasonicCm! > readHigh.ultrasonicCm! + 8,
+    `Expected overhead ultrasonic cm to shrink as tank fills (10%=${readLow.ultrasonicCm}cm, 90%=${readHigh.ultrasonicCm}cm)`,
+  );
+
+  // 5. Merging a template into clean freeform workbench adopts preset code & adds hardware without colliding
+  const firstPreset = STARTER_PRESETS[1];
+  const mergedFromBlank = mergeTemplateIntoWorkspace({
+    preset: firstPreset,
+    existingBoardPose: { xMm: 0, zMm: 0, rotationDeg: 0 },
+    existingBoardPresent: true,
+    existingComponents: [],
+    existingExtraWires: [],
+    existingCode: DEFAULT_FREEFORM_CODE,
+  });
+  assert.equal(mergedFromBlank.addedComponentIds.length, firstPreset.components.length);
+  assert.equal(mergedFromBlank.code, firstPreset.code);
+
+  const secondPreset = STARTER_PRESETS[2];
+  const mergedOntoExisting = mergeTemplateIntoWorkspace({
+    preset: secondPreset,
+    existingBoardPose: { xMm: 0, zMm: 0, rotationDeg: 0 },
+    existingBoardPresent: true,
+    existingComponents: mergedFromBlank.components,
+    existingExtraWires: mergedFromBlank.extraWires,
+    existingCode: mergedFromBlank.code,
+  });
+  assert.ok(mergedOntoExisting.code.includes(secondPreset.titleEn));
+});
+
+test('all 7 starter presets have zero overlapping footprints, solar-servo-tracker runs cleanly, and 9 new components build/simulate', () => {
+  // 1. Every starter preset must have zero footprint overlap between any two placed objects
+  for (const preset of STARTER_PRESETS) {
+    const fps = [
+      getEsp32Footprint(preset.boardPose),
+      ...preset.components.map((c) => getComponentFootprint(c)),
+    ];
+    for (let i = 0; i < fps.length; i++) {
+      for (let j = i + 1; j < fps.length; j++) {
+        assert.equal(
+          footprintsOverlap(fps[i], fps[j], 0.5),
+          false,
+          `Preset ${preset.id} has overlap between ${fps[i].id} and ${fps[j].id}`,
+        );
+      }
+    }
+  }
+
+  // 2. Solar-servo-tracker executes PV + LDR + Servo + OLED cleanly
+  const solarPreset = STARTER_PRESETS.find((p) => p.id === 'solar-servo-tracker');
+  assert.ok(solarPreset, 'solar-servo-tracker preset must exist');
+  const brightEnv: EnvironmentInputs = { ...defaultEnv, lightLux: 920 };
+  const rtSolar = createSimulatorRuntime(
+    solarPreset.code,
+    solarPreset.components,
+    brightEnv,
+    solarPreset.extraWires ?? [],
+  );
+  const sSolar = stepSimulation(rtSolar, 220, brightEnv);
+  assert.equal(sSolar.error, null, `solar-servo-tracker error: ${sSolar.error}`);
+  assert.ok((sSolar.servoAngles[13] ?? 0) > 130, `Expected solar tracking angle > 130°, got ${sSolar.servoAngles[13]}`);
+  assert.ok(sSolar.oledCommands.length > 0, 'Expected OLED draw commands from solar tracker');
+
+  // 3. All 9 newly added catalog components construct and dispose 3D visuals cleanly
+  const newTypes = [
+    'mosfet_driver',
+    'npn_transistor',
+    'motor_driver',
+    'water_level_sensor',
+    'soil_moisture',
+    'ina219',
+    'solar_panel',
+    'tp4056_charger',
+    'buck_converter',
+  ] as const;
+
+  for (const type of newTypes) {
+    assert.ok(COMPONENT_CATALOG[type], `Catalog missing ${type}`);
+    const stub: PlacedComponent = {
+      id: `test-${type}`,
+      type,
+      label: type,
+      xMm: 0,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    };
+    const handle = buildComponentVisual(stub);
+    assert.ok(handle.group.children.length > 0, `${type} mesh should contain children`);
+    handle.dispose();
+  }
+
+  // 4. Adafruit_INA219 & Capacitive soil_moisture simulate accurately
+  const inaSoilCode = `
+    #include <Adafruit_INA219.h>
+    Adafruit_INA219 ina219;
+    void setup() { Serial.begin(115200); ina219.begin(); }
+    void loop() {
+      float v = ina219.getBusVoltage_V();
+      float ma = ina219.getCurrent_mA();
+      int soil = analogRead(34);
+      Serial.println("V=" + String(v, 2) + " mA=" + String(ma, 0) + " SOIL=" + String(soil));
+      delay(200);
+    }
+  `;
+  const inaSoilComps: PlacedComponent[] = [
+    {
+      id: 'ina-t',
+      type: 'ina219',
+      label: 'INA219',
+      xMm: -20,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: { vcc: '3V3', gnd: 'GND', scl: 'D22', sda: 'D21' },
+    },
+    {
+      id: 'soil-t',
+      type: 'soil_moisture',
+      label: 'Soil',
+      xMm: 20,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: { vcc: '3V3', ao: 'D34', gnd: 'GND' },
+    },
+  ];
+  const dryEnv: EnvironmentInputs = { ...defaultEnv, humidityPct: 20, lightLux: 700 };
+  const rtIna = createSimulatorRuntime(inaSoilCode, inaSoilComps, dryEnv);
+  const sIna = stepSimulation(rtIna, 150, dryEnv);
+  assert.equal(sIna.error, null, `INA219/Soil error: ${sIna.error}`);
+  assert.ok(sIna.serialLogs.some((l) => l.text.includes('V=') && l.text.includes('SOIL=')));
+});
+
+test('wire obstacle avoidance clears intervening PCBs and enclosure corners/bosses/sloped lids keep hardware strictly contained', () => {
+  const boardPose = { xMm: 0, zMm: 0, rotationDeg: 0 };
+  const blocker: PlacedComponent = {
+    id: 'tall-relay',
+    type: 'motor_driver',
+    label: 'L298N',
+    xMm: 0,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+  const obstacles = buildCircuitWireObstacles(boardPose, false, [blocker]);
+  const curve = buildWireCurve(
+    new THREE.Vector3(-42, 6, 0),
+    new THREE.Vector3(42, 6, 0),
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(0, 1, 0),
+    obstacles,
+  );
+  const mid = curve.getPoint(0.5);
+  assert.ok(
+    mid.y >= 29 || Math.abs(mid.z) >= 24,
+    `Expected obstacle-routed wire midpoint to clear L298N height (y=${mid.y.toFixed(1)}, z=${mid.z.toFixed(1)})`,
+  );
+
+  // Corner & screw boss containment across pill_stadium, chamfered_oct, screw_lid, sloped_console
+  const cornerBoard = { xMm: 28, zMm: 34, rotationDeg: 25 };
+  const tallSensor: PlacedComponent = {
+    id: 'tall-radar',
+    type: 'radar',
+    label: 'Radar',
+    xMm: -28,
+    zMm: 28,
+    yMm: 0,
+    rotationDeg: 0,
+    standVertical: true,
+    pinMap: {},
+  };
+  for (const [style, shapeProfile] of [
+    ['snap_fit', 'pill_stadium'],
+    ['screw_lid', 'chamfered_oct'],
+    ['sloped_console', 'rounded_rect'],
+  ] as const) {
+    const patch = computeAutoFitEnclosurePatch(
+      cornerBoard,
+      [tallSensor],
+      { ...DEFAULT_ENCLOSURE_CONFIG, style, shapeProfile },
+      true,
+    );
+    const fitCfg: EnclosureConfig = clampEnclosureConfigToHardware(
+      { ...DEFAULT_ENCLOSURE_CONFIG, ...patch, style, shapeProfile },
+      cornerBoard,
+      true,
+      [tallSensor],
+    );
+    const built = buildEnclosureGeometries(fitCfg, [tallSensor], cornerBoard, true);
+    assert.equal(
+      built.warnings.filter((w) => w.includes('extends') || w.includes('taller')).length,
+      0,
+      `Expected zero enclosure protrusion warnings for ${style}/${shapeProfile}, got: ${built.warnings.join('; ')}`,
+    );
+    built.baseGeometry.dispose();
+    built.lidGeometry.dispose();
+    built.mountsGeometry.dispose();
+
+    // Clamping a corner-hugging drag stays inside inner profile
+    const clampedPt = clampInsideEnclosure(
+      fitCfg.offsetXMm + fitCfg.innerWidthMm / 2,
+      fitCfg.offsetZMm + fitCfg.innerLengthMm / 2,
+      10,
+      10,
+      fitCfg,
+    );
+    assert.ok(
+      Math.abs(clampedPt.xMm - fitCfg.offsetXMm) + 10 <= fitCfg.innerWidthMm / 2,
+      `Clamped X must remain inside enclosure for ${style}/${shapeProfile}`,
+    );
+  }
+});
