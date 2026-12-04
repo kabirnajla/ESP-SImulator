@@ -310,8 +310,8 @@ export function resolveNonOverlappingPose(opts: {
   }
 
   const clampBounds = (x: number, z: number) => {
-    const cx = Math.max(-110, Math.min(110, Math.round(x)));
-    const cz = Math.max(-110, Math.min(110, Math.round(z)));
+    const cx = Math.max(-1200, Math.min(1200, Math.round(x)));
+    const cz = Math.max(-1200, Math.min(1200, Math.round(z)));
     if (opts.enclosureConfig) {
       return clampInsideEnclosure(cx, cz, opts.halfW, opts.halfL, opts.enclosureConfig);
     }
@@ -402,7 +402,7 @@ export function findNonOverlappingSpawn(
   const anchorZ = boardPresent ? boardPose.zMm : 0;
 
   const fits = (cx: number, cz: number) => {
-    if (Math.abs(cx) > 105 || Math.abs(cz) > 105) return false;
+    if (Math.abs(cx) > 1200 || Math.abs(cz) > 1200) return false;
     if (effectiveEnc) {
       const clamped = clampInsideEnclosure(cx, cz, halfW, halfL, effectiveEnc);
       if (clamped.xMm !== cx || clamped.zMm !== cz) return false;
@@ -412,7 +412,7 @@ export function findNonOverlappingSpawn(
     );
   };
 
-  for (let radius = 34; radius <= 130; radius += 7) {
+  for (let radius = 34; radius <= 260; radius += 7) {
     for (let step = 0; step < 20; step++) {
       const ang = (step / 20) * Math.PI * 2 + components.length * 0.45;
       const cx = Math.round(anchorX + Math.cos(ang) * radius);
@@ -684,18 +684,25 @@ export function connectAnyWire(
   const fromComp = from.kind === 'comp' ? components.find((c) => c.id === from.compId) : undefined;
   const toComp = to.kind === 'comp' ? components.find((c) => c.id === to.compId) : undefined;
 
-  // Store direct ESP32 <-> non-breadboard component single-pin connections in comp.pinMap when free/overwritable
+  // Store direct ESP32 <-> non-breadboard component single-pin connections in comp.pinMap when free/matching;
+  // if that pin already has a different wire attached, branch cleanly via extraWires instead of deleting the existing wire.
   if (from.kind === 'esp32' && to.kind === 'comp' && toComp && toComp.type !== 'breadboard') {
-    return {
-      components: connectComponentWire(components, to.compId, to.pinKey, from.pinLabel),
-      extraWires,
-    };
+    const cur = toComp.pinMap[to.pinKey];
+    if (!cur || cur === from.pinLabel) {
+      return {
+        components: connectComponentWire(components, to.compId, to.pinKey, from.pinLabel),
+        extraWires,
+      };
+    }
   }
   if (to.kind === 'esp32' && from.kind === 'comp' && fromComp && fromComp.type !== 'breadboard') {
-    return {
-      components: connectComponentWire(components, from.compId, from.pinKey, to.pinLabel),
-      extraWires,
-    };
+    const cur = fromComp.pinMap[from.pinKey];
+    if (!cur || cur === to.pinLabel) {
+      return {
+        components: connectComponentWire(components, from.compId, from.pinKey, to.pinLabel),
+        extraWires,
+      };
+    }
   }
 
   // Otherwise store as a general point-to-point WireConnection (supports Breadboard, comp-to-comp, etc.)
@@ -838,6 +845,7 @@ export interface SpatialSensorReading {
  */
 export function compute3DSpatialSensorReadings(
   components: PlacedComponent[],
+  waterLevelPct = 25,
 ): SpatialSensorReading {
   const props = components.filter((c) => isPropComponent(c.type));
   if (props.length === 0) {
@@ -856,12 +864,13 @@ export function compute3DSpatialSensorReadings(
   let radarDetected = false;
   let radarTargetLabel: string | null = null;
   let pirDetected = false;
+  const clampedWaterPct = Math.max(0, Math.min(100, waterLevelPct));
 
   const evalSensorVsProps = (
     sensor: PlacedComponent,
     maxRangeMm: number,
     minConeDot: number,
-  ): { edgeDistMm: number; label: string } | null => {
+  ): { edgeDistMm: number; label: string; propType: PlacedComponent['type'] } | null => {
     const rotX = getEffectiveRotXDeg(sensor);
     const rotZ = getEffectiveRotZDeg(sensor);
     const n = getRotatedUpNormal(rotX, sensor.rotationDeg, rotZ);
@@ -872,7 +881,7 @@ export function compute3DSpatialSensorReadings(
     const sFp = getComponentFootprint(sensor);
     const sRadius = Math.max(sFp.halfW, sFp.halfL) * 0.65;
 
-    let closest: { edgeDistMm: number; label: string } | null = null;
+    let closest: { edgeDistMm: number; label: string; propType: PlacedComponent['type'] } | null = null;
     for (const prop of props) {
       const dx = prop.xMm - sensor.xMm;
       const dz = prop.zMm - sensor.zMm;
@@ -892,7 +901,7 @@ export function compute3DSpatialSensorReadings(
       }
 
       if (!closest || edgeDist < closest.edgeDistMm) {
-        closest = { edgeDistMm: edgeDist, label: prop.label };
+        closest = { edgeDistMm: edgeDist, label: prop.label, propType: prop.type };
       }
     }
     return closest;
@@ -902,8 +911,12 @@ export function compute3DSpatialSensorReadings(
     if (comp.type === 'hcsr04') {
       const hit = evalSensorVsProps(comp, 180, 0.42);
       if (hit) {
-        // Map workbench mm -> realistic cm test reading (10mm gap -> 5cm, 50mm -> 25cm)
-        const cm = Math.max(2, Math.min(200, Math.round(hit.edgeDistMm * 0.5)));
+        // Map workbench mm -> realistic cm test reading; for prop_water_tank add live meniscus depth
+        const baseGapCm = Math.round(hit.edgeDistMm * 0.5);
+        const cm =
+          hit.propType === 'prop_water_tank'
+            ? Math.max(2, Math.min(200, baseGapCm + Math.round(3 + (1 - clampedWaterPct / 100) * 26)))
+            : Math.max(2, Math.min(200, baseGapCm));
         if (bestUltraCm === null || cm < bestUltraCm) {
           bestUltraCm = cm;
           bestUltraLabel = hit.label;

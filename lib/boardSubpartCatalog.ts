@@ -295,6 +295,15 @@ const BOARD_SUBPART_CATALOG: Record<string, BoardSubpartMeta> = {
     codeHint: '// 5V DC input (recommended 5V 2.5A)',
     accentColor: '#0284C7',
   },
+  uart_dbg: {
+    badge: 'DEBUG · 3-PIN UART (JST-SH)',
+    titleTh: 'พอร์ตดีบัก UART 3 ขา (Raspberry Pi Debug Probe)',
+    titleEn: 'Dedicated 3-Pin JST-SH UART Debug Port',
+    subTh: 'ส่งออกข้อมูล Kernel Boot Console (TX, GND, RX) เพื่อดีบักระบบโดยไม่กินขา GPIO 40 พิน',
+    subEn: 'Dedicated 3.3V serial console (TX/GND/RX) for kernel boot logs & Pi Debug Probe',
+    codeHint: '# Connect Raspberry Pi Debug Probe to dedicated UART port',
+    accentColor: '#0EA5E9',
+  },
 
   // ---------------- Raspberry Pi Pico W ----------------
   rp2040_mcu: {
@@ -350,6 +359,15 @@ const BOARD_SUBPART_CATALOG: Record<string, BoardSubpartMeta> = {
     subEn: 'Wide 1.8V–5.5V input buck-boost converter delivering steady 3.3V',
     codeHint: '// VSYS accepts 1.8V to 5.5V directly (battery friendly)',
     accentColor: '#D97706',
+  },
+  swd_pico: {
+    badge: 'DEBUG · 3-PIN SWD (RP2040)',
+    titleTh: 'พอร์ตดีบัก SWD 3 ขา (SWCLK · GND · SWDIO)',
+    titleEn: '3-Pin ARM SWD Debug Port (SWCLK / GND / SWDIO)',
+    subTh: 'ใช้ต่อกับ Picoprobe หรือบอร์ดดีบักเกอร์เพื่ออัปโหลดและดีบัก C/C++ บน RP2040',
+    subEn: 'Hardware Single-Wire Debug interface for step-debugging RP2040 via Picoprobe',
+    codeHint: '// Wire Picoprobe: SWCLK, GND, SWDIO to 3-pin debug header',
+    accentColor: '#0EA5E9',
   },
 
   // ---------------- Arduino Uno R3 / Mega 2560 / Nano V3 ----------------
@@ -451,6 +469,15 @@ const BOARD_SUBPART_CATALOG: Record<string, BoardSubpartMeta> = {
     subEn: 'Direct SPI interface (MOSI/MISO/SCK/RESET) for ISP programming',
     codeHint: '#include <SPI.h>\nSPI.begin();',
     accentColor: '#B45309',
+  },
+  icsp_16u2: {
+    badge: 'BRIDGE ICSP · ATMEGA16U2',
+    titleTh: 'หัวเข็ม ICSP ชิป USB (ATmega16U2 DFU/ISP)',
+    titleEn: 'ATmega16U2 USB Bridge 6-Pin ICSP Header',
+    subTh: 'ใช้รีโปรแกรมเฟิร์มแวร์ชิปแปลง USB-Serial เพื่อจำลองบอร์ดเป็น HID Keyboard/MIDI',
+    subEn: 'ISP header for reprogramming the ATmega16U2 USB firmware (e.g. HoodLoader2/MIDI)',
+    codeHint: '// Flash 16U2 via USBasp / AVRISP mkII on this 2x3 header',
+    accentColor: '#0284C7',
   },
   cap_elec_1: {
     badge: 'CAPACITOR · 47µF ELECTROLYTIC',

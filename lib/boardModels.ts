@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { COMPONENT_CATALOG } from './esp32Pinout';
+import { getMcuBoardPinout } from './boardPinouts';
 import { ComponentType, PlacedComponent } from './types';
 
 export interface BoardSubpartHandle {
@@ -12,8 +14,11 @@ export interface BoardSubpartHandle {
 export interface BoardVisualResult {
   group: THREE.Group;
   pinOffsets: Record<string, THREE.Vector3>;
+  pinNormals?: Record<string, THREE.Vector3>;
   subparts: Record<string, BoardSubpartHandle>;
   updateVisual: (params: { digitalVal?: number; pwmDuty?: number }) => void;
+  tickVisual?: (dt: number, elapsedSec: number) => void;
+  setPumpTarget?: (targetInCompLocal: THREE.Vector3 | null, waterSurfaceLocalY?: number) => void;
   dispose: () => void;
 }
 
@@ -100,13 +105,23 @@ function makeBoardTex(
   h: number,
   draw: (ctx: CanvasRenderingContext2D, cw: number, ch: number) => void,
   disposables: Array<{ dispose: () => void }>,
-): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
+): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    tex.needsUpdate = true;
+    disposables.push(tex);
+    return tex;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+  if (!ctx) {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    tex.needsUpdate = true;
+    disposables.push(tex);
+    return tex;
+  }
   draw(ctx, w, h);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -176,6 +191,16 @@ interface SilkPadSpec {
   rotDeg?: number;
 }
 
+interface ShadowFootprintSpec {
+  xMm: number;
+  zMm: number;
+  wMm: number;
+  dMm: number;
+  hMm: number;
+  rotDeg?: number;
+  silkOutline?: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // ESP32-Grade Detailed Composite Builder for All 11 MCU & SBC Boards
 // ---------------------------------------------------------------------------
@@ -237,26 +262,75 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     roughness: 0.2,
   });
   const matHit = new THREE.MeshBasicMaterial({ visible: false });
-  const hitSphereGeo = new THREE.SphereGeometry(1.6, 8, 8);
+  // Tight non-overlapping pin colliders (< 2.54mm pitch diameter) so every adjacent pin is individually clickable
+  const hitMalePinGeo = new THREE.CylinderGeometry(1.12, 1.12, 6.4, 10);
+  const hitFemaleSockGeo = new THREE.CylinderGeometry(1.16, 1.16, 3.8, 10);
+  const hitRingGeo = new THREE.CylinderGeometry(1.75, 1.75, 2.6, 12);
+  const hitEdgePinGeo = new THREE.BoxGeometry(1.42, 2.6, 2.2);
 
   disposables.push(
     matBlackPlastic, matHole, matChip, matSilver, matBrushed, matPinSilver, matGold,
     matUsbBlue, matWhitePlastic, matBtnBody, matYellow, matRedCeramic, matResBody,
     matCapTan, matFerrite, matStripe, matLedBase, matPolyfuse,
     matLedGreen, matLedRed, matLedAmber, matLedBlue, matLedPurple,
-    matHit, hitSphereGeo,
+    matHit, hitMalePinGeo, hitFemaleSockGeo, hitRingGeo, hitEdgePinGeo,
   );
 
   const pcbT = 1.6;
   const spec = COMPONENT_CATALOG[comp.type];
 
-  const registerPin = (key: string, x: number, y: number, z: number) => {
+  const registerPin = (
+    key: string,
+    x: number,
+    y: number,
+    z: number,
+    kind: 'male' | 'female' | 'ring' | 'edge' = 'male',
+  ) => {
     pinOffsets[key] = new THREE.Vector3(x, y, z);
-    const hit = new THREE.Mesh(hitSphereGeo, matHit);
-    hit.position.set(x, y + 1.1, z);
+    const geo =
+      kind === 'female'
+        ? hitFemaleSockGeo
+        : kind === 'ring'
+          ? hitRingGeo
+          : kind === 'edge'
+            ? hitEdgePinGeo
+            : hitMalePinGeo;
+    const yCenter =
+      kind === 'female'
+        ? y + 0.1
+        : kind === 'ring'
+          ? y - 0.3
+          : kind === 'edge'
+            ? y + 0.25
+            : y + 2.8;
+    const hit = new THREE.Mesh(geo, matHit);
+    hit.position.set(x, yCenter, z);
     hit.userData.compId = comp.id;
     hit.userData.compPinKey = key;
     group.add(hit);
+  };
+
+  const registerAllBoardPins = (kind: 'male' | 'female') => {
+    const boardPins = getMcuBoardPinout(comp.type);
+    if (boardPins && boardPins.length > 0) {
+      for (const p of boardPins) {
+        const pinKind = p.key.startsWith('icsp') || p.key.startsWith('poe') || p.key.startsWith('sw') ? 'male' : kind;
+        registerPin(p.key, p.xMm, p.yMm, p.zMm, pinKind);
+      }
+      return;
+    }
+    for (const p of spec.pins) {
+      registerPin(p.key, 0, pcbT + 8.0, 0, kind);
+    }
+  };
+
+  const registerMicrobitPins = () => {
+    const boardPins = getMcuBoardPinout('microbit_v2') ?? [];
+    for (const p of boardPins) {
+      const isRing =
+        p.key === 'p0' || p.key === 'p1' || p.key === 'p2' || p.key === '3v' || p.key === 'gnd';
+      registerPin(p.key, p.xMm, p.yMm, p.zMm, isRing ? 'ring' : 'edge');
+    }
   };
 
   /** Registers an individually liftable & inspectable board subpart with tight physical pick bounds */
@@ -311,6 +385,8 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     titlePos?: [number, number];
     silkLabels?: SilkLabelSpec[];
     goldPads?: SilkPadSpec[];
+    shadowFootprints?: ShadowFootprintSpec[];
+    pin1Pads?: Array<{ xMm: number; zMm: number; sizeMm?: number }>;
     headerPadRows?: Array<{ x0: number; z0: number; count: number; pitch: number; along: 'x' | 'z'; dualOffset?: number }>;
     viaCount?: number;
     traceCount?: number;
@@ -325,6 +401,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     const {
       w, l, radius, baseColor, traceLight, traceDark, edgeColor,
       titleText, subText, titlePos, silkLabels = [], goldPads = [],
+      shadowFootprints = [], pin1Pads = [],
       headerPadRows = [], viaCount = 48, traceCount = 44, accentHex = '#f1f5f9',
       customDraw,
     } = opts;
@@ -351,12 +428,15 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       ctx.lineJoin = 'round';
       const traces: Array<Array<[number, number]>> = [];
       for (const row of headerPadRows) {
+        const offsets = row.dualOffset ? [-row.dualOffset, row.dualOffset] : [0];
         for (let i = 0; i < row.count; i++) {
-          const px = row.along === 'x' ? row.x0 + i * row.pitch : row.x0;
-          const pz = row.along === 'z' ? row.z0 + i * row.pitch : row.z0;
-          const insetX = px > 0 ? px - 4.5 - (i % 4) * 1.1 : px + 4.5 + (i % 4) * 1.1;
-          const insetZ = pz > 0 ? pz - 4.2 - (i % 3) * 1.2 : pz + 4.2 + (i % 3) * 1.2;
-          traces.push(buildDogleg45([px, pz], [insetX * 0.85, insetZ * 0.85], i % 2 === 0));
+          for (const off of offsets) {
+            const px = row.along === 'x' ? row.x0 + i * row.pitch : row.x0 + off;
+            const pz = row.along === 'z' ? row.z0 + i * row.pitch : row.z0 + off;
+            const insetX = px > 0 ? px - 4.5 - (i % 4) * 1.1 : px + 4.5 + (i % 4) * 1.1;
+            const insetZ = pz > 0 ? pz - 4.2 - (i % 3) * 1.2 : pz + 4.2 + (i % 3) * 1.2;
+            traces.push(buildDogleg45([px, pz], [insetX * 0.85, insetZ * 0.85], i % 2 === 0));
+          }
         }
       }
       for (let k = 0; k < traceCount; k++) {
@@ -400,6 +480,40 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         ctx.fill();
       }
 
+      // Ambient component shadow footprints + white silkscreen courtyards (matching ESP32 DevKit V1)
+      for (const fp of shadowFootprints) {
+        const blurPx = Math.min(18, (0.28 + Math.sqrt(Math.max(0.5, fp.hMm)) * 0.34) * pxPerMm);
+        const padMm = Math.min(0.75, 0.12 + fp.hMm * 0.06);
+        const offMm = Math.min(0.75, fp.hMm * 0.08);
+        ctx.save();
+        ctx.translate(tx(fp.xMm - offMm * 0.55), ty(fp.zMm + offMm * 0.55));
+        if (fp.rotDeg) ctx.rotate((fp.rotDeg * Math.PI) / 180);
+        ctx.filter = `blur(${blurPx}px)`;
+        ctx.fillStyle = `rgba(0,0,0,${Math.min(0.55, 0.26 + fp.hMm * 0.035)})`;
+        ctx.fillRect(
+          -((fp.wMm + padMm) * pxPerMm) / 2,
+          -((fp.dMm + padMm) * pxPerMm) / 2,
+          (fp.wMm + padMm) * pxPerMm,
+          (fp.dMm + padMm) * pxPerMm,
+        );
+        ctx.restore();
+
+        if (fp.silkOutline) {
+          ctx.save();
+          ctx.translate(tx(fp.xMm), ty(fp.zMm));
+          if (fp.rotDeg) ctx.rotate((fp.rotDeg * Math.PI) / 180);
+          ctx.strokeStyle = 'rgba(248, 250, 252, 0.75)';
+          ctx.lineWidth = Math.max(1.2, 0.12 * pxPerMm);
+          ctx.strokeRect(
+            -((fp.wMm + 0.7) * pxPerMm) / 2,
+            -((fp.dMm + 0.7) * pxPerMm) / 2,
+            (fp.wMm + 0.7) * pxPerMm,
+            (fp.dMm + 0.7) * pxPerMm,
+          );
+          ctx.restore();
+        }
+      }
+
       // Gold annular pads for header rows
       for (const row of headerPadRows) {
         const offsets = row.dualOffset ? [-row.dualOffset, row.dualOffset] : [0];
@@ -417,6 +531,23 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
             ctx.fill();
           }
         }
+      }
+
+      // Square gold Pin-1 indicator pads + crisp white Pin-1 index marker
+      for (const p1 of pin1Pads) {
+        const sz = (p1.sizeMm ?? 1.85) * pxPerMm;
+        const cx = tx(p1.xMm);
+        const cy = ty(p1.zMm);
+        ctx.fillStyle = '#dbb76e';
+        ctx.fillRect(cx - sz / 2, cy - sz / 2, sz, sz);
+        ctx.fillStyle = '#1b1d24';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 0.38 * pxPerMm, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(cx - sz * 0.78, cy - sz * 0.78, 0.25 * pxPerMm, 0, Math.PI * 2);
+        ctx.fill();
       }
 
       // Gold rectangular SMD solder pads
@@ -963,20 +1094,55 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     return g;
   };
 
+  const makePointedPinGeo = (shaftH: number, width = 0.64): THREE.BufferGeometry => {
+    const shaft = new THREE.BoxGeometry(width, shaftH, width);
+    shaft.translate(0, shaftH / 2, 0);
+    const tip = new THREE.ConeGeometry(width * 0.7, 0.48, 4, 1);
+    tip.rotateY(Math.PI / 4);
+    tip.translate(0, shaftH + 0.24, 0);
+    const merged = mergeGeometries([shaft.toNonIndexed(), tip.toNonIndexed()]);
+    shaft.dispose();
+    tip.dispose();
+    if (merged) {
+      disposables.push(merged);
+      return merged;
+    }
+    const fallback = new THREE.BoxGeometry(width, shaftH + 0.4, width);
+    fallback.translate(0, (shaftH + 0.4) / 2, 0);
+    disposables.push(fallback);
+    return fallback;
+  };
+
   const buildPinHeader2x3 = (is2x3 = true, count = 6): THREE.Group => {
     const g = new THREE.Group();
+    const pinGeo = makePointedPinGeo(is2x3 ? 5.5 : 5.1, 0.64);
     if (is2x3) {
       g.add(makeBox(5.1, 2.4, 7.62, matBlackPlastic, 0, 0, 0, disposables));
+      for (const sz of [-1.27, 1.27]) {
+        g.add(makeBox(5.14, 0.45, 0.14, matHole, 0, 2.0, sz, disposables));
+      }
+      g.add(makeBox(0.14, 0.45, 7.64, matHole, 0, 2.0, 0, disposables));
       for (const sx of [-1.27, 1.27]) {
         for (const sz of [-2.54, 0, 2.54]) {
-          g.add(makeBox(0.64, 5.8, 0.64, matGold, sx, 2.4, sz, disposables));
+          const pin = new THREE.Mesh(pinGeo, matGold);
+          pin.position.set(sx, 2.4, sz);
+          pin.castShadow = true;
+          g.add(pin);
         }
       }
     } else {
-      g.add(makeBox(count * 2.54, 2.4, 2.54, matBlackPlastic, 0, 0, 0, disposables));
+      const stripW = count * 2.54;
+      g.add(makeBox(stripW, 2.4, 2.54, matBlackPlastic, 0, 0, 0, disposables));
+      for (let i = 1; i < count; i++) {
+        const nx = -stripW / 2 + i * 2.54;
+        g.add(makeBox(0.14, 0.45, 2.56, matHole, nx, 2.0, 0, disposables));
+      }
       for (let i = 0; i < count; i++) {
         const px = -((count - 1) * 2.54) / 2 + i * 2.54;
-        g.add(makeBox(0.64, 5.4, 0.64, matGold, px, 2.4, 0, disposables));
+        const pin = new THREE.Mesh(pinGeo, matGold);
+        pin.position.set(px, 2.4, 0);
+        pin.castShadow = true;
+        g.add(pin);
       }
     }
     return g;
@@ -986,14 +1152,33 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     const stripW = 50.8;
     const base = makeBox(stripW, 2.5, 5.1, matBlackPlastic, cx, pcbT, z, disposables);
     group.add(base);
-    const pinGeo = new THREE.BoxGeometry(0.64, 6.2, 0.64);
+    // Recessed inter-pin notches on header plastic (ESP32-grade detail)
+    const notchParts: THREE.BufferGeometry[] = [];
+    for (let i = 1; i < 20; i++) {
+      const ng = new THREE.BoxGeometry(0.14, 0.48, 5.14);
+      ng.translate(cx - stripW / 2 + i * 2.54, pcbT + 2.28, z);
+      notchParts.push(ng.toNonIndexed());
+      ng.dispose();
+    }
+    const midGroove = new THREE.BoxGeometry(stripW + 0.04, 0.48, 0.14);
+    midGroove.translate(cx, pcbT + 2.28, z);
+    notchParts.push(midGroove.toNonIndexed());
+    midGroove.dispose();
+    const mergedNotches = mergeGeometries(notchParts);
+    notchParts.forEach((p) => p.dispose());
+    if (mergedNotches) {
+      group.add(new THREE.Mesh(mergedNotches, matHole));
+      disposables.push(mergedNotches);
+    }
+
+    const pinGeo = makePointedPinGeo(5.8, 0.64);
     const inst = new THREE.InstancedMesh(pinGeo, matGold, 40);
     const dummy = new THREE.Object3D();
     let idx = 0;
     for (let col = 0; col < 20; col++) {
       const px = cx - (19 * 2.54) / 2 + col * 2.54;
       for (const rz of [-1.27, 1.27]) {
-        dummy.position.set(px, pcbT + 2.5 + 3.1, z + rz);
+        dummy.position.set(px, pcbT + 2.5, z + rz);
         dummy.updateMatrix();
         inst.setMatrixAt(idx++, dummy.matrix);
       }
@@ -1002,7 +1187,6 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     inst.computeBoundingSphere();
     inst.castShadow = true;
     group.add(inst);
-    disposables.push(pinGeo);
   };
 
   const addSingleRowMalePins = (
@@ -1013,18 +1197,39 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     along: 'z' | 'x' = 'z',
   ) => {
     const len = count * pitch;
+    const midX = along === 'x' ? x + ((count - 1) * pitch) / 2 : x;
+    const midZ = along === 'z' ? zStart + ((count - 1) * pitch) / 2 : zStart;
     const base =
       along === 'z'
-        ? makeBox(2.5, 2.4, len, matBlackPlastic, x, pcbT, zStart + ((count - 1) * pitch) / 2, disposables)
-        : makeBox(len, 2.4, 2.5, matBlackPlastic, x + ((count - 1) * pitch) / 2, pcbT, zStart, disposables);
+        ? makeBox(2.5, 2.4, len, matBlackPlastic, midX, pcbT, midZ, disposables)
+        : makeBox(len, 2.4, 2.5, matBlackPlastic, midX, pcbT, midZ, disposables);
     group.add(base);
-    const pinGeo = new THREE.BoxGeometry(0.62, 5.6, 0.62);
+
+    const notchParts: THREE.BufferGeometry[] = [];
+    for (let i = 1; i < count; i++) {
+      const ng =
+        along === 'z'
+          ? new THREE.BoxGeometry(2.54, 0.45, 0.14)
+          : new THREE.BoxGeometry(0.14, 0.45, 2.54);
+      if (along === 'z') ng.translate(x, pcbT + 2.2, zStart + (i - 0.5) * pitch);
+      else ng.translate(x + (i - 0.5) * pitch, pcbT + 2.2, zStart);
+      notchParts.push(ng.toNonIndexed());
+      ng.dispose();
+    }
+    const mergedNotches = mergeGeometries(notchParts);
+    notchParts.forEach((p) => p.dispose());
+    if (mergedNotches) {
+      group.add(new THREE.Mesh(mergedNotches, matHole));
+      disposables.push(mergedNotches);
+    }
+
+    const pinGeo = makePointedPinGeo(5.3, 0.62);
     const inst = new THREE.InstancedMesh(pinGeo, matGold, count);
     const dummy = new THREE.Object3D();
     for (let i = 0; i < count; i++) {
       const px = along === 'x' ? x + i * pitch : x;
       const pz = along === 'z' ? zStart + i * pitch : zStart;
-      dummy.position.set(px, pcbT + 2.4 + 2.8, pz);
+      dummy.position.set(px, pcbT + 2.4, pz);
       dummy.updateMatrix();
       inst.setMatrixAt(i, dummy.matrix);
     }
@@ -1032,27 +1237,39 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     inst.computeBoundingSphere();
     inst.castShadow = true;
     group.add(inst);
-    disposables.push(pinGeo);
   };
 
-  const addFemaleHeader = (w: number, d: number, x: number, z: number) => {
+  const addFemaleHeader = (cols: number, rows: number, x: number, z: number) => {
+    const w = cols * 2.54 + 0.4;
+    const d = rows * 2.54 + 0.4;
     const block = makeBox(w, 8.2, d, matBlackPlastic, x, pcbT, z, disposables);
     group.add(block);
-    const holes = Math.max(2, Math.floor(Math.max(w, d) / 2.54));
-    const slotGeo = new THREE.BoxGeometry(1.12, 0.24, 1.12);
-    const inst = new THREE.InstancedMesh(slotGeo, matHole, holes);
+    const total = cols * rows;
+    const slotGeo = new THREE.BoxGeometry(1.16, 0.28, 1.16);
+    const inst = new THREE.InstancedMesh(slotGeo, matHole, total);
+    const contactGeo = new THREE.BoxGeometry(0.45, 0.16, 0.45);
+    const contactInst = new THREE.InstancedMesh(contactGeo, matGold, total);
     const dummy = new THREE.Object3D();
-    const alongX = w >= d;
-    for (let i = 0; i < holes; i++) {
-      const offset = -((holes - 1) * 2.54) / 2 + i * 2.54;
-      dummy.position.set(alongX ? x + offset : x, pcbT + 8.15, alongX ? z : z + offset);
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
+    let idx = 0;
+    for (let c = 0; c < cols; c++) {
+      const cx = x - ((cols - 1) * 2.54) / 2 + c * 2.54;
+      for (let r = 0; r < rows; r++) {
+        const cz = z - ((rows - 1) * 2.54) / 2 + r * 2.54;
+        dummy.position.set(cx, pcbT + 8.12, cz);
+        dummy.updateMatrix();
+        inst.setMatrixAt(idx, dummy.matrix);
+        dummy.position.set(cx, pcbT + 7.98, cz);
+        dummy.updateMatrix();
+        contactInst.setMatrixAt(idx, dummy.matrix);
+        idx++;
+      }
     }
     inst.instanceMatrix.needsUpdate = true;
     inst.computeBoundingSphere();
-    group.add(inst);
-    disposables.push(slotGeo);
+    contactInst.instanceMatrix.needsUpdate = true;
+    contactInst.computeBoundingSphere();
+    group.add(inst, contactInst);
+    disposables.push(slotGeo, contactGeo);
   };
 
   /** Helper to place numbered 0603 SMD capacitors & resistors with tight pick bounds */
@@ -1091,11 +1308,24 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         viaCount: 72,
         traceCount: 64,
         headerPadRows: [{ x0: -34.13, z0: -24.5, count: 20, pitch: 2.54, along: 'x', dualOffset: 1.27 }],
+        pin1Pads: [{ xMm: -34.13, zMm: -23.23, sizeMm: 1.9 }],
+        shadowFootprints: [
+          { xMm: -10, zMm: -24.5, wMm: 50.8, dMm: 5.1, hMm: 2.5, silkOutline: true },
+          { xMm: -8, zMm: -1.5, wMm: 15.6, dMm: 15.6, hMm: 2.2, silkOutline: true },
+          { xMm: 8.6, zMm: -1.5, wMm: 11.4, dMm: 9.2, hMm: 1.4, silkOutline: true },
+          { xMm: -31.2, zMm: -10.8, wMm: 11.6, dMm: 12.6, hMm: 2.0, silkOutline: true },
+          { xMm: -22.5, zMm: 12.5, wMm: 6.2, dMm: 6.2, hMm: 1.1, silkOutline: true },
+          { xMm: 33.8, zMm: isPi5 ? 16.5 : -16.5, wMm: 21.2, dMm: 15.8, hMm: 13.6 },
+          { xMm: 35.6, zMm: 0, wMm: 17.2, dMm: 13.6, hMm: 15.2 },
+          { xMm: 35.6, zMm: isPi5 ? -16.5 : 16.5, wMm: 17.2, dMm: 13.6, hMm: 15.2 },
+        ],
         silkLabels: [
           { text: 'GPIO (40-PIN)', xMm: -10, zMm: -20.2, sizeMm: 1.25 },
+          { text: 'J8', xMm: -37.8, zMm: -24.5, sizeMm: 1.0 },
           { text: 'USB-C PWR', xMm: -31.5, zMm: 20.0, sizeMm: 1.05 },
           { text: 'HDMI0', xMm: -16.5, zMm: 20.0, sizeMm: 1.05 },
           { text: 'HDMI1', xMm: -3.5, zMm: 20.0, sizeMm: 1.05 },
+          ...(isPi5 ? [{ text: 'UART', xMm: -10.0, zMm: 18.6, sizeMm: 0.88 }] : []),
           { text: isPi5 ? 'PCIe' : 'DISPLAY', xMm: -34.0, zMm: 2.5, sizeMm: 1.1, rotDeg: -90 },
           { text: isPi5 ? 'CAM/DISP 0·1' : 'CAMERA', xMm: isPi5 ? 19.5 : 6.2, zMm: isPi5 ? -4.2 : 0.8, sizeMm: 1.0 },
           { text: isPi5 ? 'RP1' : 'VL805', xMm: isPi5 ? 16.0 : 21.0, zMm: isPi5 ? 6.2 : -11.5, sizeMm: 1.05 },
@@ -1177,7 +1407,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         registerSubpart('csi_0', buildFfcConnector(3.1, 5.2, 14.5, false), 16.8, -13.5, 5.8);
         registerSubpart('csi_1', buildFfcConnector(3.1, 5.2, 14.5, false), 21.6, -13.5, 5.8);
         registerSubpart('pwr_btn', buildTactileBtn(matWhitePlastic, 0.88), -40.0, 14.8, 2.8, Math.PI / 2);
-        // RTC Battery & 4-Pin PWM Fan headers
+        // RTC Battery, 4-Pin PWM Fan & 3-Pin UART Debug JST-SH headers
         const rtcHdr = new THREE.Group();
         rtcHdr.add(makeBox(4.8, 3.6, 3.4, matWhitePlastic, 0, 0, 0, disposables));
         rtcHdr.add(makeBox(3.4, 1.8, 1.8, matHole, 0, 1.9, 0, disposables));
@@ -1186,6 +1416,13 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         fanHdr.add(makeBox(6.8, 3.8, 3.6, matWhitePlastic, 0, 0, 0, disposables));
         fanHdr.add(makeBox(5.2, 2.0, 1.6, matHole, 0, 1.9, 0, disposables));
         registerSubpart('fan_hdr', fanHdr, 26.2, -23.5, 4.4);
+        const uartDbg = new THREE.Group();
+        uartDbg.add(makeBox(4.4, 3.2, 3.2, matWhitePlastic, 0, 0, 0, disposables));
+        uartDbg.add(makeBox(3.1, 1.8, 1.4, matHole, 0, 1.5, 0.3, disposables));
+        for (const ux of [-1.0, 0, 1.0]) {
+          uartDbg.add(makeBox(0.35, 1.4, 0.35, matGold, ux, 1.3, 0.3, disposables));
+        }
+        registerSubpart('uart_dbg', uartDbg, -10.0, 22.8, 4.0);
       } else {
         registerSubpart(
           'vl805_usb',
@@ -1199,9 +1436,13 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         registerSubpart('dsi_port', buildFfcConnector(3.0, 5.4, 21.5, false), -39.0, 0.5, 6.0);
         const poe = new THREE.Group();
         poe.add(makeBox(5.2, 2.4, 5.2, matBlackPlastic, 0, 0, 0, disposables));
+        const poePinGeo = makePointedPinGeo(5.5, 0.64);
         for (const sx of [-1.27, 1.27]) {
           for (const sz of [-1.27, 1.27]) {
-            poe.add(makeBox(0.64, 5.8, 0.64, matGold, sx, 2.4, sz, disposables));
+            const p = new THREE.Mesh(poePinGeo, matGold);
+            p.position.set(sx, 2.4, sz);
+            p.castShadow = true;
+            poe.add(p);
           }
         }
         registerSubpart('poe_hdr', poe, 20.5, -24.5, 8.6);
@@ -1217,11 +1458,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_2', kind: 'res', x: 1.5, z: 12.8, rotY: Math.PI / 2 },
       ]);
 
-      spec.pins.forEach((p, idx) => {
-        const px = -34.1 + idx * 5.08;
-        const pz = idx % 2 === 0 ? -25.77 : -23.23;
-        registerPin(p.key, px, pcbT + 8.6, pz);
-      });
+      registerAllBoardPins('male');
       break;
     }
 
@@ -1243,6 +1480,13 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         viaCount: 42,
         traceCount: 38,
         headerPadRows: [{ x0: -24.13, z0: -11.5, count: 20, pitch: 2.54, along: 'x', dualOffset: 1.27 }],
+        pin1Pads: [{ xMm: -24.13, zMm: -10.23, sizeMm: 1.85 }],
+        shadowFootprints: [
+          { xMm: 0, zMm: -11.5, wMm: 50.8, dMm: 5.1, hMm: 2.5, silkOutline: true },
+          { xMm: -2.5, zMm: 0.5, wMm: 11.4, dMm: 11.4, hMm: 1.5, silkOutline: true },
+          { xMm: 12.2, zMm: -0.5, wMm: 9.2, dMm: 8.6, hMm: 1.8, silkOutline: true },
+          { xMm: -24.6, zMm: 1.2, wMm: 14.0, dMm: 12.5, hMm: 1.9 },
+        ],
         silkLabels: [
           { text: 'MICRO SD', xMm: -24.5, zMm: -5.5, sizeMm: 0.95 },
           { text: 'HDMI', xMm: -15.5, zMm: 6.5, sizeMm: 0.95 },
@@ -1283,10 +1527,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_2', kind: 'res', x: -10.5, z: 4.2, rotY: Math.PI / 2 },
       ]);
 
-      spec.pins.forEach((p, idx) => {
-        const px = -24.0 + idx * 7.62;
-        registerPin(p.key, px, pcbT + 8.6, idx % 2 === 0 ? -12.77 : -10.23);
-      });
+      registerAllBoardPins('male');
       break;
     }
 
@@ -1299,10 +1540,17 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       const silkLabels: SilkLabelSpec[] = [
         { text: 'BOOTSEL', xMm: -2.5, zMm: -10.2, sizeMm: 0.9 },
         { text: 'LED', xMm: 4.0, zMm: -14.2, sizeMm: 0.85 },
-        { text: 'SWD', xMm: 0, zMm: 5.5, sizeMm: 0.85 },
+        { text: 'SWD', xMm: 0, zMm: 5.6, sizeMm: 0.85 },
       ];
       picoLeftLabels.forEach((t, i) => silkLabels.push({ text: t, xMm: -6.8, zMm: -24.13 + i * 2.54, sizeMm: 0.82, align: 'left' }));
       picoRightLabels.forEach((t, i) => silkLabels.push({ text: t, xMm: 6.8, zMm: -24.13 + i * 2.54, sizeMm: 0.82, align: 'right' }));
+
+      const castellatedPads: SilkPadSpec[] = [];
+      for (let i = 0; i < 20; i++) {
+        const pz = -24.13 + i * 2.54;
+        castellatedPads.push({ xMm: -10.15, zMm: pz, wMm: 0.8, dMm: 1.35 });
+        castellatedPads.push({ xMm: 10.15, zMm: pz, wMm: 0.8, dMm: 1.35 });
+      }
 
       addDetailedBoardPcb({
         w: 21,
@@ -1314,13 +1562,28 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         edgeColor: '#115229',
         titleText: 'Pico W',
         subText: 'RP2040',
-        titlePos: [-4.5, 4.2],
+        titlePos: [-4.5, 1.8],
         viaCount: 38,
         traceCount: 32,
         headerPadRows: [
           { x0: -8.89, z0: -24.13, count: 20, pitch: 2.54, along: 'z' },
           { x0: 8.89, z0: -24.13, count: 20, pitch: 2.54, along: 'z' },
         ],
+        pin1Pads: [{ xMm: -8.89, zMm: -24.13, sizeMm: 1.85 }],
+        goldPads: castellatedPads,
+        shadowFootprints: [
+          { xMm: -8.89, zMm: 0, wMm: 2.5, dMm: 50.8, hMm: 2.4 },
+          { xMm: 8.89, zMm: 0, wMm: 2.5, dMm: 50.8, hMm: 2.4 },
+          { xMm: 0, zMm: -2.5, wMm: 7.0, dMm: 7.0, hMm: 1.0, silkOutline: true },
+          { xMm: 0, zMm: 12.0, wMm: 9.8, dMm: 10.6, hMm: 1.9, silkOutline: true },
+          { xMm: -3.2, zMm: -7.8, wMm: 4.0, dMm: 3.4, hMm: 0.9, silkOutline: true },
+        ],
+        customDraw: (ctx, tx, ty, pxPerMm) => {
+          // RF antenna keep-out zone hatching at tail
+          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+          ctx.lineWidth = Math.max(1, 0.1 * pxPerMm);
+          ctx.strokeRect(tx(-4.8), ty(18.5), 9.6 * pxPerMm, 6.2 * pxPerMm);
+        },
         silkLabels,
       });
       if (spec.mountingHolesMm) addMountingRings(spec.mountingHolesMm);
@@ -1335,6 +1598,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       registerSubpart('inductor_1', buildInductor(2.6, 1.35, '3R3'), -3.6, -19.2, 2.2);
       registerSubpart('xtal_12mhz', buildSmdCrystal(3.2, 0.85, 2.5), 3.4, -8.2, 1.8);
       registerSubpart('cyw43439_wifi', buildRfShield(9.8, 1.9, 10.6, 'CYW43', 'Wi-Fi'), 0, 12.0, 2.8);
+      registerSubpart('swd_pico', buildPinHeader2x3(false, 3), 0, 3.8, 7.6);
 
       // Abracon triangular copper PCB antenna at tail
       const antGroup = new THREE.Group();
@@ -1352,17 +1616,13 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
 
       registerSubpart('led_wl', buildSmd0603('led', matLedGreen), 4.0, -16.2, 1.8, 0, [1.9, 0.9, 1.1]);
       placeSmdBank([
-        { key: 'smd_cap_1', kind: 'cap', x: -3.8, z: 2.5 },
-        { key: 'smd_cap_2', kind: 'cap', x: 3.8, z: 2.5 },
+        { key: 'smd_cap_1', kind: 'cap', x: -4.8, z: 2.5 },
+        { key: 'smd_cap_2', kind: 'cap', x: 4.8, z: 2.5 },
         { key: 'smd_res_1', kind: 'res', x: 3.8, z: -12.5, rotY: Math.PI / 2 },
         { key: 'smd_res_2', kind: 'res', x: -3.8, z: -16.6 },
       ]);
 
-      spec.pins.forEach((p, idx) => {
-        const isLeft = idx < 4;
-        const row = idx % 4;
-        registerPin(p.key, isLeft ? -8.89 : 8.89, pcbT + 8.0, -19.0 + row * 10.16);
-      });
+      registerAllBoardPins('male');
       break;
     }
 
@@ -1370,6 +1630,27 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     // 5. ARDUINO UNO R3 (ATmega328P)
     // -----------------------------------------------------------------------
     case 'arduino_uno': {
+      const unoTop10 = ['SCL', 'SDA', 'AREF', 'GND', '13', '12', '~11', '~10', '~9', '8'];
+      const unoTop8 = ['7', '~6', '~5', '4', '~3', '2', 'TX1', 'RX0'];
+      const unoBot8 = ['NC', 'IOREF', 'RST', '3V3', '5V', 'GND', 'GND', 'VIN'];
+      const unoBot6 = ['A0', 'A1', 'A2', 'A3', 'A4', 'A5'];
+      const silkLabels: SilkLabelSpec[] = [
+        { text: 'DIGITAL (PWM~)', xMm: 9.5, zMm: -17.2, sizeMm: 1.05 },
+        { text: 'POWER', xMm: -1.8, zMm: 17.2, sizeMm: 1.05 },
+        { text: 'ANALOG IN', xMm: 21.0, zMm: 17.2, sizeMm: 1.05 },
+        { text: 'ICSP', xMm: 26.2, zMm: 1.0, sizeMm: 0.95, rotDeg: -90 },
+        { text: 'ICSP1', xMm: -18.5, zMm: -14.8, sizeMm: 0.8 },
+        { text: 'ON', xMm: 18.0, zMm: -12.5, sizeMm: 0.9 },
+        { text: 'L', xMm: -10.0, zMm: -16.0, sizeMm: 0.9 },
+        { text: 'TX', xMm: -10.0, zMm: -10.0, sizeMm: 0.85 },
+        { text: 'RX', xMm: -10.0, zMm: -6.8, sizeMm: 0.85 },
+        { text: 'RESET', xMm: -27.2, zMm: -18.0, sizeMm: 0.95 },
+      ];
+      unoTop10.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: -13.93 + i * 2.54, zMm: -20.5, sizeMm: 0.82, rotDeg: -90 }));
+      unoTop8.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: 13.91 + i * 2.54, zMm: -20.5, sizeMm: 0.82, rotDeg: -90 }));
+      unoBot8.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: -10.39 + i * 2.54, zMm: 20.5, sizeMm: 0.82, rotDeg: -90 }));
+      unoBot6.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: 14.65 + i * 2.54, zMm: 20.5, sizeMm: 0.82, rotDeg: -90 }));
+
       addDetailedBoardPcb({
         w: 68.6,
         l: 53.4,
@@ -1383,28 +1664,44 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         titlePos: [-12, -11.8],
         viaCount: 64,
         traceCount: 54,
-        silkLabels: [
-          { text: 'DIGITAL (PWM~)', xMm: 9.5, zMm: -20.6, sizeMm: 1.15 },
-          { text: 'SCL SDA AREF GND 13 12 11 10 9 8', xMm: -2.2, zMm: -18.8, sizeMm: 0.82 },
-          { text: '7 6 5 4 3 2 TX1 RX0', xMm: 22.8, zMm: -18.8, sizeMm: 0.82 },
-          { text: 'POWER', xMm: -1.8, zMm: 20.6, sizeMm: 1.1 },
-          { text: 'IOREF RST 3.3V 5V GND VIN', xMm: -1.5, zMm: 18.8, sizeMm: 0.8 },
-          { text: 'ANALOG IN (A0–A5)', xMm: 21.0, zMm: 20.6, sizeMm: 1.1 },
-          { text: 'ICSP', xMm: 26.2, zMm: 1.0, sizeMm: 1.0, rotDeg: -90 },
-          { text: 'ON', xMm: 18.0, zMm: -12.5, sizeMm: 0.9 },
-          { text: 'L', xMm: -10.0, zMm: -16.0, sizeMm: 0.9 },
-          { text: 'TX', xMm: -10.0, zMm: -10.0, sizeMm: 0.85 },
-          { text: 'RX', xMm: -10.0, zMm: -6.8, sizeMm: 0.85 },
-          { text: 'RESET', xMm: -27.2, zMm: -18.0, sizeMm: 0.95 },
+        headerPadRows: [
+          { x0: -13.93, z0: -24.1, count: 10, pitch: 2.54, along: 'x' },
+          { x0: 13.91, z0: -24.1, count: 8, pitch: 2.54, along: 'x' },
+          { x0: -10.39, z0: 24.1, count: 8, pitch: 2.54, along: 'x' },
+          { x0: 14.65, z0: 24.1, count: 6, pitch: 2.54, along: 'x' },
         ],
+        pin1Pads: [
+          { xMm: -13.93, zMm: -24.1, sizeMm: 1.85 },
+          { xMm: -10.39, zMm: 24.1, sizeMm: 1.85 },
+          { xMm: 29.53, zMm: -2.04, sizeMm: 1.85 },
+        ],
+        shadowFootprints: [
+          { xMm: -29.2, zMm: -11.5, wMm: 16.0, dMm: 12.0, hMm: 10.8 },
+          { xMm: -28.0, zMm: 16.5, wMm: 14.2, dMm: 9.0, hMm: 10.8 },
+          { xMm: 11.5, zMm: 9.8, wMm: 35.6, dMm: 9.2, hMm: 5.8, silkOutline: true },
+          { xMm: -16.2, zMm: -11.5, wMm: 6.4, dMm: 6.4, hMm: 1.0, rotDeg: 45, silkOutline: true },
+          { xMm: -5.5, zMm: -2.5, wMm: 10.0, dMm: 4.0, hMm: 3.2, silkOutline: true },
+        ],
+        customDraw: (ctx, tx, ty, pxPerMm) => {
+          // Iconic white Arduino infinity symbol badge
+          ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+          ctx.lineWidth = Math.max(2, 0.36 * pxPerMm);
+          ctx.beginPath();
+          ctx.arc(tx(5.2), ty(-6.2), 2.1 * pxPerMm, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(tx(10.0), ty(-6.2), 2.1 * pxPerMm, 0, Math.PI * 2);
+          ctx.stroke();
+        },
+        silkLabels,
       });
       if (spec.mountingHolesMm) addMountingRings(spec.mountingHolesMm);
 
-      // Female header banks
-      addFemaleHeader(26.5, 2.6, -2.5, -24.1);
-      addFemaleHeader(21.5, 2.6, 22.8, -24.1);
-      addFemaleHeader(21.5, 2.6, -1.5, 24.1);
-      addFemaleHeader(16.0, 2.6, 21.0, 24.1);
+      // Female header banks (10 + 8 + 8 + 6 = 32 sockets)
+      addFemaleHeader(10, 1, -2.5, -24.1);
+      addFemaleHeader(8, 1, 22.8, -24.1);
+      addFemaleHeader(8, 1, -1.5, 24.1);
+      addFemaleHeader(6, 1, 21.0, 24.1);
 
       // Major Connectors & Socketed ATmega328P DIP-28
       registerSubpart('usb_b', buildUsbB(), -29.2, -11.5, 11.4);
@@ -1415,6 +1712,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       registerSubpart('xtal_16mhz', buildCrystalCan(10.0, 3.2, 4.0, '16.000'), -5.5, -2.5, 4.2);
       registerSubpart('btn_reset', buildTactileBtn(matRedCeramic, 1.12), -27.2, -21.8, 3.2);
       registerSubpart('icsp_hdr', buildPinHeader2x3(true), 30.8, 0.5, 8.6);
+      registerSubpart('icsp_16u2', buildPinHeader2x3(true), -18.5, -18.5, 8.4, Math.PI / 2);
       registerSubpart('cap_elec_1', buildElectrolyticCap(3.0, 5.4), -13.5, 11.5, 6.4);
       registerSubpart('cap_elec_2', buildElectrolyticCap(3.0, 5.4), -6.2, 11.5, 6.4);
 
@@ -1437,14 +1735,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_2', kind: 'res', x: -6.5, z: -14.2 },
       ]);
 
-      registerPin('5v', -6.5, pcbT + 8.3, 24.1);
-      registerPin('3v3', -9.0, pcbT + 8.3, 24.1);
-      registerPin('gnd', -1.5, pcbT + 8.3, 24.1);
-      registerPin('a0', 14.5, pcbT + 8.3, 24.1);
-      registerPin('a4', 24.6, pcbT + 8.3, 24.1);
-      registerPin('a5', 27.1, pcbT + 8.3, 24.1);
-      registerPin('d9', 15.5, pcbT + 8.3, -24.1);
-      registerPin('d13', -7.5, pcbT + 8.3, -24.1);
+      registerAllBoardPins('female');
       break;
     }
 
@@ -1452,6 +1743,33 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     // 6. ARDUINO MEGA 2560
     // -----------------------------------------------------------------------
     case 'arduino_mega': {
+      const megaTop10 = ['SCL', 'SDA', 'AREF', 'GND', '13', '12', '11', '10', '9', '8'];
+      const megaTopMid8 = ['7', '6', '5', '4', '3', '2', 'TX0', 'RX0'];
+      const megaTopR8 = ['TX3', 'RX3', 'TX2', 'RX2', 'TX1', 'RX1', 'SDA', 'SCL'];
+      const megaBotL8 = ['NC', 'IOREF', 'RST', '3V3', '5V', 'GND', 'GND', 'VIN'];
+      const megaBotMid8 = ['A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'];
+      const megaBotR8 = ['A8', 'A9', 'A10', 'A11', 'A12', 'A13', 'A14', 'A15'];
+      const silkLabels: SilkLabelSpec[] = [
+        { text: 'PWM (2–13)', xMm: -8.0, zMm: -17.2, sizeMm: 1.0 },
+        { text: 'COMMUNICATION', xMm: 30.5, zMm: -17.2, sizeMm: 1.0 },
+        { text: 'POWER', xMm: -18.0, zMm: 17.2, sizeMm: 1.0 },
+        { text: 'ANALOG IN (A0–A15)', xMm: 17.0, zMm: 17.2, sizeMm: 1.0 },
+        { text: 'DIGITAL 22–53', xMm: 39.0, zMm: 0, sizeMm: 1.0, rotDeg: -90 },
+        { text: 'ICSP', xMm: 25.0, zMm: 5.5, sizeMm: 0.9 },
+        { text: 'ICSP1', xMm: -34.5, zMm: -14.8, sizeMm: 0.8 },
+      ];
+      megaTop10.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: -29.93 + i * 2.54, zMm: -20.5, sizeMm: 0.8, rotDeg: -90 }));
+      megaTopMid8.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: -1.39 + i * 2.54, zMm: -20.5, sizeMm: 0.8, rotDeg: -90 }));
+      megaTopR8.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: 21.61 + i * 2.54, zMm: -20.5, sizeMm: 0.8, rotDeg: -90 }));
+      megaBotL8.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: -26.89 + i * 2.54, zMm: 20.5, sizeMm: 0.8, rotDeg: -90 }));
+      megaBotMid8.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: -3.39 + i * 2.54, zMm: 20.5, sizeMm: 0.8, rotDeg: -90 }));
+      megaBotR8.forEach((lbl, i) => silkLabels.push({ text: lbl, xMm: 19.61 + i * 2.54, zMm: 20.5, sizeMm: 0.8, rotDeg: -90 }));
+      for (let r = 0; r < 18; r += 2) {
+        const z = -((18 - 1) * 2.54) / 2 + r * 2.54;
+        const lbl = r === 0 ? '5V' : r === 17 ? 'GND' : `${20 + r}`;
+        silkLabels.push({ text: lbl, xMm: 42.4, zMm: z, sizeMm: 0.78 });
+      }
+
       addDetailedBoardPcb({
         w: 101.5,
         l: 53.3,
@@ -1465,25 +1783,38 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         titlePos: [-22, -11.5],
         viaCount: 80,
         traceCount: 68,
-        silkLabels: [
-          { text: 'PWM (2–13)', xMm: -18.5, zMm: -20.5, sizeMm: 1.1 },
-          { text: 'COMMUNICATION (TX1–3 · SDA · SCL)', xMm: 19.0, zMm: -20.5, sizeMm: 1.05 },
-          { text: 'POWER', xMm: -18.0, zMm: 20.5, sizeMm: 1.1 },
-          { text: 'ANALOG IN (A0–A15)', xMm: 17.0, zMm: 20.5, sizeMm: 1.1 },
-          { text: 'DIGITAL 22–53', xMm: 41.2, zMm: 0, sizeMm: 1.05, rotDeg: -90 },
-          { text: 'ICSP', xMm: 25.0, zMm: 5.5, sizeMm: 0.95 },
+        headerPadRows: [
+          { x0: -29.93, z0: -24.1, count: 10, pitch: 2.54, along: 'x' },
+          { x0: -1.39, z0: -24.1, count: 8, pitch: 2.54, along: 'x' },
+          { x0: 21.61, z0: -24.1, count: 8, pitch: 2.54, along: 'x' },
+          { x0: -26.89, z0: 24.1, count: 8, pitch: 2.54, along: 'x' },
+          { x0: -3.39, z0: 24.1, count: 8, pitch: 2.54, along: 'x' },
+          { x0: 19.61, z0: 24.1, count: 8, pitch: 2.54, along: 'x' },
+          { x0: 46.8, z0: -21.59, count: 18, pitch: 2.54, along: 'z', dualOffset: 1.27 },
         ],
+        pin1Pads: [
+          { xMm: -29.93, zMm: -24.1, sizeMm: 1.85 },
+          { xMm: 45.53, zMm: -21.59, sizeMm: 1.85 },
+        ],
+        shadowFootprints: [
+          { xMm: -45.5, zMm: -11.5, wMm: 16.0, dMm: 12.0, hMm: 10.8 },
+          { xMm: -44.2, zMm: 16.5, wMm: 14.2, dMm: 9.0, hMm: 10.8 },
+          { xMm: 10.5, zMm: 2.0, wMm: 14.2, dMm: 14.2, hMm: 1.5, silkOutline: true },
+          { xMm: 46.8, zMm: 0, wMm: 5.5, dMm: 46.0, hMm: 8.2, silkOutline: true },
+          { xMm: -32.2, zMm: -11.5, wMm: 6.4, dMm: 6.4, hMm: 1.0, rotDeg: 45, silkOutline: true },
+        ],
+        silkLabels,
       });
       if (spec.mountingHolesMm) addMountingRings(spec.mountingHolesMm);
 
-      // Extended Female Headers + Iconic 36-Pin Rear Double-Row Header
-      addFemaleHeader(26.5, 2.6, -18.5, -24.1);
-      addFemaleHeader(21.5, 2.6, 7.5, -24.1);
-      addFemaleHeader(21.5, 2.6, 30.5, -24.1);
-      addFemaleHeader(21.5, 2.6, -18.0, 24.1);
-      addFemaleHeader(21.5, 2.6, 5.5, 24.1);
-      addFemaleHeader(21.5, 2.6, 28.5, 24.1);
-      addFemaleHeader(5.4, 46.0, 46.8, 0);
+      // Extended Female Headers + Iconic 36-Pin (2x18) Rear Double-Row Header = 86 sockets
+      addFemaleHeader(10, 1, -18.5, -24.1);
+      addFemaleHeader(8, 1, 7.5, -24.1);
+      addFemaleHeader(8, 1, 30.5, -24.1);
+      addFemaleHeader(8, 1, -18.0, 24.1);
+      addFemaleHeader(8, 1, 5.5, 24.1);
+      addFemaleHeader(8, 1, 28.5, 24.1);
+      addFemaleHeader(2, 18, 46.8, 0);
 
       registerSubpart('usb_b', buildUsbB(), -45.5, -11.5, 11.4);
       registerSubpart('dc_barrel', buildDcBarrelJack(), -44.2, 16.5, 11.4);
@@ -1499,6 +1830,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       registerSubpart('xtal_16mhz', buildCrystalCan(9.6, 3.0, 3.8, '16.000'), -5.5, -3.5, 4.0);
       registerSubpart('btn_reset', buildTactileBtn(matRedCeramic, 1.12), -43.0, -21.8, 3.2);
       registerSubpart('icsp_hdr', buildPinHeader2x3(true), 25.0, 0.5, 8.6);
+      registerSubpart('icsp_16u2', buildPinHeader2x3(true), -34.5, -18.5, 8.4, Math.PI / 2);
       registerSubpart('cap_elec_1', buildElectrolyticCap(3.0, 5.4), -29.5, 12.0, 6.4);
       registerSubpart('cap_elec_2', buildElectrolyticCap(3.0, 5.4), -22.2, 12.0, 6.4);
 
@@ -1519,14 +1851,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_2', kind: 'res', x: -20.5, z: -14.2 },
       ]);
 
-      registerPin('5v', -22.5, pcbT + 8.3, 24.1);
-      registerPin('3v3', -25.0, pcbT + 8.3, 24.1);
-      registerPin('gnd', -17.5, pcbT + 8.3, 24.1);
-      registerPin('sda', 25.0, pcbT + 8.3, -24.1);
-      registerPin('scl', 27.6, pcbT + 8.3, -24.1);
-      registerPin('tx1', 30.2, pcbT + 8.3, -24.1);
-      registerPin('rx1', 32.8, pcbT + 8.3, -24.1);
-      registerPin('d13', -22.0, pcbT + 8.3, -24.1);
+      registerAllBoardPins('female');
       break;
     }
 
@@ -1560,6 +1885,14 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
           { x0: -7.62, z0: -17.78, count: 15, pitch: 2.54, along: 'z' },
           { x0: 7.62, z0: -17.78, count: 15, pitch: 2.54, along: 'z' },
         ],
+        pin1Pads: [{ xMm: -7.62, zMm: -17.78, sizeMm: 1.85 }],
+        shadowFootprints: [
+          { xMm: -7.62, zMm: 0, wMm: 2.5, dMm: 38.1, hMm: 2.4 },
+          { xMm: 7.62, zMm: 0, wMm: 2.5, dMm: 38.1, hMm: 2.4 },
+          { xMm: 0, zMm: 1.5, wMm: 6.8, dMm: 6.8, hMm: 1.0, rotDeg: 45, silkOutline: true },
+          { xMm: 0, zMm: -14.2, wMm: 4.8, dMm: 3.6, hMm: 1.0, silkOutline: true },
+          { xMm: 0, zMm: 19.2, wMm: 7.62, dMm: 5.1, hMm: 2.4, silkOutline: true },
+        ],
         silkLabels,
       });
       addSingleRowMalePins(15, -7.62, -17.78, 2.54, 'z');
@@ -1592,13 +1925,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_2', kind: 'res', x: 3.5, z: -5.2, rotY: Math.PI / 2 },
       ]);
 
-      registerPin('5v', 7.62, pcbT + 8.0, 10.16);
-      registerPin('3v3', 7.62, pcbT + 8.0, -12.7);
-      registerPin('gnd', 7.62, pcbT + 8.0, 15.24);
-      registerPin('a4', 7.62, pcbT + 8.0, 0.0);
-      registerPin('a5', 7.62, pcbT + 8.0, 2.54);
-      registerPin('d2', -7.62, pcbT + 8.0, -7.62);
-      registerPin('d13', -7.62, pcbT + 8.0, -17.78);
+      registerAllBoardPins('male');
       break;
     }
 
@@ -1634,6 +1961,21 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         headerPadRows: [
           { x0: -12.7, z0: -26.67, count: 22, pitch: 2.54, along: 'z' },
           { x0: 12.7, z0: -26.67, count: 22, pitch: 2.54, along: 'z' },
+        ],
+        pin1Pads: [
+          { xMm: -12.7, zMm: -26.67, sizeMm: 2.0 },
+          { xMm: 12.7, zMm: -26.67, sizeMm: 2.0 },
+        ],
+        shadowFootprints: [
+          { xMm: -12.7, zMm: 0, wMm: 2.54, dMm: 55.9, hMm: 2.5 },
+          { xMm: 12.7, zMm: 0, wMm: 2.54, dMm: 55.9, hMm: 2.5 },
+          { xMm: 0, zMm: -18.2, wMm: 18.0, dMm: 25.5, hMm: 3.2, silkOutline: true },
+          { xMm: -5.3, zMm: 28.0, wMm: 9.0, dMm: 7.4, hMm: 3.2, silkOutline: true },
+          { xMm: 5.3, zMm: 28.0, wMm: 9.0, dMm: 7.4, hMm: 3.2, silkOutline: true },
+          { xMm: 4.2, zMm: 13.5, wMm: 4.6, dMm: 4.6, hMm: 1.0, rotDeg: 45, silkOutline: true },
+          { xMm: -4.5, zMm: 11.2, wMm: 3.5, dMm: 6.5, hMm: 1.6 },
+          { xMm: -5.5, zMm: 21.0, wMm: 4.0, dMm: 3.2, hMm: 1.8 },
+          { xMm: 5.5, zMm: 21.0, wMm: 4.0, dMm: 3.2, hMm: 1.8 },
         ],
         silkLabels,
       });
@@ -1703,13 +2045,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_3', kind: 'res', x: 4.5, z: 2.2, rotY: Math.PI / 2 },
       ]);
 
-      registerPin('5v', -12.7, pcbT + 8.0, 21.5);
-      registerPin('3v3', -12.7, pcbT + 8.0, -24.1);
-      registerPin('gnd', 12.7, pcbT + 8.0, 21.5);
-      registerPin('io8', -12.7, pcbT + 8.0, -6.3);
-      registerPin('io9', -12.7, pcbT + 8.0, -3.8);
-      registerPin('io4', -12.7, pcbT + 8.0, -16.5);
-      registerPin('io48', 12.7, pcbT + 8.0, 6.3);
+      registerAllBoardPins('male');
       break;
     }
 
@@ -1744,6 +2080,19 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
           { x0: -7.62, z0: -8.89, count: 8, pitch: 2.54, along: 'z' },
           { x0: 7.62, z0: -8.89, count: 8, pitch: 2.54, along: 'z' },
         ],
+        pin1Pads: [
+          { xMm: -7.62, zMm: -8.89, sizeMm: 1.9 },
+          { xMm: 7.62, zMm: -8.89, sizeMm: 1.9 },
+        ],
+        shadowFootprints: [
+          { xMm: -7.62, zMm: 0, wMm: 2.54, dMm: 20.32, hMm: 2.5 },
+          { xMm: 7.62, zMm: 0, wMm: 2.54, dMm: 20.32, hMm: 2.5 },
+          { xMm: 0, zMm: -0.8, wMm: 5.2, dMm: 5.2, hMm: 1.0, silkOutline: true },
+          { xMm: 0, zMm: -8.9, wMm: 4.8, dMm: 2.1, hMm: 1.4, silkOutline: true },
+          { xMm: 0, zMm: 8.6, wMm: 9.0, dMm: 7.4, hMm: 3.2, silkOutline: true },
+          { xMm: -3.8, zMm: 3.8, wMm: 3.0, dMm: 2.4, hMm: 1.4 },
+          { xMm: 3.8, zMm: 3.8, wMm: 3.0, dMm: 2.4, hMm: 1.4 },
+        ],
         silkLabels,
       });
       addSingleRowMalePins(8, -7.62, -8.89, 2.54, 'z');
@@ -1771,12 +2120,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_2', kind: 'res', x: 1.5, z: 4.2 },
       ]);
 
-      registerPin('5v', 7.62, pcbT + 8.0, -8.89);
-      registerPin('3v3', 7.62, pcbT + 8.0, -3.81);
-      registerPin('gnd', 7.62, pcbT + 8.0, -6.35);
-      registerPin('io8', -7.62, pcbT + 8.0, 3.81);
-      registerPin('io9', -7.62, pcbT + 8.0, 6.35);
-      registerPin('io4', -7.62, pcbT + 8.0, -6.35);
+      registerAllBoardPins('male');
       break;
     }
 
@@ -1814,6 +2158,20 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
           { x0: -10.16, z0: -24.13, count: 20, pitch: 2.54, along: 'z' },
           { x0: 10.16, z0: -24.13, count: 20, pitch: 2.54, along: 'z' },
         ],
+        pin1Pads: [
+          { xMm: -10.16, zMm: -24.13, sizeMm: 1.95 },
+          { xMm: 10.16, zMm: -24.13, sizeMm: 1.95 },
+        ],
+        shadowFootprints: [
+          { xMm: -10.16, zMm: 0, wMm: 2.54, dMm: 50.8, hMm: 2.5 },
+          { xMm: 10.16, zMm: 0, wMm: 2.54, dMm: 50.8, hMm: 2.5 },
+          { xMm: 0, zMm: -2.2, wMm: 7.4, dMm: 7.4, hMm: 1.3, rotDeg: 45, silkOutline: true },
+          { xMm: -5.4, zMm: -10.2, wMm: 3.6, dMm: 7.4, hMm: 2.2, silkOutline: true },
+          { xMm: 0, zMm: -24.2, wMm: 7.6, dMm: 5.4, hMm: 2.8, silkOutline: true },
+          { xMm: 1.2, zMm: 10.8, wMm: 7.62, dMm: 2.54, hMm: 2.4, silkOutline: true },
+          { xMm: 1.2, zMm: 14.5, wMm: 7.62, dMm: 2.54, hMm: 2.4, silkOutline: true },
+          { xMm: 0, zMm: 24.4, wMm: 10.2, dMm: 2.54, hMm: 2.5, silkOutline: true },
+        ],
         silkLabels,
       });
       addSingleRowMalePins(20, -10.16, -24.13, 2.54, 'z');
@@ -1843,12 +2201,19 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
 
       registerSubpart('ldo_rt9193', buildSot23(), -5.2, -18.5, 1.8, 0, [3.0, 1.15, 2.2]);
 
-      // Iconic Yellow BOOT0 & BOOT1 Jumper Shunts on 3-Pin Headers!
+      // Iconic Yellow BOOT0 & BOOT1 Jumper Shunts on 3-Pin Pointed Headers!
+      const bootPinGeo = makePointedPinGeo(5.2, 0.64);
       const makeBootJumper = () => {
         const jg = new THREE.Group();
         jg.add(makeBox(7.62, 2.2, 2.54, matBlackPlastic, 0, 0, 0, disposables));
+        for (const sx of [-1.27, 1.27]) {
+          jg.add(makeBox(0.14, 0.42, 2.56, matHole, sx, 1.82, 0, disposables));
+        }
         for (const px of [-2.54, 0, 2.54]) {
-          jg.add(makeBox(0.64, 5.2, 0.64, matGold, px, 2.2, 0, disposables));
+          const pin = new THREE.Mesh(bootPinGeo, matGold);
+          pin.position.set(px, 2.2, 0);
+          pin.castShadow = true;
+          jg.add(pin);
         }
         // Yellow plastic shunt cap bridging pins 0 & 1
         jg.add(makeBox(5.1, 4.4, 2.55, matYellow, -1.27, 2.25, 0, disposables));
@@ -1869,13 +2234,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_3', kind: 'res', x: 5.4, z: 6.5, rotY: Math.PI / 2 },
       ]);
 
-      registerPin('5v', 10.16, pcbT + 8.0, 19.0);
-      registerPin('3v3', 10.16, pcbT + 8.0, 24.1);
-      registerPin('gnd', 10.16, pcbT + 8.0, 21.5);
-      registerPin('pb7', -10.16, pcbT + 8.0, 11.4);
-      registerPin('pb6', -10.16, pcbT + 8.0, 8.8);
-      registerPin('pa9', 10.16, pcbT + 8.0, -3.8);
-      registerPin('pc13', -10.16, pcbT + 8.0, -19.0);
+      registerAllBoardPins('male');
       break;
     }
 
@@ -1897,6 +2256,17 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         viaCount: 44,
         traceCount: 36,
         accentHex: '#38bdf8',
+        shadowFootprints: [
+          { xMm: 0, zMm: 0.2, wMm: 19.6, dMm: 18.4, hMm: 0.9, silkOutline: true },
+          { xMm: -18.5, zMm: 0.5, wMm: 6.2, dMm: 5.0, hMm: 1.6 },
+          { xMm: 18.5, zMm: 0.5, wMm: 6.2, dMm: 5.0, hMm: 1.6 },
+          { xMm: 0, zMm: -14.2, wMm: 11.6, dMm: 4.8, hMm: 0.6 },
+          { xMm: 0, zMm: -19.2, wMm: 7.6, dMm: 5.4, hMm: 2.8, silkOutline: true },
+          { xMm: -15.5, zMm: -11.5, wMm: 7.0, dMm: 7.0, hMm: 1.8, silkOutline: true },
+          { xMm: -15.2, zMm: 9.2, wMm: 6.2, dMm: 6.2, hMm: 1.0, silkOutline: true },
+          { xMm: 15.2, zMm: 9.2, wMm: 3.8, dMm: 3.8, hMm: 1.0, silkOutline: true },
+          { xMm: 13.5, zMm: -12.0, wMm: 3.6, dMm: 2.8, hMm: 1.2 },
+        ],
         customDraw: (ctx, tx, ty, pxPerMm) => {
           // Iconic colorful top-corner geometric chevron accents
           ctx.fillStyle = '#38bdf8';
@@ -1913,11 +2283,15 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
           ctx.lineTo(tx(26), ty(-11));
           ctx.closePath();
           ctx.fill();
-          // Gold trace fingers along bottom edge connector
+          // Gold edge trace leads feeding into the 16 small fingers & 5 alligator rings
+          const edgePins = getMcuBoardPinout('microbit_v2') ?? [];
           ctx.fillStyle = '#d7b46b';
-          for (let i = 0; i < 20; i++) {
-            const gx = -22.5 + i * 2.36;
-            ctx.fillRect(tx(gx) - 0.45 * pxPerMm, ty(13.8), 0.9 * pxPerMm, 5.2 * pxPerMm);
+          for (const ep of edgePins) {
+            if (ep.key === 'p0' || ep.key === 'p1' || ep.key === 'p2' || ep.key === '3v' || ep.key === 'gnd') {
+              ctx.fillRect(tx(ep.xMm) - 0.6 * pxPerMm, ty(12.2), 1.2 * pxPerMm, 3.0 * pxPerMm);
+            } else {
+              ctx.fillRect(tx(ep.xMm) - 0.42 * pxPerMm, ty(13.2), 0.84 * pxPerMm, 6.8 * pxPerMm);
+            }
           }
         },
         silkLabels: [
@@ -1932,26 +2306,65 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         ],
       });
 
-      // Gold Edge Connector + 5 Alligator Rings (0, 1, 2, 3V, GND)
+      // Sculpted Gold Edge Connector (InstancedMesh batched): 5 plated rings + 16 individual gold fingers
       const edgeGroup = new THREE.Group();
-      edgeGroup.add(makeBox(48.2, 0.24, 6.0, matGold, 0, 0, 0, disposables));
+      edgeGroup.add(makeBox(49.0, 0.12, 6.2, matBlackPlastic, 0, 0.02, 0, disposables));
       const ringXs = [-19.5, -9.8, 0, 9.8, 19.5];
-      const ringKeys = ['p0', 'p1', 'p2', '3v', 'gnd'];
-      ringXs.forEach((rx, idx) => {
-        const ringGeo = new THREE.RingGeometry(2.1, 3.65, 22);
-        ringGeo.rotateX(-Math.PI / 2);
-        const ring = new THREE.Mesh(ringGeo, matGold);
-        ring.position.set(rx, 0.16, 0);
-        const holeGeo = new THREE.CylinderGeometry(2.0, 2.0, pcbT + 0.2, 16);
-        const hole = new THREE.Mesh(holeGeo, matHole);
-        hole.position.set(rx, -pcbT / 2, 0);
-        edgeGroup.add(ring, hole);
-        disposables.push(ringGeo, holeGeo);
-        registerPin(ringKeys[idx], rx, pcbT + 1.4, 17.2);
-      });
-      registerSubpart('edge_gold', edgeGroup, 0, 17.2, 2.2);
+      const ringShape = new THREE.Shape();
+      ringShape.absarc(0, 0, 3.65, 0, Math.PI * 2, false);
+      const ringHolePath = new THREE.Path();
+      ringHolePath.absarc(0, 0, 2.05, 0, Math.PI * 2, true);
+      ringShape.holes.push(ringHolePath);
+      const ringCollarGeo = new THREE.ExtrudeGeometry(ringShape, { depth: 0.32, bevelEnabled: false, curveSegments: 22 });
+      ringCollarGeo.rotateX(-Math.PI / 2);
+      const holeGeo = new THREE.CylinderGeometry(2.0, 2.0, pcbT + 0.24, 16);
+      disposables.push(ringCollarGeo, holeGeo);
 
-      // 5x5 Red LED Matrix (heart pattern) — individually liftable assembly!
+      const ringsInst = new THREE.InstancedMesh(ringCollarGeo, matGold, ringXs.length);
+      const holesInst = new THREE.InstancedMesh(holeGeo, matHole, ringXs.length);
+      const edgeDummy = new THREE.Object3D();
+      ringXs.forEach((rx, rIdx) => {
+        edgeDummy.position.set(rx, 0.08, 0);
+        edgeDummy.updateMatrix();
+        ringsInst.setMatrixAt(rIdx, edgeDummy.matrix);
+        edgeDummy.position.set(rx, -pcbT / 2 + 0.04, 0);
+        edgeDummy.updateMatrix();
+        holesInst.setMatrixAt(rIdx, edgeDummy.matrix);
+      });
+      ringsInst.instanceMatrix.needsUpdate = true;
+      ringsInst.computeBoundingSphere();
+      holesInst.instanceMatrix.needsUpdate = true;
+      holesInst.computeBoundingSphere();
+      edgeGroup.add(ringsInst, holesInst);
+
+      const mbPins = getMcuBoardPinout('microbit_v2') ?? [];
+      const smallEdgePins = mbPins.filter(
+        (ep) => ep.key !== 'p0' && ep.key !== 'p1' && ep.key !== 'p2' && ep.key !== '3v' && ep.key !== 'gnd',
+      );
+      if (smallEdgePins.length > 0) {
+        const fingerGeo = new THREE.BoxGeometry(1.22, 0.24, 2.15);
+        const gapGeo = new THREE.BoxGeometry(0.28, 0.16, 2.2);
+        const fingerInst = new THREE.InstancedMesh(fingerGeo, matGold, smallEdgePins.length);
+        const gapInst = new THREE.InstancedMesh(gapGeo, matHole, smallEdgePins.length);
+        smallEdgePins.forEach((ep, idx) => {
+          edgeDummy.position.set(ep.xMm, 0.14, ep.zMm - 17.2);
+          edgeDummy.updateMatrix();
+          fingerInst.setMatrixAt(idx, edgeDummy.matrix);
+          edgeDummy.position.set(ep.xMm - 0.75, 0.06, ep.zMm - 17.2);
+          edgeDummy.updateMatrix();
+          gapInst.setMatrixAt(idx, edgeDummy.matrix);
+        });
+        fingerInst.instanceMatrix.needsUpdate = true;
+        fingerInst.computeBoundingSphere();
+        gapInst.instanceMatrix.needsUpdate = true;
+        gapInst.computeBoundingSphere();
+        edgeGroup.add(fingerInst, gapInst);
+        disposables.push(fingerGeo, gapGeo);
+      }
+      registerSubpart('edge_gold', edgeGroup, 0, 17.2, 2.2);
+      registerMicrobitPins();
+
+      // 5x5 Red LED Matrix (heart pattern, InstancedMesh batched!) — individually liftable assembly!
       const matrixGroup = new THREE.Group();
       const heart = [
         [0, 1, 0, 1, 0],
@@ -1961,16 +2374,49 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         [0, 0, 1, 0, 0],
       ];
       const ledOffMat = new THREE.MeshStandardMaterial({ color: '#3b1c20', roughness: 0.45 });
-      disposables.push(ledOffMat);
+      const matBaseGeo = new THREE.BoxGeometry(1.9, 0.25, 2.4);
+      const matLensGeo = new THREE.BoxGeometry(1.5, 0.55, 1.95);
+      disposables.push(ledOffMat, matBaseGeo, matLensGeo);
+
+      const litCoords: Array<[number, number]> = [];
+      const offCoords: Array<[number, number]> = [];
       for (let r = 0; r < 5; r++) {
         for (let c = 0; c < 5; c++) {
-          const lit = heart[r][c] === 1;
           const x = (c - 2) * 4.2;
           const z = (r - 2) * 3.9;
-          matrixGroup.add(makeBox(1.9, 0.25, 2.4, matLedBase, x, 0, z, disposables));
-          matrixGroup.add(makeBox(1.5, 0.55, 1.95, lit ? matLedRed : ledOffMat, x, 0.25, z, disposables));
+          if (heart[r][c] === 1) litCoords.push([x, z]);
+          else offCoords.push([x, z]);
         }
       }
+
+      const baseInst = new THREE.InstancedMesh(matBaseGeo, matLedBase, 25);
+      const litInst = new THREE.InstancedMesh(matLensGeo, matLedRed, litCoords.length);
+      const offInst = new THREE.InstancedMesh(matLensGeo, ledOffMat, offCoords.length);
+      const mDummy = new THREE.Object3D();
+      let bIdx = 0;
+      litCoords.forEach(([x, z], i) => {
+        mDummy.position.set(x, 0.125, z);
+        mDummy.updateMatrix();
+        baseInst.setMatrixAt(bIdx++, mDummy.matrix);
+        mDummy.position.set(x, 0.525, z);
+        mDummy.updateMatrix();
+        litInst.setMatrixAt(i, mDummy.matrix);
+      });
+      offCoords.forEach(([x, z], i) => {
+        mDummy.position.set(x, 0.125, z);
+        mDummy.updateMatrix();
+        baseInst.setMatrixAt(bIdx++, mDummy.matrix);
+        mDummy.position.set(x, 0.525, z);
+        mDummy.updateMatrix();
+        offInst.setMatrixAt(i, mDummy.matrix);
+      });
+      baseInst.instanceMatrix.needsUpdate = true;
+      baseInst.computeBoundingSphere();
+      litInst.instanceMatrix.needsUpdate = true;
+      litInst.computeBoundingSphere();
+      offInst.instanceMatrix.needsUpdate = true;
+      offInst.computeBoundingSphere();
+      matrixGroup.add(baseInst, litInst, offInst);
       registerSubpart('led_matrix_5x5', matrixGroup, 0, 0.2, 2.4, 0, [19.4, 1.2, 18.2]);
 
       // Tactile Buttons A & B (with crisp metallic bezels & 4 gull-wing legs)

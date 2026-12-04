@@ -37,6 +37,14 @@ export type ComponentType =
   | 'prop_car'
   | 'prop_water_tank';
 
+export interface ComponentPinDef {
+  key: string;
+  label: string;
+  kind: 'gpio' | 'power3v3' | 'power5v' | 'gnd' | 'i2c_sda' | 'i2c_scl' | 'bus';
+  defaultGpio?: number | string;
+  busGroup?: string;
+}
+
 export interface ComponentCatalogItem {
   type: ComponentType;
   nameTh: string;
@@ -55,13 +63,7 @@ export interface ComponentCatalogItem {
     | 'power'
     | 'prop';
   footprintMm: { width: number; length: number; height: number };
-  pins: {
-    key: string;
-    label: string;
-    kind: 'gpio' | 'power3v3' | 'power5v' | 'gnd' | 'i2c_sda' | 'i2c_scl' | 'bus';
-    defaultGpio?: number | string;
-    busGroup?: string;
-  }[];
+  pins: ComponentPinDef[];
   cutoutHint?: {
     shape: 'circle' | 'rect' | 'dual_circle';
     widthMm: number;
@@ -250,6 +252,7 @@ export interface EnvironmentInputs {
   motionDetected: boolean;
   radarDetected?: boolean;
   waterLevelPct?: number;
+  drainValveOpen?: boolean;
   potValues: Record<string, number>;
   buttonStates: Record<string, boolean>;
 }
@@ -268,6 +271,7 @@ export interface SimulationState {
   sdActive?: boolean;
   waterLevelPct?: number;
   pumpActive?: boolean;
+  pumpFlowLph?: number;
   error: string | null;
 }
 

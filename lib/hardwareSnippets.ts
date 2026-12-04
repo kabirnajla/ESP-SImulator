@@ -886,6 +886,21 @@ export function describeComponentPinCallout(
   const pinDef = spec.pins.find((p) => p.key === pinKey);
   const directTarget = comp.pinMap[pinKey];
   const pinLabel = pinDef?.label ?? pinKey.toUpperCase();
+  const extraPeers = extraWires
+    .filter(
+      (w) =>
+        (w.from.kind === 'comp' && w.from.compId === comp.id && w.from.pinKey === pinKey) ||
+        (w.to.kind === 'comp' && w.to.compId === comp.id && w.to.pinKey === pinKey),
+    )
+    .map((w) => {
+      const peer =
+        w.from.kind === 'comp' && w.from.compId === comp.id && w.from.pinKey === pinKey
+          ? w.to
+          : w.from;
+      if (peer.kind === 'esp32') return `ESP32 ${peer.pinLabel}`;
+      const pc = components.find((c) => c.id === peer.compId);
+      return `${pc?.label ?? peer.compId} · ${peer.pinKey}`;
+    });
 
   let subtitle: string;
   let codeHint: string;
@@ -895,9 +910,10 @@ export function describeComponentPinCallout(
         ? `ต่อถึง ESP32 D${resolvedGpio} (GPIO ${resolvedGpio})`
         : `Wired to ESP32 D${resolvedGpio} (GPIO ${resolvedGpio})`;
     codeHint = `const int ${toConstName(comp.label, comp.type.toUpperCase())}_${pinKey.toUpperCase()} = ${resolvedGpio};`;
-  } else if (directTarget) {
-    subtitle = lang === 'th' ? `ต่อกับขาไฟ ${directTarget}` : `Wired to ${directTarget}`;
-    codeHint = `// Power / Ground connection (${directTarget})`;
+  } else if (directTarget || extraPeers.length > 0) {
+    const targets = [directTarget, ...extraPeers].filter(Boolean).join(', ');
+    subtitle = lang === 'th' ? `เชื่อมต่อกับ ${targets}` : `Wired to ${targets}`;
+    codeHint = `// Connected (${targets})`;
   } else {
     subtitle =
       lang === 'th'
@@ -916,7 +932,8 @@ export function describeComponentPinCallout(
     title: `${comp.label} · ${pinLabel}`,
     subtitle,
     codeHint,
-    accentColor: resolvedGpio !== null ? '#EA580C' : '#0284C7',
+    accentColor:
+      resolvedGpio !== null || directTarget || extraPeers.length > 0 ? '#EA580C' : '#0284C7',
   };
 }
 

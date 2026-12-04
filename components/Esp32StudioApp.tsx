@@ -12,7 +12,6 @@ import {
   Save,
   Upload,
   Globe,
-  FolderOpen,
   Move,
   Rotate3d,
   Cable,
@@ -33,6 +32,7 @@ import CodeSimulatorPanel from './CodeSimulatorPanel';
 import ComponentBuilderPanel from './ComponentBuilderPanel';
 import EnclosureCadPanel from './EnclosureCadPanel';
 import PinoutPanel from './PinoutPanel';
+import TemplateLibraryView from './TemplateLibraryView';
 import { COMPONENT_CATALOG } from '@/lib/esp32Pinout';
 import {
   BuiltEnclosureGeometries,
@@ -70,7 +70,11 @@ import {
   smartInsertIntoSketch,
   SmartInsertSpec,
 } from '@/lib/codeGenerator';
-import { DEFAULT_FREEFORM_CODE, STARTER_PRESETS } from '@/lib/templates';
+import {
+  DEFAULT_FREEFORM_CODE,
+  mergeTemplateIntoWorkspace,
+  STARTER_PRESETS,
+} from '@/lib/templates';
 import {
   BoardPose,
   ComponentType,
@@ -95,7 +99,7 @@ const Workbench3D = dynamic(() => import('./Workbench3D'), {
   ),
 });
 
-type ActiveSection = 'simulator' | 'components' | 'enclosure' | 'pinout';
+type ActiveSection = 'simulator' | 'components' | 'enclosure' | 'pinout' | 'templates';
 
 const STORAGE_KEY = 'esp32_studio_workspace_v3';
 
@@ -116,7 +120,6 @@ export default function Esp32StudioApp() {
   const [selection, setSelection] = useState<SelectionTarget>(null);
   const [interactionTool, setInteractionTool] = useState<InteractionTool>('move');
   const [pendingWireFrom, setPendingWireFrom] = useState<WireEndpoint | null>(null);
-  const [presetsOpen, setPresetsOpen] = useState<boolean>(false);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState<boolean>(false);
   const [rightPanelWidth, setRightPanelWidth] = useState<number>(460);
   const [bottomDockCollapsed, setBottomDockCollapsed] = useState<boolean>(false);
@@ -160,9 +163,11 @@ export default function Esp32StudioApp() {
     buttonStates: {},
   });
 
+  const liveWaterPct = simState.waterLevelPct ?? envInputs.waterLevelPct ?? 25;
+
   const spatialSensorInfo = useMemo(
-    () => compute3DSpatialSensorReadings(components),
-    [components],
+    () => compute3DSpatialSensorReadings(components, liveWaterPct),
+    [components, liveWaterPct],
   );
 
   const effectiveEnvInputs = useMemo<EnvironmentInputs>(() => {
@@ -248,22 +253,33 @@ export default function Esp32StudioApp() {
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          projectName,
-          boardPresent,
-          boardPose,
-          code,
-          components,
-          extraWires,
-          enclosureConfig,
-        }),
-      );
-    } catch {
-      // Ignore quota errors
-    }
+    const payload = {
+      projectName,
+      boardPresent,
+      boardPose,
+      code,
+      components,
+      extraWires,
+      enclosureConfig,
+    };
+    let flushed = false;
+    const flushNow = () => {
+      if (flushed) return;
+      flushed = true;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // Ignore quota errors
+      }
+    };
+    const timer = window.setTimeout(flushNow, 450);
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+    };
   }, [projectName, boardPresent, boardPose, code, components, extraWires, enclosureConfig]);
 
   useEffect(() => {
@@ -519,6 +535,7 @@ export default function Esp32StudioApp() {
     setPendingWireFrom(null);
     setLastExportMessage(null);
     setBoardPresent(true);
+    setActiveSection('simulator');
 
     if (presetId === '__blank__') {
       const pose = { xMm: 0, zMm: 0, rotationDeg: 0 };
@@ -542,7 +559,6 @@ export default function Esp32StudioApp() {
           [],
         ),
       );
-      setPresetsOpen(false);
       triggerCamera('iso');
       return;
     }
@@ -567,8 +583,48 @@ export default function Esp32StudioApp() {
         preset.components,
       ),
     );
-    setPresetsOpen(false);
     triggerCamera('iso');
+  };
+
+  const handleMergePreset = (presetId: string) => {
+    const preset = STARTER_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setIsRunning(false);
+    piezoSynth.stop();
+    runtimeRef.current = null;
+    setSimState(createInitialSimulationState());
+    setPendingWireFrom(null);
+    setLastExportMessage(null);
+
+    const merged = mergeTemplateIntoWorkspace({
+      preset,
+      existingBoardPose: boardPose,
+      existingBoardPresent: boardPresent,
+      existingComponents: components,
+      existingExtraWires: extraWires,
+      existingCode: code,
+    });
+
+    setBoardPresent(true);
+    setComponents(merged.components);
+    setExtraWires(merged.extraWires);
+    setCode(merged.code);
+    setEnclosureConfig((prev) =>
+      clampEnclosureConfigToHardware(prev, boardPose, true, merged.components),
+    );
+    setActiveSection('simulator');
+
+    const focusId = merged.addedComponentIds[0];
+    if (focusId) {
+      const target: SelectionTarget = { kind: 'comp', id: focusId };
+      setSelection(target);
+      triggerFocus(target);
+    }
+    showCodeFeedback(
+      lang === 'th'
+        ? `เพิ่มอุปกรณ์จาก "${preset.titleTh}" เข้า Simulator หลักแล้ว`
+        : `Added "${preset.titleEn}" into main Simulator`,
+    );
   };
 
   const handleAddComponent = (type: ComponentType) => {
@@ -1006,7 +1062,7 @@ export default function Esp32StudioApp() {
           <span className="font-display">ESP32 Studio</span>
         </a>
 
-        {/* Zone 2: 4 Single-line Workspace Tabs */}
+        {/* Zone 2: Single-line Workspace Tabs */}
         <nav aria-label="Workspace Sections" className="hidden md:flex items-center gap-6">
           {(
             [
@@ -1014,6 +1070,7 @@ export default function Esp32StudioApp() {
               { id: 'components', label: t.navComponents },
               { id: 'enclosure', label: t.navEnclosure },
               { id: 'pinout', label: t.navPinout },
+              { id: 'templates', label: t.navTemplates },
             ] as const
           ).map((item) => {
             const active = activeSection === item.id;
@@ -1061,6 +1118,7 @@ export default function Esp32StudioApp() {
             { id: 'components', label: t.navComponents },
             { id: 'enclosure', label: t.navEnclosure },
             { id: 'pinout', label: t.navPinout },
+            { id: 'templates', label: t.navTemplates },
           ] as const
         ).map((item) => (
           <button
@@ -1078,8 +1136,19 @@ export default function Esp32StudioApp() {
         ))}
       </div>
 
-      {/* Main Open Freeform Creative Workbench */}
+      {/* Main Open Freeform Creative Workbench OR Dedicated Templates Gallery */}
       <main className="flex-1 flex flex-col lg:flex-row min-h-0">
+        {activeSection === 'templates' ? (
+          <TemplateLibraryView
+            lang={lang}
+            t={t}
+            currentPartCount={components.length}
+            onCreateFromTemplate={handleLoadPreset}
+            onAddToSimulator={handleMergePreset}
+            onBackToSimulator={() => setActiveSection('simulator')}
+          />
+        ) : (
+          <>
         {/* Left/Center 3D CAD & Hardware Stage */}
         <section
           aria-label="3D Hardware and Enclosure Viewport"
@@ -1170,14 +1239,6 @@ export default function Esp32StudioApp() {
             <div className="pointer-events-auto flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setPresetsOpen((o) => !o)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white text-xs font-semibold text-stone-800 cursor-pointer"
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-[#EA580C]" />
-                <span className="hidden sm:inline">{t.presetsBtn}</span>
-              </button>
-              <button
-                type="button"
                 onClick={handleSaveJson}
                 aria-label={t.saveJson}
                 title={t.saveJson}
@@ -1252,47 +1313,6 @@ export default function Esp32StudioApp() {
               </button>
             </div>
           </div>
-
-          {/* Starter Presets Drawer/Popover */}
-          {presetsOpen && (
-            <div className="absolute top-16 right-4 z-20 w-80 max-w-[90vw] rounded-xl border border-[#D6D0C4] bg-[#FAF8F3] shadow-lg p-3 space-y-2">
-              <div className="flex items-center justify-between pb-1 border-b border-[#E5E0D5]">
-                <span className="text-xs font-bold text-stone-900">{t.presetsBtn}</span>
-                <button
-                  type="button"
-                  onClick={() => setPresetsOpen(false)}
-                  aria-label="Close presets"
-                  className="p-1 text-stone-500 hover:text-stone-900 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleLoadPreset('__blank__')}
-                className="w-full text-left p-2 rounded-lg border border-dashed border-[#D6D0C4] bg-white hover:border-[#EA580C] text-xs font-semibold text-stone-900 cursor-pointer"
-              >
-                + {lang === 'th' ? 'เริ่มโต๊ะงานเปล่า (เฉพาะ ESP32)' : 'Blank Workbench (ESP32 Only)'}
-              </button>
-              <div className="space-y-1.5 max-h-64 overflow-y-auto">
-                {STARTER_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => handleLoadPreset(p.id)}
-                    className="w-full text-left p-2 rounded-lg border border-[#E5E0D5] bg-white hover:border-[#EA580C] cursor-pointer"
-                  >
-                    <div className="text-xs font-semibold text-stone-900">
-                      {lang === 'th' ? p.titleTh : p.titleEn}
-                    </div>
-                    <div className="text-[11px] text-stone-500 line-clamp-2 mt-0.5">
-                      {lang === 'th' ? p.descTh : p.descEn}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Lazy-Loaded 3D Canvas */}
           <Workbench3D
@@ -1649,6 +1669,8 @@ export default function Esp32StudioApp() {
                 />
               )}
             </aside>
+          </>
+        )}
           </>
         )}
       </main>

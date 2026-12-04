@@ -1,4 +1,9 @@
-import { StarterPreset } from './types';
+import { BoardPose, PlacedComponent, StarterPreset, WireConnection } from './types';
+import {
+  footprintsOverlap,
+  getComponentFootprint,
+  getEsp32Footprint,
+} from './layoutPhysics';
 
 export const DEFAULT_FREEFORM_CODE = `// Freeform ESP32 Sandbox Sketch
 const int LED = 2; // Onboard Blue LED
@@ -351,7 +356,7 @@ void loop() {
         type: 'water_pump',
         label: '5V Water Pump',
         xMm: 18,
-        zMm: -24,
+        zMm: -27,
         yMm: 0,
         rotationDeg: 0,
         pinMap: { vcc: 'VIN', in: 'D26', gnd: 'GND' },
@@ -360,8 +365,8 @@ void loop() {
         id: 'tank-1',
         type: 'prop_water_tank',
         label: 'Water Tank',
-        xMm: 20,
-        zMm: 16,
+        xMm: 18,
+        zMm: 12,
         yMm: 0,
         rotationDeg: 0,
         pinMap: {},
@@ -370,10 +375,11 @@ void loop() {
         id: 'ultra-pump',
         type: 'hcsr04',
         label: 'HC-SR04 (Upright)',
-        xMm: -38,
-        zMm: -34,
+        xMm: 18,
+        zMm: 42,
         yMm: 0,
-        rotationDeg: 0,
+        rotationDeg: 180,
+        rotXDeg: 90,
         standVertical: true,
         pinMap: { vcc: 'VIN', trig: 'D5', echo: 'D18', gnd: 'GND' },
       },
@@ -381,10 +387,10 @@ void loop() {
     enclosureOverrides: {
       style: 'open_frame',
       innerWidthMm: 112,
-      innerLengthMm: 98,
+      innerLengthMm: 106,
       innerHeightMm: 36,
       offsetXMm: -10,
-      offsetZMm: -6,
+      offsetZMm: 4,
     },
   },
   {
@@ -484,3 +490,144 @@ void loop() {
     },
   },
 ];
+
+export interface MergeTemplateResult {
+  components: PlacedComponent[];
+  extraWires: WireConnection[];
+  code: string;
+  addedComponentIds: string[];
+}
+
+/**
+ * Merges a starter template cleanly into an active simulator workspace without removing
+ * existing boards/components, shifting cloned template hardware into free +X space,
+ * remapping IDs + extraWires, and safely combining Arduino code without duplicate setup/loop.
+ */
+export function mergeTemplateIntoWorkspace(opts: {
+  preset: StarterPreset;
+  existingBoardPose: BoardPose;
+  existingBoardPresent: boolean;
+  existingComponents: PlacedComponent[];
+  existingExtraWires: WireConnection[];
+  existingCode: string;
+  idSuffix?: string;
+}): MergeTemplateResult {
+  const {
+    preset,
+    existingBoardPose,
+    existingBoardPresent,
+    existingComponents,
+    existingExtraWires,
+    existingCode,
+  } = opts;
+  const suffix = opts.idSuffix ?? `${Date.now().toString(36)}`;
+
+  const existingObstacles = existingComponents.map((c) => getComponentFootprint(c));
+  if (existingBoardPresent) {
+    existingObstacles.push(getEsp32Footprint(existingBoardPose));
+  }
+
+  let existingMaxX = 20;
+  for (const ob of existingObstacles) {
+    existingMaxX = Math.max(existingMaxX, ob.xMm + ob.halfW);
+  }
+
+  let templateMinX = Infinity;
+  for (const c of preset.components) {
+    const fp = getComponentFootprint(c);
+    templateMinX = Math.min(templateMinX, c.xMm - fp.halfW);
+  }
+  if (!Number.isFinite(templateMinX)) templateMinX = 0;
+
+  let clusterShiftX =
+    existingObstacles.length > 0 ? Math.ceil(existingMaxX - templateMinX + 18) : 0;
+
+  // Verify entire template cluster doesn't collide with any existing footprint
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const hasCollision = preset.components.some((tc) => {
+      const shiftedFp = getComponentFootprint({ ...tc, xMm: tc.xMm + clusterShiftX });
+      return existingObstacles.some((ob) => footprintsOverlap(shiftedFp, ob, 4));
+    });
+    if (!hasCollision) break;
+    clusterShiftX += 18;
+  }
+
+  const idMap = new Map<string, string>();
+  const addedComponents: PlacedComponent[] = [];
+  const existingIds = new Set(existingComponents.map((c) => c.id));
+
+  for (let i = 0; i < preset.components.length; i++) {
+    const src = preset.components[i];
+    let nextId = `${src.type}-${suffix}-${i + 1}`;
+    while (existingIds.has(nextId)) {
+      nextId = `${nextId}x`;
+    }
+    existingIds.add(nextId);
+    idMap.set(src.id, nextId);
+
+    // Fine-nudge only if cluster shift was 0 and single part happened to collide
+    let placedX = src.xMm + clusterShiftX;
+    let placedZ = src.zMm;
+    const allCurrentObs = [
+      ...existingObstacles,
+      ...addedComponents.map((ac) => getComponentFootprint(ac)),
+    ];
+    for (let guard = 0; guard < 12; guard++) {
+      const fp = getComponentFootprint({ ...src, xMm: placedX, zMm: placedZ });
+      if (!allCurrentObs.some((ob) => footprintsOverlap(fp, ob, 2.5))) break;
+      placedZ += 14;
+    }
+
+    addedComponents.push({
+      ...src,
+      id: nextId,
+      xMm: Math.round(placedX),
+      zMm: Math.round(placedZ),
+      pinMap: { ...src.pinMap },
+    });
+  }
+
+  const addedExtraWires: WireConnection[] = [];
+  for (let i = 0; i < (preset.extraWires ?? []).length; i++) {
+    const ew = preset.extraWires![i];
+    const remapEp = (ep: WireConnection['from']): WireConnection['from'] => {
+      if (ep.kind === 'comp') {
+        return { kind: 'comp', compId: idMap.get(ep.compId) ?? ep.compId, pinKey: ep.pinKey };
+      }
+      return { ...ep };
+    };
+    addedExtraWires.push({
+      ...ew,
+      id: `${ew.id}-${suffix}-${i + 1}`,
+      from: remapEp(ew.from),
+      to: remapEp(ew.to),
+    });
+  }
+
+  const isBlankCode =
+    !existingCode.trim() || existingCode.trim() === DEFAULT_FREEFORM_CODE.trim();
+  let mergedCode = existingCode;
+  if (isBlankCode) {
+    mergedCode = preset.code;
+  } else if (preset.code.trim() && preset.code.trim() !== DEFAULT_FREEFORM_CODE.trim()) {
+    const pinHints = addedComponents
+      .flatMap((c) =>
+        Object.entries(c.pinMap).map(([k, v]) => `//   ${c.label}.${k} -> ${v}`),
+      )
+      .slice(0, 12);
+    const noteBlock = [
+      '',
+      `// --- Added Template Hardware: ${preset.titleEn} ---`,
+      ...(pinHints.length > 0 ? pinHints : ['//   Connected components merged onto workbench.']),
+    ].join('\n');
+    mergedCode = `${existingCode.trimEnd()}\n${noteBlock}\n`;
+  }
+
+  return {
+    components: [...existingComponents, ...addedComponents],
+    extraWires: [...existingExtraWires, ...addedExtraWires],
+    code: mergedCode,
+    addedComponentIds: addedComponents.map((c) => c.id),
+  };
+}
+

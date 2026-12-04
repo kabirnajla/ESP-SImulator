@@ -27,7 +27,8 @@ const PCB_T = 1.6;
  * Preserves backward-compatible primary keys ('3v3', '5v', 'sda', 'scl', 'tx', 'rx', 'gnd', 'gpio17', 'gpio18', 'gpio27').
  */
 function buildRpi40Pins(cx: number, zCenter: number): BoardPinSpec[] {
-  const yTip = PCB_T + 8.6;
+  // Seat DuPont plug at top of 2.5mm plastic header so the 5.6mm housing sleeves the full gold pin
+  const yTip = PCB_T + 2.5;
   const x0 = cx - (19 * 2.54) / 2;
 
   // Standard 40-pin Raspberry Pi header ordered Pin 1..40:
@@ -97,7 +98,8 @@ function buildRpi40Pins(cx: number, zCenter: number): BoardPinSpec[] {
 }
 
 function buildPicoWPins(): BoardPinSpec[] {
-  const yTip = PCB_T + 8.0;
+  // 2.4mm plastic header base so DuPont sleeves over full 5.3mm gold pins
+  const yTip = PCB_T + 2.4;
   const leftDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
     { key: 'gp0', label: 'GP0 (TX0)', kind: 'gpio', defaultGpio: 'TX2' },
     { key: 'gp1', label: 'GP1 (RX0)', kind: 'gpio', defaultGpio: 'RX2' },
@@ -150,6 +152,13 @@ function buildPicoWPins(): BoardPinSpec[] {
   rightDefs.forEach((p, i) => {
     out.push({ ...p, xMm: 8.89, yMm: yTip, zMm: Number((-24.13 + i * 2.54).toFixed(3)) });
   });
+  // 3-pin SWD Debug Header seated on top of 2.4mm header plastic
+  const ySwd = PCB_T + 2.4;
+  out.push(
+    { key: 'swclk', label: 'SWCLK (SWD Pin 1)', kind: 'gpio', xMm: -2.54, yMm: ySwd, zMm: 3.8 },
+    { key: 'swd_gnd', label: 'GND (SWD Pin 2)', kind: 'gnd', xMm: 0, yMm: ySwd, zMm: 3.8 },
+    { key: 'swdio', label: 'SWDIO (SWD Pin 3)', kind: 'gpio', xMm: 2.54, yMm: ySwd, zMm: 3.8 },
+  );
   return out;
 }
 
@@ -212,7 +221,26 @@ function buildArduinoUnoPins(): BoardPinSpec[] {
     { key: 'a5', label: 'A5 (SCL)', kind: 'i2c_scl', defaultGpio: 'D22' },
   ]);
 
-  return [...topLeft10, ...topRight8, ...botLeft8, ...botRight6];
+  // 2x3 Male ICSP (ATmega328P) & 2x3 Male ICSP1 (16U2) seated on 2.4mm plastic base
+  const yMale = PCB_T + 2.4;
+  const icspMain: BoardPinSpec[] = [
+    { key: 'icsp_miso', label: 'ICSP MISO', kind: 'gpio', xMm: 29.53, yMm: yMale, zMm: -2.04 },
+    { key: 'icsp_vcc', label: 'ICSP 5V', kind: 'power5v', xMm: 32.07, yMm: yMale, zMm: -2.04 },
+    { key: 'icsp_sck', label: 'ICSP SCK', kind: 'gpio', xMm: 29.53, yMm: yMale, zMm: 0.5 },
+    { key: 'icsp_mosi', label: 'ICSP MOSI', kind: 'gpio', xMm: 32.07, yMm: yMale, zMm: 0.5 },
+    { key: 'icsp_rst', label: 'ICSP RESET', kind: 'gpio', xMm: 29.53, yMm: yMale, zMm: 3.04 },
+    { key: 'icsp_gnd', label: 'ICSP GND', kind: 'gnd', xMm: 32.07, yMm: yMale, zMm: 3.04 },
+  ];
+  const icspUsb: BoardPinSpec[] = [
+    { key: 'icsp1_miso', label: 'ICSP1 MISO (16U2)', kind: 'gpio', xMm: -21.04, yMm: yMale, zMm: -17.23 },
+    { key: 'icsp1_vcc', label: 'ICSP1 5V (16U2)', kind: 'power5v', xMm: -21.04, yMm: yMale, zMm: -19.77 },
+    { key: 'icsp1_sck', label: 'ICSP1 SCK (16U2)', kind: 'gpio', xMm: -18.5, yMm: yMale, zMm: -17.23 },
+    { key: 'icsp1_mosi', label: 'ICSP1 MOSI (16U2)', kind: 'gpio', xMm: -18.5, yMm: yMale, zMm: -19.77 },
+    { key: 'icsp1_rst', label: 'ICSP1 RESET (16U2)', kind: 'gpio', xMm: -15.96, yMm: yMale, zMm: -17.23 },
+    { key: 'icsp1_gnd', label: 'ICSP1 GND (16U2)', kind: 'gnd', xMm: -15.96, yMm: yMale, zMm: -19.77 },
+  ];
+
+  return [...topLeft10, ...topRight8, ...botLeft8, ...botRight6, ...icspMain, ...icspUsb];
 }
 
 function buildArduinoMegaPins(): BoardPinSpec[] {
@@ -307,11 +335,30 @@ function buildArduinoMegaPins(): BoardPinSpec[] {
     rear36.push({ ...rightP, xMm: Number((46.8 + 1.27).toFixed(3)), yMm: ySock, zMm: rz });
   });
 
-  return [...topLeft10, ...topMid8, ...topRight8, ...botLeft8, ...botMid8, ...botRight8, ...rear36];
+  // 2x3 Male ICSP (ATmega2560) & 2x3 Male ICSP1 (16U2) seated on 2.4mm plastic base
+  const yMale = PCB_T + 2.4;
+  const icspMain: BoardPinSpec[] = [
+    { key: 'icsp_miso', label: 'ICSP MISO', kind: 'gpio', xMm: 23.73, yMm: yMale, zMm: -2.04 },
+    { key: 'icsp_vcc', label: 'ICSP 5V', kind: 'power5v', xMm: 26.27, yMm: yMale, zMm: -2.04 },
+    { key: 'icsp_sck', label: 'ICSP SCK', kind: 'gpio', xMm: 23.73, yMm: yMale, zMm: 0.5 },
+    { key: 'icsp_mosi', label: 'ICSP MOSI', kind: 'gpio', xMm: 26.27, yMm: yMale, zMm: 0.5 },
+    { key: 'icsp_rst', label: 'ICSP RESET', kind: 'gpio', xMm: 23.73, yMm: yMale, zMm: 3.04 },
+    { key: 'icsp_gnd', label: 'ICSP GND', kind: 'gnd', xMm: 26.27, yMm: yMale, zMm: 3.04 },
+  ];
+  const icspUsb: BoardPinSpec[] = [
+    { key: 'icsp1_miso', label: 'ICSP1 MISO (16U2)', kind: 'gpio', xMm: -37.04, yMm: yMale, zMm: -17.23 },
+    { key: 'icsp1_vcc', label: 'ICSP1 5V (16U2)', kind: 'power5v', xMm: -37.04, yMm: yMale, zMm: -19.77 },
+    { key: 'icsp1_sck', label: 'ICSP1 SCK (16U2)', kind: 'gpio', xMm: -34.5, yMm: yMale, zMm: -17.23 },
+    { key: 'icsp1_mosi', label: 'ICSP1 MOSI (16U2)', kind: 'gpio', xMm: -34.5, yMm: yMale, zMm: -19.77 },
+    { key: 'icsp1_rst', label: 'ICSP1 RESET (16U2)', kind: 'gpio', xMm: -31.96, yMm: yMale, zMm: -17.23 },
+    { key: 'icsp1_gnd', label: 'ICSP1 GND (16U2)', kind: 'gnd', xMm: -31.96, yMm: yMale, zMm: -19.77 },
+  ];
+
+  return [...topLeft10, ...topMid8, ...topRight8, ...botLeft8, ...botMid8, ...botRight8, ...rear36, ...icspMain, ...icspUsb];
 }
 
 function buildArduinoNanoPins(): BoardPinSpec[] {
-  const yTip = PCB_T + 8.0;
+  const yTip = PCB_T + 2.4;
   // Matches exact silkscreen arrays in boardModels.ts:
   // leftNano = ['D13','3V3','REF','A0','A1','A2','A3','A4','A5','A6','A7','5V','RST','GND','VIN']
   // rightNano = ['D12','D11','D10','D9','D8','D7','D6','D5','D4','D3','D2','GND','RST','RX0','TX1']
@@ -357,11 +404,21 @@ function buildArduinoNanoPins(): BoardPinSpec[] {
   rightDefs.forEach((p, i) => {
     out.push({ ...p, xMm: 7.62, yMm: yTip, zMm: Number((-17.78 + i * 2.54).toFixed(3)) });
   });
+  // 2x3 Male ICSP Header seated on 2.4mm plastic base
+  const yIcsp = PCB_T + 2.4;
+  out.push(
+    { key: 'icsp_miso', label: 'ICSP MISO', kind: 'gpio', xMm: -2.54, yMm: yIcsp, zMm: 20.47 },
+    { key: 'icsp_vcc', label: 'ICSP 5V', kind: 'power5v', xMm: -2.54, yMm: yIcsp, zMm: 17.93 },
+    { key: 'icsp_sck', label: 'ICSP SCK', kind: 'gpio', xMm: 0, yMm: yIcsp, zMm: 20.47 },
+    { key: 'icsp_mosi', label: 'ICSP MOSI', kind: 'gpio', xMm: 0, yMm: yIcsp, zMm: 17.93 },
+    { key: 'icsp_rst', label: 'ICSP RESET', kind: 'gpio', xMm: 2.54, yMm: yIcsp, zMm: 20.47 },
+    { key: 'icsp_gnd', label: 'ICSP GND', kind: 'gnd', xMm: 2.54, yMm: yIcsp, zMm: 17.93 },
+  );
   return out;
 }
 
 function buildEsp32S3Pins(): BoardPinSpec[] {
-  const yTip = PCB_T + 8.0;
+  const yTip = PCB_T + 2.4;
   // Matches exact silkscreen arrays in boardModels.ts (22 left + 22 right = 44 pins)
   const leftDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
     { key: '3v3', label: '3V3 (1)', kind: 'power3v3', defaultGpio: '3V3' },
@@ -423,7 +480,7 @@ function buildEsp32S3Pins(): BoardPinSpec[] {
 }
 
 function buildEsp32C3Pins(): BoardPinSpec[] {
-  const yTip = PCB_T + 8.0;
+  const yTip = PCB_T + 2.4;
   // Matches exact silkscreen arrays in boardModels.ts (8 left + 8 right = 16 pins)
   // c3L = ['5', '6', '7', '8', '9', '10', '20', '21']
   // c3R = ['5V', 'G', '3V3', '4', '3', '2', '1', '0']
@@ -459,7 +516,7 @@ function buildEsp32C3Pins(): BoardPinSpec[] {
 }
 
 function buildStm32BluePillPins(): BoardPinSpec[] {
-  const yTip = PCB_T + 8.0;
+  const yTip = PCB_T + 2.4;
   // Matches exact silkscreen arrays in boardModels.ts (20 left + 20 right = 40 pins)
   // bpL = ['VB','C13','C14','C15','A0','A1','A2','A3','A4','A5','A6','A7','B0','B1','B10','B11','R','3V3','G','G']
   // bpR = ['B12','B13','B14','B15','A8','A9','A10','A11','A12','A15','B3','B4','B5','B6','B7','B8','B9','5V','G','3V3']
@@ -515,6 +572,14 @@ function buildStm32BluePillPins(): BoardPinSpec[] {
   rightDefs.forEach((p, i) => {
     out.push({ ...p, xMm: 10.16, yMm: yTip, zMm: Number((-24.13 + i * 2.54).toFixed(3)) });
   });
+  // 4-pin Male SWD Header seated on 2.4mm plastic base
+  const ySwd = PCB_T + 2.4;
+  out.push(
+    { key: 'swd_3v3', label: 'SWD 3.3V', kind: 'power3v3', xMm: -3.81, yMm: ySwd, zMm: 24.4 },
+    { key: 'swdio', label: 'SWDIO', kind: 'gpio', xMm: -1.27, yMm: ySwd, zMm: 24.4 },
+    { key: 'swdclk', label: 'SWCLK', kind: 'gpio', xMm: 1.27, yMm: ySwd, zMm: 24.4 },
+    { key: 'swd_gnd', label: 'SWD GND', kind: 'gnd', xMm: 3.81, yMm: ySwd, zMm: 24.4 },
+  );
   return out;
 }
 
@@ -557,9 +622,22 @@ function buildMicrobitV2Pins(): BoardPinSpec[] {
   return [...rings, ...edgePins];
 }
 
+function buildRpi4bPins(): BoardPinSpec[] {
+  const yPoe = PCB_T + 2.4;
+  const base40 = buildRpi40Pins(-10, -24.5);
+  // 2x2 PoE HAT male header at (20.5, -24.5)
+  return [
+    ...base40,
+    { key: 'poe_tr1', label: 'PoE TR1 (Pair 1+)', kind: 'gpio', xMm: 19.23, yMm: yPoe, zMm: -25.77 },
+    { key: 'poe_tr2', label: 'PoE TR2 (Pair 1-)', kind: 'gpio', xMm: 21.77, yMm: yPoe, zMm: -25.77 },
+    { key: 'poe_tr3', label: 'PoE TR3 (Pair 2+)', kind: 'gpio', xMm: 19.23, yMm: yPoe, zMm: -23.23 },
+    { key: 'poe_tr4', label: 'PoE TR4 (Pair 2-)', kind: 'gpio', xMm: 21.77, yMm: yPoe, zMm: -23.23 },
+  ];
+}
+
 export const MCU_BOARD_PINOUTS: Record<McuBoardType, BoardPinSpec[]> = {
   rpi_5: buildRpi40Pins(-10, -24.5),
-  rpi_4b: buildRpi40Pins(-10, -24.5),
+  rpi_4b: buildRpi4bPins(),
   rpi_zero2w: buildRpi40Pins(0, -11.5),
   rpi_pico_w: buildPicoWPins(),
   arduino_uno: buildArduinoUnoPins(),

@@ -65,15 +65,130 @@ function createCanvasTex(
   h: number,
   draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
 ): THREE.CanvasTexture {
+  if (typeof document === 'undefined') {
+    const fallback = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    fallback.needsUpdate = true;
+    return fallback as unknown as THREE.CanvasTexture;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-  draw(ctx, w, h);
+  const ctx = canvas.getContext('2d');
+  if (ctx) draw(ctx, w, h);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = currentMaxAnisotropy;
   return tex;
+}
+
+function paintModulePcbDetails(
+  ctx: CanvasRenderingContext2D,
+  cw: number,
+  ch: number,
+  opts: {
+    seedKey: string;
+    traceLight?: string;
+    traceDark?: string;
+    traceCount?: number;
+    viaCount?: number;
+    pin1Pads?: Array<[number, number, number?]>;
+    footprints?: Array<[number, number, number, number]>;
+  },
+): void {
+  const {
+    seedKey,
+    traceLight = 'rgba(255,255,255,0.14)',
+    traceDark = 'rgba(0,0,0,0.28)',
+    traceCount = 16,
+    viaCount = 14,
+    pin1Pads = [],
+    footprints = [],
+  } = opts;
+
+  let s = 2166136261;
+  for (let i = 0; i < seedKey.length; i++) {
+    s ^= seedKey.charCodeAt(i);
+    s = Math.imul(s, 16777619);
+  }
+  const rng = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  // Radial solder-mask sheen
+  const grad = ctx.createRadialGradient(cw * 0.48, ch * 0.46, cw * 0.08, cw * 0.5, ch * 0.5, Math.max(cw, ch) * 0.72);
+  grad.addColorStop(0, 'rgba(255,255,255,0.065)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.16)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, cw, ch);
+
+  // 45-degree routed copper traces
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const unit = Math.max(1, Math.min(cw, ch) * 0.012);
+  for (let i = 0; i < traceCount; i++) {
+    const x0 = (0.1 + rng() * 0.8) * cw;
+    const y0 = (0.1 + rng() * 0.8) * ch;
+    const len = (0.12 + rng() * 0.24) * Math.min(cw, ch);
+    const ang = Math.floor(rng() * 8) * (Math.PI / 4);
+    const x1 = Math.max(12, Math.min(cw - 12, x0 + Math.cos(ang) * len));
+    const y1 = Math.max(12, Math.min(ch - 12, y0 + Math.sin(ang) * len));
+    const x2 = Math.max(12, Math.min(cw - 12, x1 + (rng() - 0.5) * len));
+    const y2 = Math.max(12, Math.min(ch - 12, y1 + (rng() - 0.5) * len));
+
+    ctx.strokeStyle = traceDark;
+    ctx.lineWidth = unit * 1.45;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+
+    ctx.strokeStyle = traceLight;
+    ctx.lineWidth = unit * 0.78;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+
+  // Micro-vias
+  const rVia = Math.max(2.4, unit * 1.15);
+  for (let v = 0; v < viaCount; v++) {
+    const vx = (0.1 + rng() * 0.8) * cw;
+    const vy = (0.1 + rng() * 0.8) * ch;
+    ctx.fillStyle = '#c9b27a';
+    ctx.beginPath();
+    ctx.arc(vx, vy, rVia, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#111318';
+    ctx.beginPath();
+    ctx.arc(vx, vy, rVia * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ambient shadow footprints
+  for (const [fx, fy, fw, fh] of footprints) {
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(fx - fw / 2 + unit, fy - fh / 2 + unit, fw, fh);
+    ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+    ctx.lineWidth = Math.max(1.5, unit * 0.55);
+    ctx.strokeRect(fx - fw / 2, fy - fh / 2, fw, fh);
+  }
+
+  // Square Pin-1 copper pads
+  for (const [px, py, size] of pin1Pads) {
+    const sz = size ?? Math.max(10, unit * 3.8);
+    ctx.fillStyle = '#dfb147';
+    ctx.fillRect(px - sz / 2, py - sz / 2, sz, sz);
+    ctx.fillStyle = '#14171e';
+    ctx.beginPath();
+    ctx.arc(px, py, sz * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 let sharedHaloTex: THREE.CanvasTexture | null = null;
@@ -777,17 +892,19 @@ export function buildEsp32BoardGroup(): Esp32BoardHandles {
     botPinsInstanced.setMatrixAt(idx, pinDummy.matrix);
   });
   topPinsInstanced.instanceMatrix.needsUpdate = true;
+  topPinsInstanced.computeBoundingSphere();
   botPinsInstanced.instanceMatrix.needsUpdate = true;
+  botPinsInstanced.computeBoundingSphere();
   group.add(topPinsInstanced, botPinsInstanced);
   disposables.push(unitTopPinGeo, unitBotPinGeo);
 
-  // Clickable pin hit spheres centered on top pins (1.55mm radius for reliable picking)
-  const hitGeo = new THREE.SphereGeometry(1.55, 8, 8);
+  // Tight non-overlapping cylindrical pin colliders centered on top pins (2.24mm dia < 2.54mm pitch)
+  const hitGeo = new THREE.CylinderGeometry(1.12, 1.12, 6.0, 10);
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
   disposables.push(hitGeo, hitMat);
   for (const p of ESP32_PINS) {
     const hit = new THREE.Mesh(hitGeo, hitMat);
-    hit.position.set(p.xMm, PCB_T + HEADER_H + 2.2, p.zMm);
+    hit.position.set(p.xMm, PCB_T + HEADER_H + 2.7, p.zMm);
     hit.userData.esp32PinLabel = p.label;
     hit.userData.esp32PinSide = p.side;
     group.add(hit);
@@ -987,6 +1104,7 @@ export function buildEsp32BoardGroup(): Esp32BoardHandles {
 export interface ComponentVisualHandle {
   group: THREE.Group;
   pinOffsets: Record<string, THREE.Vector3>;
+  pinNormals?: Record<string, THREE.Vector3>;
   subparts?: Record<string, BoardSubpartHandle>;
   updateVisual: (params: {
     digitalVal?: number;
@@ -1001,11 +1119,14 @@ export interface ComponentVisualHandle {
     radarDetected?: boolean;
     pumpFlow?: number;
     waterLevelPct?: number;
+    inflowActive?: boolean;
     armBaseAngle?: number;
     armGripAngle?: number;
     toneFreq?: number;
     sdActive?: boolean;
   }) => void;
+  tickVisual?: (dt: number, elapsedSec: number) => void;
+  setPumpTarget?: (targetInCompLocal: THREE.Vector3 | null, waterSurfaceLocalY?: number) => void;
   dispose: () => void;
 }
 
@@ -1135,9 +1256,14 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
   group.name = `COMP_${comp.id}`;
   const disposables: Array<{ dispose: () => void }> = [];
   const pinOffsets: Record<string, THREE.Vector3> = {};
+  const pinNormals: Record<string, THREE.Vector3> = {};
   let updateVisual: ComponentVisualHandle['updateVisual'] = () => {};
+  let tickVisual: ComponentVisualHandle['tickVisual'];
+  let setPumpTarget: ComponentVisualHandle['setPumpTarget'];
 
-  const sharedHitGeo = new THREE.SphereGeometry(1.75, 10, 10);
+  // Tight non-overlapping cylindrical colliders (< 2.54mm pitch diameter) so adjacent header pins never block one another
+  const sharedMaleHitGeo = new THREE.CylinderGeometry(1.12, 1.12, 6.2, 10);
+  const sharedFlushHitGeo = new THREE.CylinderGeometry(1.12, 1.12, 2.6, 10);
   const sharedHitMat = new THREE.MeshBasicMaterial({ visible: false });
   const sharedPadGeo = new THREE.CylinderGeometry(0.78, 0.78, 0.24, 14);
   const sharedPadMat = new THREE.MeshStandardMaterial({
@@ -1150,13 +1276,30 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     roughness: 0.62,
     metalness: 0.04,
   });
+  const headerGrooveMat = new THREE.MeshStandardMaterial({
+    color: '#0b0d12',
+    roughness: 0.9,
+    metalness: 0.02,
+  });
   const goldPinMat = new THREE.MeshStandardMaterial({
     color: '#e0be6d',
     metalness: 0.88,
     roughness: 0.18,
   });
   const sharedHeaderBlockGeo = new THREE.BoxGeometry(2.44, 2.5, 2.44);
-  const sharedGoldPinGeo = new THREE.BoxGeometry(0.64, 5.8, 0.64);
+  const sharedHeaderGrooveGeo = new THREE.BoxGeometry(2.48, 0.36, 0.14);
+  // Standard 2.54mm pin height: 2.5mm plastic base + 5.88mm exposed gold post so 5.6mm DuPont housing sleeves completely
+  const pinShaftUnit = new THREE.BoxGeometry(0.64, 5.4, 0.64);
+  pinShaftUnit.translate(0, 5.2, 0);
+  const pinTipUnit = new THREE.ConeGeometry(0.45, 0.48, 4, 1);
+  pinTipUnit.rotateY(Math.PI / 4);
+  pinTipUnit.translate(0, 8.14, 0);
+  const mergedPin = mergeGeometries([pinShaftUnit.toNonIndexed(), pinTipUnit.toNonIndexed()]);
+  pinShaftUnit.dispose();
+  pinTipUnit.dispose();
+  const sharedGoldPinGeo = mergedPin ?? new THREE.BoxGeometry(0.64, 5.8, 0.64);
+  if (!mergedPin) sharedGoldPinGeo.translate(0, 5.4, 0);
+
   const smdPkgMat = new THREE.MeshStandardMaterial({ color: '#1d2028', roughness: 0.45 });
   const smdResMat = new THREE.MeshStandardMaterial({ color: '#2b323d', roughness: 0.5 });
   const smdCapMat = new THREE.MeshStandardMaterial({ color: '#c48d54', roughness: 0.45 });
@@ -1167,13 +1310,16 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
   });
 
   disposables.push(
-    sharedHitGeo,
+    sharedMaleHitGeo,
+    sharedFlushHitGeo,
     sharedHitMat,
     sharedPadGeo,
     sharedPadMat,
     headerPlasticMat,
+    headerGrooveMat,
     goldPinMat,
     sharedHeaderBlockGeo,
+    sharedHeaderGrooveGeo,
     sharedGoldPinGeo,
     smdPkgMat,
     smdResMat,
@@ -1181,7 +1327,7 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     silverLeadMat,
   );
 
-  // Permanent 2.54mm male header pin + solder pad + wire collider (never disappears when unplugged)
+  // Permanent 2.54mm pointed male header pin + solder pad + wire collider (never disappears when unplugged)
   const addPinHeader = (
     pinKey: string,
     pos: THREE.Vector3,
@@ -1189,31 +1335,44 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
       withHeader?: boolean;
       pinHeight?: number;
       hitHeightOffset?: number;
+      normal?: THREE.Vector3;
     },
   ) => {
     const withHeader = opts?.withHeader ?? true;
-    const hitYOffset = opts?.hitHeightOffset ?? (withHeader ? 2.6 : 0.4);
-    pinOffsets[pinKey] = pos.clone();
-
-    const pad = new THREE.Mesh(sharedPadGeo, sharedPadMat);
-    pad.position.set(pos.x, Math.max(0.2, pos.y - 0.12), pos.z);
-    pad.layers.set(1);
-    group.add(pad);
+    const normal = (opts?.normal ?? new THREE.Vector3(0, 1, 0)).clone().normalize();
+    const hitOffset = opts?.hitHeightOffset ?? (withHeader ? 5.2 : 0.6);
+    if (opts?.normal) {
+      pinNormals[pinKey] = normal.clone();
+    }
+    // Seat plug on top of 2.5mm plastic base when withHeader=true so DuPont housing sleeves full exposed gold pin
+    pinOffsets[pinKey] = withHeader
+      ? pos.clone().addScaledVector(normal, 2.5)
+      : pos.clone();
 
     if (withHeader) {
+      const pad = new THREE.Mesh(sharedPadGeo, sharedPadMat);
+      pad.position.set(pos.x, Math.max(0.2, pos.y - 0.12), pos.z);
+      pad.layers.set(1);
+      group.add(pad);
+
       const blk = new THREE.Mesh(sharedHeaderBlockGeo, headerPlasticMat);
       blk.position.set(pos.x, pos.y + 1.25, pos.z);
       blk.castShadow = true;
       group.add(blk);
 
+      const groove = new THREE.Mesh(sharedHeaderGrooveGeo, headerGrooveMat);
+      groove.position.set(pos.x, pos.y + 2.34, pos.z + 1.2);
+      group.add(groove);
+
       const pin = new THREE.Mesh(sharedGoldPinGeo, goldPinMat);
-      pin.position.set(pos.x, pos.y + 2.9, pos.z);
+      pin.position.set(pos.x, pos.y, pos.z);
       pin.castShadow = true;
       group.add(pin);
     }
 
-    const hitMesh = new THREE.Mesh(sharedHitGeo, sharedHitMat);
-    hitMesh.position.set(pos.x, pos.y + hitYOffset, pos.z);
+    const hitMesh = new THREE.Mesh(withHeader ? sharedMaleHitGeo : sharedFlushHitGeo, sharedHitMat);
+    hitMesh.position.copy(pos).addScaledVector(normal, hitOffset);
+    hitMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
     hitMesh.userData.compId = comp.id;
     hitMesh.userData.compPinKey = pinKey;
     group.add(hitMesh);
@@ -1257,48 +1416,96 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
 
   if (comp.type === 'breadboard') {
     const bbTex = createBreadboardTopTexture();
-    const bbGeo = new THREE.BoxGeometry(54.5, 8.2, 82.0);
     const bbTopMat = new THREE.MeshStandardMaterial({ map: bbTex, roughness: 0.72 });
     const bbSideMat = new THREE.MeshStandardMaterial({ color: '#ebe3d2', roughness: 0.72 });
-    const bbBaseMat = new THREE.MeshStandardMaterial({ color: '#d9cfbb', roughness: 0.8 });
+    const bbGrooveMat = new THREE.MeshStandardMaterial({ color: '#ddd4c1', roughness: 0.78 });
+    const bbFoamMat = new THREE.MeshStandardMaterial({ color: '#d4cab6', roughness: 0.92 });
 
-    const bb = new THREE.Mesh(bbGeo, [
+    // Lower solid core (0..6.9mm) + stepped upper halves forming a genuine 3D recessed DIP channel (-1.7..+1.7mm)
+    const bbLowerGeo = new THREE.BoxGeometry(54.5, 6.9, 82.0);
+    const bbLower = new THREE.Mesh(bbLowerGeo, bbSideMat);
+    bbLower.position.y = 3.45;
+    bbLower.castShadow = true;
+    bbLower.receiveShadow = true;
+
+    const bbUpperGeo = new THREE.BoxGeometry(54.5, 1.3, 82.0);
+    // Split top surface subtly using masked texture + physical recessed trench groove & side bevel cheeks
+    const bbTopSlab = new THREE.Mesh(bbUpperGeo, [
       bbSideMat, bbSideMat, bbTopMat, bbSideMat, bbSideMat, bbSideMat,
     ]);
-    bb.position.y = 4.1;
-    bb.castShadow = true;
-    bb.receiveShadow = true;
+    bbTopSlab.position.y = 7.55;
+    bbTopSlab.castShadow = true;
+    bbTopSlab.receiveShadow = true;
 
-    // Interlocking dovetail tabs on side walls for authentic 400pt breadboard detail
-    const tabL1 = makeBox(1.2, 6.4, 7.5, bbSideMat, -27.7, 0.9, -22);
-    const tabL2 = makeBox(1.2, 6.4, 7.5, bbSideMat, -27.7, 0.9, 22);
+    const dipTrenchCheekGeo = new THREE.BoxGeometry(0.45, 0.32, 79.6);
+    const cheekL = new THREE.Mesh(dipTrenchCheekGeo, bbGrooveMat);
+    cheekL.position.set(-1.72, 8.12, 0);
+    const cheekR = new THREE.Mesh(dipTrenchCheekGeo, bbGrooveMat);
+    cheekR.position.set(1.72, 8.12, 0);
+    const endRimGeo = new THREE.BoxGeometry(54.5, 0.25, 0.7);
+    const rimT = new THREE.Mesh(endRimGeo, bbGrooveMat);
+    rimT.position.set(0, 8.28, -40.65);
+    const rimB = new THREE.Mesh(endRimGeo, bbGrooveMat);
+    rimB.position.set(0, 8.28, 40.65);
+
+    // Interlocking dovetail tabs (InstancedMesh) on side walls + adhesive PE foam backing
+    const tabGeo = new THREE.BoxGeometry(1.3, 6.4, 7.6);
+    const tabsInst = new THREE.InstancedMesh(tabGeo, bbSideMat, 4);
+    const dummy = new THREE.Object3D();
+    [
+      [-27.8, 3.9, -22],
+      [-27.8, 3.9, 22],
+      [27.8, 3.9, -22],
+      [27.8, 3.9, 22],
+    ].forEach(([tx, ty, tz], idx) => {
+      dummy.position.set(tx, ty, tz);
+      dummy.updateMatrix();
+      tabsInst.setMatrixAt(idx, dummy.matrix);
+    });
+    tabsInst.instanceMatrix.needsUpdate = true;
+    tabsInst.computeBoundingSphere();
+
     const footGeo = new THREE.BoxGeometry(52.5, 0.5, 80.0);
-    const foot = new THREE.Mesh(footGeo, bbBaseMat);
+    const foot = new THREE.Mesh(footGeo, bbFoamMat);
     foot.position.y = -0.25;
 
-    group.add(bb, tabL1, tabL2, foot);
-    disposables.push(bbTex, bbGeo, bbTopMat, bbSideMat, bbBaseMat, tabL1.geometry, tabL2.geometry, footGeo);
+    group.add(bbLower, bbTopSlab, cheekL, cheekR, rimT, rimB, tabsInst, foot);
+    disposables.push(
+      bbTex, bbLowerGeo, bbUpperGeo, dipTrenchCheekGeo, endRimGeo, tabGeo, footGeo,
+      bbTopMat, bbSideMat, bbGrooveMat, bbFoamMat,
+    );
 
-    // 400-Point InstancedMesh metallic socket collars (1 GPU draw call!)
+    // 400-Point InstancedMesh metallic socket collars + dark interior throats (2 GPU draw calls total!)
     const socketMat = new THREE.MeshStandardMaterial({
       color: '#c7aa63',
-      metalness: 0.72,
-      roughness: 0.3,
+      metalness: 0.76,
+      roughness: 0.28,
     });
-    const socketGeo = new THREE.BoxGeometry(1.18, 0.08, 1.18);
+    const holeInMat = new THREE.MeshStandardMaterial({
+      color: '#18191e',
+      roughness: 0.92,
+    });
+    const socketGeo = new THREE.BoxGeometry(1.18, 0.1, 1.18);
+    const throatGeo = new THREE.BoxGeometry(0.74, 0.12, 0.74);
     const inst = new THREE.InstancedMesh(socketGeo, socketMat, BREADBOARD_SOCKETS.length);
-    const dummy = new THREE.Object3D();
+    const throatInst = new THREE.InstancedMesh(throatGeo, holeInMat, BREADBOARD_SOCKETS.length);
     BREADBOARD_SOCKETS.forEach((s, idx) => {
       dummy.position.set(s.xMm, 8.21, s.zMm);
       dummy.updateMatrix();
       inst.setMatrixAt(idx, dummy.matrix);
+      dummy.position.set(s.xMm, 8.23, s.zMm);
+      dummy.updateMatrix();
+      throatInst.setMatrixAt(idx, dummy.matrix);
       pinOffsets[s.key] = new THREE.Vector3(s.xMm, 8.32, s.zMm);
     });
     inst.instanceMatrix.needsUpdate = true;
     inst.computeBoundingSphere();
     inst.layers.set(1);
-    group.add(inst);
-    disposables.push(socketMat, socketGeo);
+    throatInst.instanceMatrix.needsUpdate = true;
+    throatInst.computeBoundingSphere();
+    throatInst.layers.set(1);
+    group.add(inst, throatInst);
+    disposables.push(socketMat, holeInMat, socketGeo, throatGeo);
 
     // Legacy socket alias offsets so existing saved presets also connect accurately
     for (const [legacyKey, canonicalKey] of Object.entries(BREADBOARD_LEGACY_ALIASES)) {
@@ -1350,6 +1557,13 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const carrierTex = createCanvasTex(256, 192, (ctx, w, h) => {
       ctx.fillStyle = '#1f5e3b';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'led',
+        traceLight: 'rgba(134, 239, 172, 0.28)',
+        traceCount: 10,
+        viaCount: 8,
+        pin1Pads: [[42, 166, 18]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.7)';
       ctx.lineWidth = 4;
       ctx.strokeRect(10, 10, w - 20, h - 20);
@@ -1399,6 +1613,14 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const tex = createCanvasTex(512, 512, (ctx, w, h) => {
       ctx.fillStyle = '#25344f';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'button',
+        traceLight: 'rgba(147, 197, 253, 0.25)',
+        traceCount: 14,
+        viaCount: 12,
+        footprints: [[w / 2, h * 0.45, 290, 290]],
+        pin1Pads: [[202, 460, 26]],
+      });
       ctx.strokeStyle = 'rgba(238,239,238,0.65)';
       ctx.lineWidth = 6;
       ctx.strokeRect(28, 28, w - 56, h - 56);
@@ -1466,6 +1688,14 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const tex = createCanvasTex(512, 512, (ctx, w, h) => {
       ctx.fillStyle = '#245096';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'potentiometer',
+        traceLight: 'rgba(147, 197, 253, 0.25)',
+        traceCount: 16,
+        viaCount: 14,
+        footprints: [[w / 2, 224, 285, 245]],
+        pin1Pads: [[w / 2 - 64, h - 78, 24]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.7)';
       ctx.lineWidth = 4;
       ctx.beginPath();
@@ -1537,6 +1767,13 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const pcbTex = createCanvasTex(320, 480, (ctx, w, h) => {
       ctx.fillStyle = '#1e3a5f';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'dht22',
+        traceLight: 'rgba(147, 197, 253, 0.25)',
+        traceCount: 14,
+        viaCount: 12,
+        pin1Pads: [[w / 2 - 52, h - 68, 20]],
+      });
       ctx.fillStyle = 'rgba(255,255,255,0.94)';
       ctx.font = '700 32px "Barlow Semi Condensed", sans-serif';
       ctx.textAlign = 'center';
@@ -1553,28 +1790,53 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const cavityMat = new THREE.MeshStandardMaterial({ color: '#262b36', roughness: 0.8 });
     const sensPcbMat = new THREE.MeshStandardMaterial({ color: '#1f7a4c', roughness: 0.5 });
 
-    // Lower housing + recessed sensor cavity + 3D louver grid ribs + mounting ear
+    // Lower housing + recessed sensor cavity (with glossy polymer humidity chip & NTC thermistor) + InstancedMesh louver ribs
     const lowerBase = makeBox(15.0, 4.6, 19.2, bodyMat, 0, 1.4, -1.2);
     const innerSens = makeBox(10.0, 0.8, 12.0, sensPcbMat, 0, 5.4, -1.6);
     const cavity = makeBox(11.6, 1.2, 13.6, cavityMat, 0, 5.2, -1.6);
+    const humElement = makeBox(4.4, 0.4, 5.2, smdCapMat, -1.8, 6.2, -3.2);
+    const thermistorBead = makeBox(1.8, 0.7, 1.8, smdPkgMat, 2.6, 6.2, 1.2);
     const frameL = makeBox(1.8, 2.2, 19.2, bodyMat, -6.6, 6.0, -1.2);
     const frameR = makeBox(1.8, 2.2, 19.2, bodyMat, 6.6, 6.0, -1.2);
     const frameT = makeBox(11.4, 2.2, 2.6, bodyMat, 0, 6.0, -9.5);
     const frameB = makeBox(11.4, 2.2, 3.6, bodyMat, 0, 6.0, 6.6);
     const ear = makeBox(15.0, 1.6, 3.6, bodyMat, 0, 1.4, -11.4);
 
-    group.add(pcb, lowerBase, cavity, innerSens, frameL, frameR, frameT, frameB, ear);
+    const modelLblTex = createCanvasTex(256, 72, (ctx, w, h) => {
+      ctx.fillStyle = '#f4f0e8';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#334155';
+      ctx.font = '700 28px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('AM2302 · DHT22', w / 2, h / 2);
+    });
+    const modelLblMat = new THREE.MeshStandardMaterial({ map: modelLblTex, roughness: 0.5 });
+    const modelLbl = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 3.0), modelLblMat);
+    modelLbl.rotation.x = -Math.PI / 2;
+    modelLbl.position.set(0, 8.23, 6.6);
+
+    const ribGeo = new THREE.BoxGeometry(11.4, 0.9, 0.9);
+    const ribInst = new THREE.InstancedMesh(ribGeo, bodyMat, 6);
+    const dhtDummy = new THREE.Object3D();
+    for (let r = -3; r <= 2; r++) {
+      dhtDummy.position.set(0, 7.65, -1.6 + r * 2.1);
+      dhtDummy.updateMatrix();
+      ribInst.setMatrixAt(r + 3, dhtDummy.matrix);
+    }
+    ribInst.instanceMatrix.needsUpdate = true;
+    ribInst.computeBoundingSphere();
+
+    group.add(
+      pcb, lowerBase, cavity, innerSens, humElement, thermistorBead,
+      frameL, frameR, frameT, frameB, ear, modelLbl, ribInst,
+    );
     disposables.push(
       pcbTex, pcbSide, pcbTop, pcbGeo, bodyMat, cavityMat, sensPcbMat,
-      lowerBase.geometry, innerSens.geometry, cavity.geometry,
-      frameL.geometry, frameR.geometry, frameT.geometry, frameB.geometry, ear.geometry,
+      lowerBase.geometry, innerSens.geometry, cavity.geometry, humElement.geometry,
+      thermistorBead.geometry, frameL.geometry, frameR.geometry, frameT.geometry,
+      frameB.geometry, ear.geometry, modelLblTex, modelLblMat, modelLbl.geometry, ribGeo,
     );
-
-    for (let r = -3; r <= 2; r++) {
-      const rib = makeBox(11.4, 0.9, 0.9, bodyMat, 0, 7.2, -1.6 + r * 2.1);
-      group.add(rib);
-      disposables.push(rib.geometry);
-    }
 
     addSmd0603(-5.2, 1.4, 9.6, 0, false);
     addCatalogMountingHoles(3.0);
@@ -1585,6 +1847,14 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const tex = createCanvasTex(900, 400, (ctx, w, h) => {
       ctx.fillStyle = '#345096';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'hcsr04',
+        traceLight: 'rgba(191, 219, 254, 0.26)',
+        traceCount: 28,
+        viaCount: 24,
+        footprints: [[450, 240, 108, 84], [360, 164, 88, 74]],
+        pin1Pads: [[374, 340, 20]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.85)';
       ctx.fillStyle = 'rgba(255,255,255,0.92)';
       ctx.lineWidth = 5;
@@ -1737,15 +2007,35 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     hornGroup.position.set(5.6, 26.9, 0);
     hornGroup.add(hornMesh, screw);
 
+    // 4 InstancedMesh stainless corner case screws + spline shaft collar
+    const caseScrewGeo = new THREE.CylinderGeometry(0.72, 0.72, 0.35, 12);
+    const caseScrewInst = new THREE.InstancedMesh(caseScrewGeo, silverLeadMat, 4);
+    const servoDummy = new THREE.Object3D();
+    [
+      [-9.8, 22.8, -4.6],
+      [-9.8, 22.8, 4.6],
+      [9.8, 22.8, -4.6],
+      [9.8, 22.8, 4.6],
+    ].forEach(([sx, sy, sz], idx) => {
+      servoDummy.position.set(sx, sy, sz);
+      servoDummy.updateMatrix();
+      caseScrewInst.setMatrixAt(idx, servoDummy.matrix);
+    });
+    caseScrewInst.instanceMatrix.needsUpdate = true;
+    caseScrewInst.computeBoundingSphere();
+    const splineCollarGeo = new THREE.CylinderGeometry(2.4, 2.4, 1.2, 18);
+    const splineCollar = new THREE.Mesh(splineCollarGeo, silverLeadMat);
+    splineCollar.position.set(5.6, 26.8, 0);
+
     group.add(
       lowerBody, upperCap, flange, seam, boss1, boss2, grommet,
-      wGnd, wVcc, wSig, termHolder, lbl, hornGroup,
+      wGnd, wVcc, wSig, termHolder, lbl, caseScrewInst, splineCollar, hornGroup,
     );
     disposables.push(
       bodyMat, seamMat, lowerBody.geometry, upperCap.geometry, flange.geometry, seam.geometry,
       boss1Geo, boss2Geo, grommet.geometry, wireMatBrn, wireMatRed, wireMatOrg,
       wGnd.geometry, wVcc.geometry, wSig.geometry, termHolder.geometry,
-      lblTex, lblMat, lblGeo, hornGeo, hornMat, screwGeo,
+      lblTex, lblMat, lblGeo, hornGeo, hornMat, screwGeo, caseScrewGeo, splineCollarGeo,
     );
 
     addCatalogMountingHoles(18.25);
@@ -1753,13 +2043,36 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     addPinHeader('vcc', new THREE.Vector3(-15.8, 1.6, 0));
     addPinHeader('sig', new THREE.Vector3(-15.8, 1.6, 2.54));
 
+    let targetServoAngle = 90;
+    let currentServoAngle = 90;
+    let servoInitialized = false;
     updateVisual = ({ servoAngle = 90 }) => {
-      hornGroup.rotation.y = ((servoAngle - 90) * Math.PI) / 180;
+      targetServoAngle = Math.max(0, Math.min(180, servoAngle));
+      if (!servoInitialized) {
+        servoInitialized = true;
+        currentServoAngle = targetServoAngle;
+        hornGroup.rotation.y = ((currentServoAngle - 90) * Math.PI) / 180;
+      }
+    };
+    tickVisual = (dt) => {
+      const diff = targetServoAngle - currentServoAngle;
+      if (Math.abs(diff) > 0.05) {
+        const step = Math.sign(diff) * Math.min(Math.abs(diff), dt * 420);
+        currentServoAngle += step;
+        hornGroup.rotation.y = ((currentServoAngle - 90) * Math.PI) / 180;
+      }
     };
   } else if (comp.type === 'oled') {
     const pcbTex = createCanvasTex(512, 512, (ctx, w, h) => {
       ctx.fillStyle = '#1b365d';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'oled',
+        traceLight: 'rgba(147, 197, 253, 0.24)',
+        traceCount: 20,
+        viaCount: 18,
+        pin1Pads: [[w / 2 - 72, 72, 22]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.45)';
       ctx.lineWidth = 4;
       ctx.strokeRect(18, 18, w - 36, h - 36);
@@ -1782,13 +2095,21 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const fpcMat = new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.4, metalness: 0.2 });
     const fpc = makeBox(11.0, 0.35, 3.8, fpcMat, 0, 1.65, 8.2);
 
-    const oledCanvas = document.createElement('canvas');
-    oledCanvas.width = 512;
-    oledCanvas.height = 256;
-    const octx = oledCanvas.getContext('2d')!;
-    const oledTex = new THREE.CanvasTexture(oledCanvas);
-    oledTex.colorSpace = THREE.SRGBColorSpace;
-    oledTex.anisotropy = currentMaxAnisotropy;
+    let octx: CanvasRenderingContext2D | null = null;
+    let oledTex: THREE.Texture;
+    if (typeof document !== 'undefined') {
+      const oledCanvas = document.createElement('canvas');
+      oledCanvas.width = 512;
+      oledCanvas.height = 256;
+      octx = oledCanvas.getContext('2d');
+      const ct = new THREE.CanvasTexture(oledCanvas);
+      ct.colorSpace = THREE.SRGBColorSpace;
+      ct.anisotropy = currentMaxAnisotropy;
+      oledTex = ct;
+    } else {
+      oledTex = new THREE.DataTexture(new Uint8Array([5, 7, 11, 255]), 1, 1);
+      oledTex.needsUpdate = true;
+    }
     const screenGeo = new THREE.PlaneGeometry(22.4, 11.2);
     const screenMat = new THREE.MeshBasicMaterial({ map: oledTex });
     const screen = new THREE.Mesh(screenGeo, screenMat);
@@ -1812,6 +2133,7 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     addPinHeader('sda', new THREE.Vector3(3.81, 1.6, -11.4));
 
     const drawOled = (cmds: OledCommand[]) => {
+      if (!octx) return;
       octx.save();
       octx.setTransform(2, 0, 0, 2, 0, 0);
       octx.fillStyle = '#05070b';
@@ -1862,6 +2184,13 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const pcbTex = createCanvasTex(1024, 460, (ctx, w, h) => {
       ctx.fillStyle = '#1b5e38';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'lcd1602',
+        traceLight: 'rgba(134, 239, 172, 0.24)',
+        traceCount: 28,
+        viaCount: 24,
+        pin1Pads: [[116, 40, 18], [32, 172, 18]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.5)';
       ctx.lineWidth = 4;
       ctx.strokeRect(18, 18, w - 36, h - 36);
@@ -1883,30 +2212,63 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
 
     const bezelMat = new THREE.MeshStandardMaterial({ color: '#1b1d24', roughness: 0.38, metalness: 0.35 });
     const bezel = makeBox(71.5, 7.6, 26.2, bezelMat, 0, 1.8, 0);
-    // 16 top soldered pin pads matching real 1602 module
+    // 16 top soldered pin pads (InstancedMesh batched -> 2 draw calls instead of 32!)
     const solderGeo = new THREE.SphereGeometry(0.45, 8, 8);
+    const padInst = new THREE.InstancedMesh(sharedPadGeo, sharedPadMat, 16);
+    const solderInst = new THREE.InstancedMesh(solderGeo, silverLeadMat, 16);
+    const lcdDummy = new THREE.Object3D();
     for (let i = 0; i < 16; i++) {
       const px = -31.0 + i * 2.54;
-      const pad = new THREE.Mesh(sharedPadGeo, sharedPadMat);
-      pad.position.set(px, 1.84, -15.8);
-      const blob = new THREE.Mesh(solderGeo, silverLeadMat);
-      blob.position.set(px, 1.9, -15.8);
-      group.add(pad, blob);
+      lcdDummy.position.set(px, 1.84, -15.8);
+      lcdDummy.updateMatrix();
+      padInst.setMatrixAt(i, lcdDummy.matrix);
+      lcdDummy.position.set(px, 1.9, -15.8);
+      lcdDummy.updateMatrix();
+      solderInst.setMatrixAt(i, lcdDummy.matrix);
     }
+    padInst.instanceMatrix.needsUpdate = true;
+    padInst.computeBoundingSphere();
+    solderInst.instanceMatrix.needsUpdate = true;
+    solderInst.computeBoundingSphere();
+    group.add(padInst, solderInst);
 
-    // Side-mounted I2C backpack extension tab + blue contrast trim pot + jumper cap
+    // Side-mounted I2C backpack extension: PCF8574T IC + blue contrast trim pot + backlight jumper + LED
+    const i2cChip = makeBox(6.4, 1.2, 4.2, smdPkgMat, -37.2, 1.8, 3.2);
     const i2cTrimMat = new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.42 });
-    const i2cTrim = makeBox(4.8, 2.2, 4.8, i2cTrimMat, -37.2, 1.8, 9.2);
+    const i2cTrim = makeBox(4.8, 2.2, 4.8, i2cTrimMat, -37.2, 1.8, 9.8);
+    const blJumper = makeBox(2.6, 2.2, 4.4, headerPlasticMat, -37.2, 1.8, -5.2);
     const i2cLedMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 0.9 });
-    const i2cLed = makeBox(1.4, 0.8, 1.0, i2cLedMat, -37.2, 1.8, -9.2);
+    const i2cLed = makeBox(1.4, 0.8, 1.0, i2cLedMat, -37.2, 1.8, -9.8);
 
-    const lcdCanvas = document.createElement('canvas');
-    lcdCanvas.width = 1024;
-    lcdCanvas.height = 352;
-    const lctx = lcdCanvas.getContext('2d')!;
-    const lcdTex = new THREE.CanvasTexture(lcdCanvas);
-    lcdTex.colorSpace = THREE.SRGBColorSpace;
-    lcdTex.anisotropy = currentMaxAnisotropy;
+    // 6 metallic bezel twist retention tabs around LCD frame (InstancedMesh)
+    const tabClipGeo = new THREE.BoxGeometry(2.8, 0.8, 0.9);
+    const tabClipInst = new THREE.InstancedMesh(tabClipGeo, silverLeadMat, 6);
+    [
+      [-24, 9.45, -13.1], [0, 9.45, -13.1], [24, 9.45, -13.1],
+      [-24, 9.45, 13.1], [0, 9.45, 13.1], [24, 9.45, 13.1],
+    ].forEach(([tx, ty, tz], idx) => {
+      lcdDummy.position.set(tx, ty, tz);
+      lcdDummy.updateMatrix();
+      tabClipInst.setMatrixAt(idx, lcdDummy.matrix);
+    });
+    tabClipInst.instanceMatrix.needsUpdate = true;
+    tabClipInst.computeBoundingSphere();
+
+    let lctx: CanvasRenderingContext2D | null = null;
+    let lcdTex: THREE.Texture;
+    if (typeof document !== 'undefined') {
+      const lcdCanvas = document.createElement('canvas');
+      lcdCanvas.width = 1024;
+      lcdCanvas.height = 352;
+      lctx = lcdCanvas.getContext('2d');
+      const ct = new THREE.CanvasTexture(lcdCanvas);
+      ct.colorSpace = THREE.SRGBColorSpace;
+      ct.anisotropy = currentMaxAnisotropy;
+      lcdTex = ct;
+    } else {
+      lcdTex = new THREE.DataTexture(new Uint8Array([3, 105, 161, 255]), 1, 1);
+      lcdTex.needsUpdate = true;
+    }
     const screenGeo = new THREE.PlaneGeometry(64.5, 16.5);
     const screenMat = new THREE.MeshBasicMaterial({ map: lcdTex });
     const screen = new THREE.Mesh(screenGeo, screenMat);
@@ -1914,10 +2276,11 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     screen.position.y = 9.45;
     screen.layers.set(1);
 
-    group.add(pcb, bezel, i2cTrim, i2cLed, screen);
+    group.add(pcb, bezel, i2cChip, i2cTrim, blJumper, i2cLed, tabClipInst, screen);
     disposables.push(
       pcbTex, pcbSide, pcbTop, pcbGeo, bezelMat, bezel.geometry, solderGeo,
-      i2cTrimMat, i2cTrim.geometry, i2cLed.geometry, i2cLedMat, lcdTex, screenGeo, screenMat,
+      i2cChip.geometry, i2cTrimMat, i2cTrim.geometry, blJumper.geometry,
+      i2cLed.geometry, i2cLedMat, tabClipGeo, lcdTex, screenGeo, screenMat,
     );
 
     addCatalogMountingHoles(1.8);
@@ -1927,6 +2290,7 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     addPinHeader('scl', new THREE.Vector3(-37.8, 1.8, 3.81));
 
     const drawLcd = (lines: [string, string]) => {
+      if (!lctx) return;
       lctx.save();
       lctx.setTransform(2, 0, 0, 2, 0, 0);
       lctx.fillStyle = '#0369a1';
@@ -1953,6 +2317,13 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const pcbTex = createCanvasTex(256, 256, (ctx, w, h) => {
       ctx.fillStyle = '#1f2937';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'buzzer',
+        traceLight: 'rgba(148, 163, 184, 0.28)',
+        traceCount: 12,
+        viaCount: 10,
+        pin1Pads: [[96, h - 52, 16]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.45)';
       ctx.lineWidth = 4;
       ctx.strokeRect(12, 12, w - 24, h - 24);
@@ -2030,16 +2401,49 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
       curveSegments: 40,
     });
     ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshStandardMaterial({ color: '#181b22', roughness: 0.52 });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
+    const ringTex = createCanvasTex(512, 512, (ctx, w, h) => {
+      ctx.fillStyle = '#181b22';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(217,181,106,0.45)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, w * 0.37, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 22px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('WS2812B-8', w / 2, h * 0.34);
+      ctx.font = '700 18px "Barlow Semi Condensed", sans-serif';
+      ctx.fillText('5V  IN  GND', w / 2, h * 0.87);
+    });
+    const ringMatSide = new THREE.MeshStandardMaterial({ color: '#161920', roughness: 0.54 });
+    const ringMatTop = new THREE.MeshStandardMaterial({ map: ringTex, roughness: 0.52 });
+    const ring = new THREE.Mesh(ringGeo, ringMatSide);
     ring.castShadow = true;
+    const ringSilkGeo = new THREE.RingGeometry(7.25, 13.45, 48);
+    const ringSilk = new THREE.Mesh(ringSilkGeo, ringMatTop);
+    ringSilk.rotation.x = -Math.PI / 2;
+    ringSilk.position.y = 1.612;
+    ringSilk.layers.set(1);
     const copperTraceGeo = new THREE.RingGeometry(9.6, 10.7, 48);
     const copperTrace = new THREE.Mesh(copperTraceGeo, sharedPadMat);
     copperTrace.rotation.x = -Math.PI / 2;
-    copperTrace.position.y = 1.62;
+    copperTrace.position.y = 1.622;
     copperTrace.layers.set(1);
-    group.add(ring, copperTrace);
-    disposables.push(ringGeo, ringMat, copperTraceGeo);
+    const viaRingGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.12, 10);
+    const viaInst = new THREE.InstancedMesh(viaRingGeo, sharedPadMat, 16);
+    const neoDummy = new THREE.Object3D();
+    for (let v = 0; v < 16; v++) {
+      const va = (v / 16) * Math.PI * 2 + Math.PI / 16;
+      const r = v % 2 === 0 ? 8.1 : 12.2;
+      neoDummy.position.set(Math.cos(va) * r, 1.64, Math.sin(va) * r);
+      neoDummy.updateMatrix();
+      viaInst.setMatrixAt(v, neoDummy.matrix);
+    }
+    viaInst.instanceMatrix.needsUpdate = true;
+    viaInst.computeBoundingSphere();
+    group.add(ring, ringSilk, copperTrace, viaInst);
+    disposables.push(ringGeo, ringSilkGeo, ringTex, ringMatSide, ringMatTop, copperTraceGeo, viaRingGeo);
 
     const caseMat = new THREE.MeshStandardMaterial({ color: '#f3f1ea', roughness: 0.42 });
     const chipMats: Array<{ mat: THREE.MeshStandardMaterial; halo: THREE.Sprite }> = [];
@@ -2093,15 +2497,28 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const pcbTex = createCanvasTex(860, 340, (ctx, w, h) => {
       ctx.fillStyle = '#25509c';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'relay',
+        traceLight: 'rgba(147, 197, 253, 0.28)',
+        traceCount: 24,
+        viaCount: 20,
+        footprints: [[660, 120, 96, 124]],
+        pin1Pads: [[w - 50, 118, 22]],
+      });
       ctx.fillStyle = 'rgba(255,255,255,0.94)';
       ctx.font = '700 34px "Barlow Semi Condensed", sans-serif';
       ctx.fillText('1 RELAY 5V', 58, h - 38);
       ctx.font = '700 22px "Barlow Semi Condensed", sans-serif';
       ctx.fillText('NO  COM  NC', 74, 42);
       ctx.fillText('VCC  GND  IN', w - 135, 305);
+      // HV isolation courtyard & silkscreen warning stripes
       ctx.strokeStyle = 'rgba(255,255,255,0.75)';
       ctx.lineWidth = 6;
       ctx.strokeRect(210, 36, 390, 268);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.setLineDash([12, 8]);
+      ctx.strokeRect(200, 26, 410, 288);
+      ctx.setLineDash([]);
     });
     const pcbSide = new THREE.MeshStandardMaterial({ color: '#1e4282', roughness: 0.55 });
     const pcbTop = new THREE.MeshStandardMaterial({ map: pcbTex, roughness: 0.55 });
@@ -2142,8 +2559,10 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
       disposables.push(screwHeadGeo, slot.geometry, port.geometry);
     }
 
-    // Optocoupler PC817 IC + Transistor + Diode + Dual LEDs
+    // Optocoupler PC817 IC + SOT-23 Driver Transistor (Q1) + Isolation Slot + Diode + Dual LEDs
     const opto = makeBox(4.6, 2.2, 6.2, smdPkgMat, 11.5, 1.6, -2.5);
+    const q1Body = makeBox(2.8, 1.0, 1.5, smdPkgMat, 11.2, 1.6, 1.4);
+    const isoSlot = makeBox(1.2, 0.25, 11.2, holePortMat, 8.2, 1.48, 0);
     const diode = makeBox(3.4, 1.4, 1.8, smdPkgMat, 11.0, 1.6, 4.8);
     const pwrLedMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 1.0 });
     const pwrLed = makeBox(1.6, 0.8, 1.0, pwrLedMat, 14.5, 1.6, -5.0);
@@ -2152,12 +2571,31 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const halo = createHaloSprite('#e8392e', 14, 0);
     halo.position.set(14.5, 3.2, 4.2);
 
-    group.add(pcb, cube, term, opto, diode, pwrLed, led, halo);
+    group.add(pcb, cube, term, opto, q1Body, isoSlot, diode, pwrLed, led, halo);
     disposables.push(
       pcbTex, pcbSide, pcbTop, pcbGeo, cubeTex, cubeSide, cubeTop, cubeGeo,
-      termMat, term.geometry, holePortMat, opto.geometry, diode.geometry,
-      pwrLedMat, pwrLed.geometry, ledMat, led.geometry, halo.material,
+      termMat, term.geometry, holePortMat, opto.geometry, q1Body.geometry, isoSlot.geometry,
+      diode.geometry, pwrLedMat, pwrLed.geometry, ledMat, led.geometry, halo.material,
     );
+
+    // Make green 3-pole screw terminal ports NO / COM / NC directly wirable + copper ferrule contacts!
+    for (const [tz, portKey] of [
+      [-4.8, 'no'],
+      [0, 'com'],
+      [4.8, 'nc'],
+    ] as const) {
+      const ferruleGeo = new THREE.CylinderGeometry(1.1, 1.1, 0.45, 14);
+      ferruleGeo.rotateZ(Math.PI / 2);
+      const ferrule = new THREE.Mesh(ferruleGeo, sharedPadMat);
+      ferrule.position.set(-20.6, 4.8, tz);
+      group.add(ferrule);
+      disposables.push(ferruleGeo);
+      addPinHeader(portKey, new THREE.Vector3(-20.6, 4.8, tz), {
+        withHeader: false,
+        hitHeightOffset: 0.7,
+        normal: new THREE.Vector3(-1, 0, 0),
+      });
+    }
 
     addSmd0603(15.2, 1.6, -2.0, Math.PI / 2, false);
     addSmd0603(15.2, 1.6, 1.5, Math.PI / 2, false);
@@ -2174,6 +2612,14 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const pcbTex = createCanvasTex(256, 512, (ctx, w, h) => {
       ctx.fillStyle = '#1e40af';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'ldr',
+        traceLight: 'rgba(147, 197, 253, 0.25)',
+        traceCount: 16,
+        viaCount: 14,
+        footprints: [[w / 2, 288, 168, 86], [w / 2, 388, 102, 74]],
+        pin1Pads: [[w / 2 - 46, h - 68, 18]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.45)';
       ctx.lineWidth = 4;
       ctx.strokeRect(12, 12, w - 24, h - 24);
@@ -2216,14 +2662,15 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const brassScrewGeo = new THREE.CylinderGeometry(1.1, 1.1, 0.6, 16);
     const brassScrew = new THREE.Mesh(brassScrewGeo, goldPinMat);
     brassScrew.position.set(-3.2, 6.5, 2.0);
+    const trimSlot = makeBox(1.6, 0.14, 0.32, smdPkgMat, -3.2, 6.76, 2.0);
     const lm393 = makeBox(5.2, 1.5, 4.0, smdPkgMat, 0, 1.6, 8.2);
     const pwrLedMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 0.9 });
     const pwrLed = makeBox(1.4, 0.6, 0.8, pwrLedMat, 4.6, 1.6, 8.2);
 
-    group.add(pcb, ldrCell, ldrLegL, ldrLegR, pot, brassScrew, lm393, pwrLed);
+    group.add(pcb, ldrCell, ldrLegL, ldrLegR, pot, brassScrew, trimSlot, lm393, pwrLed);
     disposables.push(
       pcbTex, pcbSide, pcbTop, pcbGeo, ldrTopTex, ldrSideMat, ldrTopMat, ldrGeo,
-      ldrLegL.geometry, ldrLegR.geometry, potMat, pot.geometry, brassScrewGeo,
+      ldrLegL.geometry, ldrLegR.geometry, potMat, pot.geometry, brassScrewGeo, trimSlot.geometry,
       lm393.geometry, pwrLed.geometry, pwrLedMat,
     );
 
@@ -2236,6 +2683,13 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const pcbTex = createCanvasTex(512, 384, (ctx, w, h) => {
       ctx.fillStyle = '#157539';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'pir',
+        traceLight: 'rgba(134, 239, 172, 0.25)',
+        traceCount: 18,
+        viaCount: 16,
+        pin1Pads: [[w / 2 - 42, h - 52, 20]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.45)';
       ctx.lineWidth = 4;
       ctx.strokeRect(18, 18, w - 36, h - 36);
@@ -2243,6 +2697,10 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
       ctx.font = '700 28px "Barlow Semi Condensed", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('HC-SR501 PIR', w / 2, 48);
+      ctx.font = '700 18px "Barlow Semi Condensed", sans-serif';
+      ctx.fillText('Sx', 56, 326);
+      ctx.fillText('Tx', 56, 76);
+      ctx.fillText('H / L', w - 58, 326);
       ctx.font = '700 24px "Barlow Semi Condensed", sans-serif';
       ctx.fillText('VCC  OUT  GND', w / 2, h - 22);
     });
@@ -2265,6 +2723,15 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const domeGeo = new THREE.IcosahedronGeometry(11.3, 1);
     const dome = new THREE.Mesh(domeGeo, domeMat);
     dome.position.set(0, 5.2, -0.5);
+    // Concentric Fresnel lens facet bands
+    const fresnelRing1Geo = new THREE.TorusGeometry(9.6, 0.22, 8, 28);
+    const fresnelRing1 = new THREE.Mesh(fresnelRing1Geo, collarMat);
+    fresnelRing1.rotation.x = Math.PI / 2;
+    fresnelRing1.position.set(0, 10.6, -0.5);
+    const fresnelRing2Geo = new THREE.TorusGeometry(6.2, 0.22, 8, 24);
+    const fresnelRing2 = new THREE.Mesh(fresnelRing2Geo, collarMat);
+    fresnelRing2.rotation.x = Math.PI / 2;
+    fresnelRing2.position.set(0, 14.3, -0.5);
 
     // Dual orange sensitivity/delay trimmer pots + trigger jumper cap
     const trimMat = new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.4 });
@@ -2277,9 +2744,10 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const indGeo = new THREE.SphereGeometry(1.5, 10, 10);
     const ind = new THREE.Mesh(indGeo, indMat);
     ind.position.set(0, 4.8, -0.5);
-    group.add(pcb, rim, dome, trim1, trim2, jumper, ind);
+    group.add(pcb, rim, dome, fresnelRing1, fresnelRing2, trim1, trim2, jumper, ind);
     disposables.push(
       pcbTex, pcbSide, pcbTop, pcbGeo, domeMat, collarMat, rim.geometry, domeGeo,
+      fresnelRing1Geo, fresnelRing2Geo,
       trimMat, trim1.geometry, trim2.geometry, jumperMat, jumper.geometry, indMat, indGeo,
     );
 
@@ -2295,6 +2763,14 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const pcbTex = createCanvasTex(384, 672, (ctx, w, h) => {
       ctx.fillStyle = '#1d4ed8';
       ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, {
+        seedKey: 'microsd',
+        traceLight: 'rgba(191, 219, 254, 0.25)',
+        traceCount: 22,
+        viaCount: 18,
+        footprints: [[w * 0.3, h * 0.61, 102, 58], [w * 0.7, h * 0.64, 86, 138]],
+        pin1Pads: [[90, h - 78, 20]],
+      });
       ctx.strokeStyle = 'rgba(255,255,255,0.45)';
       ctx.lineWidth = 4;
       ctx.strokeRect(18, 18, w - 36, h - 36);
@@ -2414,7 +2890,27 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const radarTex = createCanvasTex(512, 256, (ctx, cw, ch) => {
       ctx.fillStyle = '#0f2544';
       ctx.fillRect(0, 0, cw, ch);
-      // Subtle solder mask sheen
+      paintModulePcbDetails(ctx, cw, ch, {
+        seedKey: 'radar',
+        traceLight: 'rgba(147, 197, 253, 0.22)',
+        traceCount: 16,
+        viaCount: 14,
+        footprints: [[386, 102, 152, 130]],
+        pin1Pads: [[298, 228, 18]],
+      });
+      // Perimeter RF stitching ground vias
+      for (let rx = 24; rx <= cw - 24; rx += 28) {
+        for (const ry of [16, ch - 16]) {
+          ctx.fillStyle = '#d4af37';
+          ctx.beginPath();
+          ctx.arc(rx, ry, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#0f2544';
+          ctx.beginPath();
+          ctx.arc(rx, ry, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
       ctx.strokeStyle = 'rgba(255,255,255,0.08)';
       ctx.lineWidth = 4;
       ctx.strokeRect(8, 8, cw - 16, ch - 16);
@@ -2491,6 +2987,9 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     waveRing.rotation.x = -Math.PI / 2;
     waveRing.position.set(-4.0, 3.2, 0);
 
+    addSmd0603(2.8, 1.6, -0.4, 0, true);
+    addSmd0603(2.8, 1.6, 4.4, Math.PI / 2, false);
+
     group.add(pcb, shieldCan, ic, holeL, holeR, statusLed, radarHalo, waveRing);
     disposables.push(
       radarTex, pcbMat, pcbEdgeMat, shieldMat, chipMat, trimMat, statusLedMat, waveMat,
@@ -2509,24 +3008,40 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
       waveMat.opacity = active ? 0.42 : 0;
     };
   } else if (comp.type === 'water_pump') {
-    // Mini 5V DC Submersible / Diaphragm Pump with curved silicone outlet tube & animated water jet
-    const bodyMat = new THREE.MeshStandardMaterial({ color: '#1e3a4c', roughness: 0.52, metalness: 0.12 });
-    const darkMat = new THREE.MeshStandardMaterial({ color: '#17202a', roughness: 0.68, metalness: 0.08 });
+    // Realistic 5V Centrifugal/Submersible Water Pump with Clear Impeller Chamber, Suction Strainer, Dynamic Hose & Parabolic Water Jet
+    const bodyMat = new THREE.MeshStandardMaterial({ color: '#1e3a4c', roughness: 0.48, metalness: 0.14 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: '#17202a', roughness: 0.64, metalness: 0.1 });
     const metalMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.25, metalness: 0.85 });
+    const acrylicHeadMat = new THREE.MeshStandardMaterial({
+      color: '#e0f2fe',
+      roughness: 0.12,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    const impellerMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.28, metalness: 0.15 });
     const hoseMat = new THREE.MeshStandardMaterial({
       color: '#bae6fd',
-      roughness: 0.22,
-      metalness: 0.05,
+      roughness: 0.2,
+      metalness: 0.04,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.62,
     });
     const waterJetMat = new THREE.MeshStandardMaterial({
       color: '#38bdf8',
-      emissive: '#0ea5e9',
-      emissiveIntensity: 0.9,
-      roughness: 0.15,
+      emissive: '#0284c7',
+      emissiveIntensity: 0.85,
+      roughness: 0.12,
       transparent: true,
       opacity: 0,
+    });
+    const splashMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
     });
     const ledMat = new THREE.MeshStandardMaterial({
       color: '#38bdf8',
@@ -2535,81 +3050,246 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
       roughness: 0.2,
     });
 
-    // Mounting foot cradle (bottom-center grounded at y = 0)
+    // Mounting foot cradle + rubber isolation pads
     const baseFoot = makeBox(24, 2.6, 22, darkMat, 0, 0, -2);
-    const cylinderGeo = new THREE.CylinderGeometry(10.5, 10.8, 22, 28);
+    const cylinderGeo = new THREE.CylinderGeometry(10.5, 10.8, 18.5, 28);
     const mainCan = new THREE.Mesh(cylinderGeo, bodyMat);
-    mainCan.position.set(0, 13.6, -2);
+    mainCan.position.set(0, 11.8, -2);
     mainCan.castShadow = true;
 
-    const topCapGeo = new THREE.CylinderGeometry(10.6, 10.6, 2.2, 28);
+    const topCapGeo = new THREE.CylinderGeometry(10.6, 10.6, 2.0, 28);
     const topCap = new THREE.Mesh(topCapGeo, metalMat);
-    topCap.position.set(0, 25.4, -2);
+    topCap.position.set(0, 22.0, -2);
     topCap.castShadow = true;
 
-    // Intake grille snout on left (-X)
-    const intakeGeo = new THREE.CylinderGeometry(4.2, 4.5, 6.2, 20);
+    // Clear polycarbonate impeller chamber on top + spinning 6-blade centrifugal rotor inside
+    const voluteGeo = new THREE.CylinderGeometry(8.8, 9.2, 5.2, 26);
+    const volute = new THREE.Mesh(voluteGeo, acrylicHeadMat);
+    volute.position.set(0, 25.5, -2);
+    volute.renderOrder = 3;
+
+    const impellerGroup = new THREE.Group();
+    impellerGroup.position.set(0, 25.2, -2);
+    const impHubGeo = new THREE.CylinderGeometry(2.1, 2.1, 3.6, 16);
+    const impHub = new THREE.Mesh(impHubGeo, metalMat);
+    const bladeGeo = new THREE.BoxGeometry(6.8, 2.8, 0.7);
+    for (let i = 0; i < 6; i++) {
+      const ang = (i * Math.PI) / 3;
+      const blade = new THREE.Mesh(bladeGeo, impellerMat);
+      blade.position.set(Math.cos(ang) * 4.0, 0, Math.sin(ang) * 4.0);
+      blade.rotation.y = -ang + 0.35;
+      impellerGroup.add(blade);
+    }
+    impellerGroup.add(impHub);
+
+    // Intake snout (-X) + stainless mesh strainer basket
+    const intakeGeo = new THREE.CylinderGeometry(4.0, 4.3, 5.2, 20);
     intakeGeo.rotateZ(Math.PI / 2);
     const intake = new THREE.Mesh(intakeGeo, darkMat);
-    intake.position.set(-12.2, 9.0, -2);
+    intake.position.set(-12.2, 8.8, -2);
+
+    const strainerGeo = new THREE.CylinderGeometry(4.4, 4.4, 3.2, 16);
+    strainerGeo.rotateZ(Math.PI / 2);
+    const strainer = new THREE.Mesh(strainerGeo, metalMat);
+    strainer.position.set(-14.6, 8.8, -2);
 
     // Top discharge barb
-    const barbGeo = new THREE.CylinderGeometry(2.4, 2.8, 5.2, 16);
+    const barbGeo = new THREE.CylinderGeometry(2.3, 2.7, 5.0, 16);
     const barb = new THREE.Mesh(barbGeo, darkMat);
-    barb.position.set(3.2, 28.2, -2);
+    barb.position.set(3.2, 29.4, -2);
 
-    // Arched silicone discharge hose curving forward (+Z) so water pours cleanly toward adjacent tank
-    const hoseCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(3.2, 29.8, -2),
-      new THREE.Vector3(3.2, 36.5, 2.5),
-      new THREE.Vector3(3.2, 35.5, 11.5),
-      new THREE.Vector3(3.2, 30.2, 16.0),
-    ]);
-    const hoseGeo = new THREE.TubeGeometry(hoseCurve, 28, 1.85, 12, false);
-    const hoseMesh = new THREE.Mesh(hoseGeo, hoseMat);
-    hoseMesh.castShadow = true;
+    let hoseMesh: THREE.Mesh;
+    let jetMesh: THREE.Mesh;
+    const splashGeo = new THREE.RingGeometry(1.6, 4.4, 24);
+    const splashMesh = new THREE.Mesh(splashGeo, splashMat);
+    splashMesh.rotation.x = -Math.PI / 2;
+    splashMesh.position.set(3.2, 0.35, 22.0);
+    splashMesh.visible = false;
 
-    // Dynamic water jet stream emerging from hose tip when pump is active
-    const jetCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(3.2, 30.2, 16.0),
-      new THREE.Vector3(3.2, 21.0, 18.8),
-      new THREE.Vector3(3.2, 7.5, 20.5),
-    ]);
-    const jetGeo = new THREE.TubeGeometry(jetCurve, 20, 1.15, 10, false);
-    const jetMesh = new THREE.Mesh(jetGeo, waterJetMat);
-    jetMesh.visible = false;
+    let lastTargetKey = '';
+    const buildDynamicPipeAndJet = (
+      targetLocal: THREE.Vector3 | null,
+      waterSurfaceLocalY = 8,
+    ) => {
+      const nextKey = targetLocal
+        ? `T:${targetLocal.x.toFixed(1)},${targetLocal.y.toFixed(1)},${targetLocal.z.toFixed(1)},${waterSurfaceLocalY.toFixed(1)}`
+        : 'NONE';
+      if (nextKey === lastTargetKey) return;
+      lastTargetKey = nextKey;
 
-    const statusLed = makeBox(2.2, 1.1, 2.2, ledMat, -3.5, 26.5, -2);
+      let hoseCurve: THREE.CatmullRomCurve3;
+      let jetCurve: THREE.CatmullRomCurve3;
+
+      if (targetLocal) {
+        const tankCenter = targetLocal.clone();
+        const dirXZ = new THREE.Vector3(tankCenter.x - 3.2, 0, tankCenter.z + 2);
+        const horizDist = Math.max(1, dirXZ.length());
+        dirXZ.divideScalar(horizDist);
+
+        // Arch neatly up from pump barb, over the tank rim, and drop spout right inside tank opening
+        const rimHeight = Math.max(36.5, tankCenter.y + 4.5);
+        const spoutPt = new THREE.Vector3(
+          tankCenter.x - dirXZ.x * Math.min(4.5, horizDist * 0.14),
+          Math.max(33.2, tankCenter.y + 1.2),
+          tankCenter.z - dirXZ.z * Math.min(4.5, horizDist * 0.14),
+        );
+        const mid1 = new THREE.Vector3(3.2, 36.2, -2).addScaledVector(dirXZ, horizDist * 0.25);
+        const mid2 = spoutPt.clone().add(new THREE.Vector3(0, 4.5, 0)).addScaledVector(dirXZ, -horizDist * 0.2);
+
+        hoseCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(3.2, 31.0, -2),
+          mid1,
+          mid2,
+          spoutPt,
+        ]);
+
+        const surfaceY = Math.max(3.2, Math.min(spoutPt.y - 1.5, waterSurfaceLocalY));
+        const jetMidY = (spoutPt.y + surfaceY) * 0.5;
+        jetCurve = new THREE.CatmullRomCurve3([
+          spoutPt,
+          new THREE.Vector3(
+            THREE.MathUtils.lerp(spoutPt.x, tankCenter.x, 0.45),
+            jetMidY,
+            THREE.MathUtils.lerp(spoutPt.z, tankCenter.z, 0.45),
+          ),
+          new THREE.Vector3(tankCenter.x, surfaceY, tankCenter.z),
+        ]);
+        splashMesh.position.set(tankCenter.x, surfaceY + 0.15, tankCenter.z);
+      } else {
+        // Standalone free-nozzle + true projectile gravity parabola spilling onto workbench floor
+        hoseCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(3.2, 31.0, -2),
+          new THREE.Vector3(3.2, 36.2, 2.0),
+          new THREE.Vector3(3.2, 34.4, 9.2),
+          new THREE.Vector3(3.2, 29.2, 13.8),
+        ]);
+        const pts: THREE.Vector3[] = [];
+        const x0 = 3.2;
+        const y0 = 29.2;
+        const z0 = 13.8;
+        const vz = 16.5;
+        const vy = -4.0;
+        const g = 74.0;
+        const totalT = (-vy + Math.sqrt(vy * vy + 2 * g * (y0 - 0.5))) / g;
+        for (let i = 0; i <= 10; i++) {
+          const t = (i / 10) * totalT;
+          pts.push(new THREE.Vector3(x0, Math.max(0.4, y0 + vy * t - 0.5 * g * t * t), z0 + vz * t));
+        }
+        jetCurve = new THREE.CatmullRomCurve3(pts);
+        splashMesh.position.set(x0, 0.35, z0 + vz * totalT);
+      }
+
+      const nextHoseGeo = new THREE.TubeGeometry(hoseCurve, 30, 1.85, 12, false);
+      const nextJetGeo = new THREE.TubeGeometry(jetCurve, 22, 1.12, 10, false);
+      disposables.push(nextHoseGeo, nextJetGeo);
+
+      if (hoseMesh) {
+        hoseMesh.geometry.dispose();
+        hoseMesh.geometry = nextHoseGeo;
+      } else {
+        hoseMesh = new THREE.Mesh(nextHoseGeo, hoseMat);
+        hoseMesh.castShadow = true;
+      }
+      if (jetMesh) {
+        jetMesh.geometry.dispose();
+        jetMesh.geometry = nextJetGeo;
+      } else {
+        jetMesh = new THREE.Mesh(nextJetGeo, waterJetMat);
+        jetMesh.visible = false;
+      }
+    };
+
+    buildDynamicPipeAndJet(null, 8);
+    setPumpTarget = (targetInCompLocal, waterSurfaceLocalY) => {
+      buildDynamicPipeAndJet(targetInCompLocal, waterSurfaceLocalY);
+    };
+
+    const statusLed = makeBox(2.2, 1.1, 2.2, ledMat, -5.2, 23.2, -2);
     const pumpHalo = createHaloSprite('#38bdf8', 13, 0);
-    pumpHalo.position.set(-3.5, 29.0, -2);
+    pumpHalo.position.set(-5.2, 26.2, -2);
+
+    // Metallic nameplate badge + intake louver grille + stainless hose clamp
+    const pumpPlateTex = createCanvasTex(256, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 30px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('DC 5V PUMP', w / 2, 52);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = '600 22px "JetBrains Mono", monospace';
+      ctx.fillText('120L/H · CENTRIF', w / 2, 92);
+    });
+    const pumpPlateMat = new THREE.MeshStandardMaterial({ map: pumpPlateTex, roughness: 0.32 });
+    const pumpPlate = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 5.8), pumpPlateMat);
+    pumpPlate.position.set(0, 13.0, 8.85);
+
+    const clampGeo = new THREE.TorusGeometry(2.55, 0.45, 10, 22);
+    clampGeo.rotateX(Math.PI / 2);
+    const hoseClamp = new THREE.Mesh(clampGeo, metalMat);
+    hoseClamp.position.set(3.2, 30.8, -2);
+    const clampScrew = makeBox(1.8, 1.1, 1.4, metalMat, 5.6, 30.3, -2);
+
+    const grilleInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 7.2, 0.8), darkMat, 3);
+    const pumpDummy = new THREE.Object3D();
+    [-1.8, 0, 1.8].forEach((gz, idx) => {
+      pumpDummy.position.set(-16.1, 8.8, -2 + gz);
+      pumpDummy.updateMatrix();
+      grilleInst.setMatrixAt(idx, pumpDummy.matrix);
+    });
+    grilleInst.instanceMatrix.needsUpdate = true;
+    grilleInst.computeBoundingSphere();
 
     // Rear terminal block with 3-pin header
     const termBlk = makeBox(11.5, 3.0, 5.8, darkMat, 0, 0, -14.8);
 
-    group.add(baseFoot, mainCan, topCap, intake, barb, hoseMesh, jetMesh, statusLed, pumpHalo, termBlk);
+    group.add(
+      baseFoot, mainCan, topCap, impellerGroup, volute, intake, strainer, barb,
+      hoseMesh!, jetMesh!, splashMesh, statusLed, pumpHalo,
+      pumpPlate, hoseClamp, clampScrew, grilleInst, termBlk,
+    );
     disposables.push(
-      bodyMat, darkMat, metalMat, hoseMat, waterJetMat, ledMat,
-      baseFoot.geometry, cylinderGeo, topCapGeo, intakeGeo, barbGeo,
-      hoseGeo, jetGeo, statusLed.geometry, pumpHalo.material, termBlk.geometry,
+      bodyMat, darkMat, metalMat, acrylicHeadMat, impellerMat, hoseMat, waterJetMat, splashMat, ledMat,
+      baseFoot.geometry, cylinderGeo, topCapGeo, voluteGeo, impHubGeo, bladeGeo, intakeGeo, strainerGeo, barbGeo,
+      splashGeo, statusLed.geometry, pumpHalo.material, termBlk.geometry,
+      pumpPlateTex, pumpPlateMat, pumpPlate.geometry, clampGeo, clampScrew.geometry, grilleInst.geometry,
     );
 
     addPinHeader('vcc', new THREE.Vector3(-2.54, 3.0, -14.8));
     addPinHeader('in', new THREE.Vector3(0, 3.0, -14.8));
     addPinHeader('gnd', new THREE.Vector3(2.54, 3.0, -14.8));
 
+    let curPumpFlow = 0;
+    let ripplePhase = 0;
     updateVisual = ({ pumpFlow, digitalVal, pwmDuty }) => {
       const flow = pumpFlow !== undefined ? pumpFlow : Math.max(digitalVal ?? 0, (pwmDuty ?? 0) / 255);
-      const active = flow > 0.05;
-      jetMesh.visible = active;
-      waterJetMat.opacity = active ? 0.55 + Math.min(1, flow) * 0.35 : 0;
+      curPumpFlow = Math.max(0, Math.min(1, flow));
+      const active = curPumpFlow > 0.05;
+      jetMesh!.visible = active;
+      splashMesh.visible = active;
+      waterJetMat.opacity = active ? 0.58 + curPumpFlow * 0.35 : 0;
       ledMat.emissiveIntensity = active ? 2.2 : 0.08;
       pumpHalo.material.opacity = active ? 0.6 : 0;
+    };
+    tickVisual = (dt) => {
+      if (curPumpFlow > 0.02) {
+        impellerGroup.rotation.y += dt * (8 + curPumpFlow * 28);
+        ripplePhase = (ripplePhase + dt * 2.4) % 1;
+        splashMesh.scale.setScalar(0.75 + ripplePhase * 0.9);
+        splashMat.opacity = (1 - ripplePhase) * 0.55 * curPumpFlow;
+      } else {
+        splashMat.opacity = 0;
+      }
     };
   } else if (comp.type === 'robot_arm') {
     // Articulated 2-DOF Desktop Servo Robotic Gripper Arm
     const baseMat = new THREE.MeshStandardMaterial({ color: '#272c36', roughness: 0.62, metalness: 0.18 });
     const alumMat = new THREE.MeshStandardMaterial({ color: '#d4dce6', roughness: 0.28, metalness: 0.78 });
     const accentMat = new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.42, metalness: 0.22 });
+    const servoHousingMat = new THREE.MeshStandardMaterial({ color: '#2563eb', roughness: 0.38 });
     const rubberMat = new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.88, metalness: 0.04 });
     const boltMat = new THREE.MeshStandardMaterial({ color: '#d4af37', roughness: 0.25, metalness: 0.9 });
 
@@ -2623,20 +3303,27 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const collar = new THREE.Mesh(collarGeo, accentMat);
     collar.position.y = 5.6;
 
-    // 4 decorative brass base mounting bolts
+    // 4 decorative brass base mounting bolts (InstancedMesh)
     const boltGeo = new THREE.CylinderGeometry(1.0, 1.0, 0.9, 10);
+    const boltsInst = new THREE.InstancedMesh(boltGeo, boltMat, 4);
+    const armDummy = new THREE.Object3D();
     for (let i = 0; i < 4; i++) {
       const ang = (i * Math.PI) / 2 + Math.PI / 4;
-      const b = new THREE.Mesh(boltGeo, boltMat);
-      b.position.set(Math.cos(ang) * 14.5, 4.7, Math.sin(ang) * 14.5);
-      group.add(b);
+      armDummy.position.set(Math.cos(ang) * 14.5, 4.7, Math.sin(ang) * 14.5);
+      armDummy.updateMatrix();
+      boltsInst.setMatrixAt(i, armDummy.matrix);
     }
+    boltsInst.instanceMatrix.needsUpdate = true;
+    boltsInst.computeBoundingSphere();
+    group.add(boltsInst);
 
     // Rotating turret group (yaw controlled by BASE servo GPIO)
     const turretGroup = new THREE.Group();
     turretGroup.position.set(0, 6.8, 0);
 
     const turretHub = makeBox(13, 8.5, 11, baseMat, 0, 0, 0);
+    const shoulderServo = makeBox(4.8, 7.6, 8.4, servoHousingMat, -8.2, 2.2, 0);
+    const elbowServo = makeBox(4.6, 7.2, 8.0, servoHousingMat, 7.8, 23.6, -5.6);
     const shoulderDrumGeo = new THREE.CylinderGeometry(3.4, 3.4, 14.4, 18);
     shoulderDrumGeo.rotateZ(Math.PI / 2);
     const shoulderDrum = new THREE.Mesh(shoulderDrumGeo, accentMat);
@@ -2656,6 +3343,7 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
 
     // Upper forearm reaching forward (+Z)
     const forearm = makeBox(7.2, 4.2, 22.0, alumMat, 0, 25.2, 4.8);
+    const wristServo = makeBox(6.8, 4.6, 5.2, servoHousingMat, 0, 26.8, 14.2);
     const wristBlock = makeBox(11.0, 5.4, 6.0, baseMat, 0, 24.4, 16.5);
 
     // Articulated dual-jaw pincer gripper (controlled by GRIP servo GPIO)
@@ -2673,11 +3361,14 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
 
     turretGroup.add(
       turretHub,
+      shoulderServo,
+      elbowServo,
       shoulderDrum,
       lowerArmL,
       lowerArmR,
       elbowDrum,
       forearm,
+      wristServo,
       wristBlock,
       leftJawPivot,
       rightJawPivot,
@@ -2688,11 +3379,12 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
 
     group.add(plinth, collar, turretGroup, ctrlBlk);
     disposables.push(
-      baseMat, alumMat, accentMat, rubberMat, boltMat,
-      plinthGeo, collarGeo, boltGeo, turretHub.geometry, shoulderDrumGeo,
-      lowerArmL.geometry, lowerArmR.geometry, elbowDrumGeo, forearm.geometry,
-      wristBlock.geometry, leftFinger.geometry, leftPad.geometry,
-      rightFinger.geometry, rightPad.geometry, ctrlBlk.geometry,
+      baseMat, alumMat, accentMat, servoHousingMat, rubberMat, boltMat,
+      plinthGeo, collarGeo, boltGeo, turretHub.geometry, shoulderServo.geometry,
+      elbowServo.geometry, shoulderDrumGeo, lowerArmL.geometry, lowerArmR.geometry,
+      elbowDrumGeo, forearm.geometry, wristServo.geometry, wristBlock.geometry,
+      leftFinger.geometry, leftPad.geometry, rightFinger.geometry, rightPad.geometry,
+      ctrlBlk.geometry,
     );
 
     addPinHeader('vcc', new THREE.Vector3(-3.81, 3.2, -18.2));
@@ -2700,14 +3392,35 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     addPinHeader('grip', new THREE.Vector3(1.27, 3.2, -18.2));
     addPinHeader('gnd', new THREE.Vector3(3.81, 3.2, -18.2));
 
-    updateVisual = ({ armBaseAngle, armGripAngle, servoAngle }) => {
-      const baseDeg = armBaseAngle ?? servoAngle ?? 90;
-      const gripDeg = armGripAngle ?? 90;
+    let targetBaseDeg = 90;
+    let curBaseDeg = 90;
+    let targetGripDeg = 90;
+    let curGripDeg = 90;
+    let armInitialized = false;
+    const applyArmAngles = (baseDeg: number, gripDeg: number) => {
       turretGroup.rotation.y = ((baseDeg - 90) * Math.PI) / 180;
-      // Map grip 0..180 deg -> jaw spread angle (-0.06 closed .. +0.48 open rad)
       const spread = -0.06 + (Math.max(0, Math.min(180, gripDeg)) / 180) * 0.54;
       leftJawPivot.rotation.y = -spread;
       rightJawPivot.rotation.y = spread;
+    };
+    updateVisual = ({ armBaseAngle, armGripAngle, servoAngle }) => {
+      targetBaseDeg = Math.max(0, Math.min(180, armBaseAngle ?? servoAngle ?? 90));
+      targetGripDeg = Math.max(0, Math.min(180, armGripAngle ?? 90));
+      if (!armInitialized) {
+        armInitialized = true;
+        curBaseDeg = targetBaseDeg;
+        curGripDeg = targetGripDeg;
+        applyArmAngles(curBaseDeg, curGripDeg);
+      }
+    };
+    tickVisual = (dt) => {
+      const dBase = targetBaseDeg - curBaseDeg;
+      const dGrip = targetGripDeg - curGripDeg;
+      if (Math.abs(dBase) > 0.05 || Math.abs(dGrip) > 0.05) {
+        curBaseDeg += Math.sign(dBase) * Math.min(Math.abs(dBase), dt * 380);
+        curGripDeg += Math.sign(dGrip) * Math.min(Math.abs(dGrip), dt * 420);
+        applyArmAngles(curBaseDeg, curGripDeg);
+      }
     };
   } else if (comp.type === 'prop_box') {
     // Test Obstacle Calibration Cube (composite CAD target block, grounded at y = 0)
@@ -2741,15 +3454,20 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     const botTrim = makeBox(24.0, 2.2, 24.0, frameMat, 0, 0, 0);
     const topTrim = makeBox(24.0, 2.0, 24.0, frameMat, 0, 22.0, 0);
     const postGeo = new THREE.BoxGeometry(2.2, 24.0, 2.2);
+    const postsInst = new THREE.InstancedMesh(postGeo, frameMat, 4);
+    const boxDummy = new THREE.Object3D();
+    let pIdx = 0;
     for (const sx of [-10.9, 10.9]) {
       for (const sz of [-10.9, 10.9]) {
-        const post = new THREE.Mesh(postGeo, frameMat);
-        post.position.set(sx, 12.0, sz);
-        post.castShadow = true;
-        group.add(post);
+        boxDummy.position.set(sx, 12.0, sz);
+        boxDummy.updateMatrix();
+        postsInst.setMatrixAt(pIdx++, boxDummy.matrix);
       }
     }
-    group.add(core, botTrim, topTrim);
+    postsInst.instanceMatrix.needsUpdate = true;
+    postsInst.computeBoundingSphere();
+    postsInst.castShadow = true;
+    group.add(core, botTrim, topTrim, postsInst);
     disposables.push(cubeTex, coreMat, frameMat, core.geometry, botTrim.geometry, topTrim.geometry, postGeo);
   } else if (comp.type === 'prop_car') {
     // Composite 4-Wheel Mini Test Rover Car (grounded at y = 0)
@@ -2915,31 +3633,61 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     meniscus.position.set(0, 2.9 + maxWaterH * 0.25, 0);
     meniscus.renderOrder = 2;
 
+    const rippleMat = new THREE.MeshBasicMaterial({
+      color: '#bae6fd',
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const rippleGeo = new THREE.RingGeometry(2.2, 4.0, 28);
+    const ripple = new THREE.Mesh(rippleGeo, rippleMat);
+    ripple.rotation.x = -Math.PI / 2;
+    ripple.position.set(0, 2.9 + maxWaterH * 0.25 + 0.3, 0);
+    ripple.visible = false;
+
     group.add(
       basePlinth, rimF, rimB, rimL, rimR, valve,
-      waterMesh, meniscus,
+      waterMesh, meniscus, ripple,
       paneBack, paneLeft, paneRight, paneFront,
     );
     disposables.push(
-      baseMat, railMat, brassMat, scaleTex, glassMat, frontGlassMat, waterMat, meniscusMat,
+      baseMat, railMat, brassMat, scaleTex, glassMat, frontGlassMat, waterMat, meniscusMat, rippleMat,
       basePlinth.geometry, postGeo, rimF.geometry, rimB.geometry, rimL.geometry, rimR.geometry,
-      valveGeo, paneGeo, waterGeo, meniscusGeo,
+      valveGeo, paneGeo, waterGeo, meniscusGeo, rippleGeo,
     );
 
-    updateVisual = ({ waterLevelPct }) => {
+    let tankInflowActive = false;
+    let tankRipplePhase = 0;
+    updateVisual = ({ waterLevelPct, inflowActive }) => {
       const pct = Math.max(0, Math.min(100, waterLevelPct ?? 25));
       const h = Math.max(0.4, (pct / 100) * maxWaterH);
       waterMesh.scale.y = h;
       waterMesh.visible = pct > 0.5;
       meniscus.position.y = 2.9 + h;
       meniscus.visible = pct > 0.5;
+      ripple.position.y = 2.9 + h + 0.3;
+      tankInflowActive = Boolean(inflowActive);
+      ripple.visible = tankInflowActive && pct > 0.5;
+    };
+    tickVisual = (dt) => {
+      if (tankInflowActive) {
+        tankRipplePhase = (tankRipplePhase + dt * 1.9) % 1;
+        ripple.scale.setScalar(0.6 + tankRipplePhase * 2.8);
+        rippleMat.opacity = (1 - tankRipplePhase) * 0.72;
+      } else {
+        rippleMat.opacity = 0;
+      }
     };
   }
 
   return {
     group,
     pinOffsets,
+    ...(Object.keys(pinNormals).length > 0 ? { pinNormals } : {}),
     updateVisual,
+    ...(tickVisual ? { tickVisual } : {}),
+    ...(setPumpTarget ? { setPumpTarget } : {}),
     dispose: () => disposables.forEach((d) => d.dispose()),
   };
 }
@@ -2972,18 +3720,28 @@ export interface JumperWireHandle {
   dispose: () => void;
 }
 
-export function buildWireCurve(startWorld: THREE.Vector3, endWorld: THREE.Vector3): THREE.CubicBezierCurve3 {
+export function buildWireCurve(
+  startWorld: THREE.Vector3,
+  endWorld: THREE.Vector3,
+  startNormal?: THREE.Vector3,
+  endNormal?: THREE.Vector3,
+): THREE.CubicBezierCurve3 {
   const plugH = 5.6;
-  const dist = startWorld.distanceTo(endWorld);
-  const archH = Math.min(11, Math.max(3.8, dist * 0.15));
+  const up = new THREE.Vector3(0, 1, 0);
+  const nStart = (startNormal ?? up).clone().normalize();
+  const nEnd = (endNormal ?? up).clone().normalize();
 
-  const p0 = startWorld.clone().add(new THREE.Vector3(0, plugH, 0));
-  const p3 = endWorld.clone().add(new THREE.Vector3(0, plugH, 0));
-  const peakY = Math.max(p0.y, p3.y) + archH;
-  const p1 = new THREE.Vector3(p0.x, peakY, p0.z).lerp(p3, 0.22);
-  p1.y = peakY;
-  const p2 = new THREE.Vector3(p3.x, peakY, p3.z).lerp(p0, 0.22);
-  p2.y = peakY;
+  const p0 = startWorld.clone().addScaledVector(nStart, plugH);
+  const p3 = endWorld.clone().addScaledVector(nEnd, plugH);
+  const dist = p0.distanceTo(p3);
+  const ext = Math.min(20, Math.max(5.5, dist * 0.28));
+  const archBoost =
+    Math.max(0, (nStart.y + nEnd.y) * 0.5) * Math.min(9, Math.max(2.5, dist * 0.12));
+
+  const p1 = p0.clone().addScaledVector(nStart, ext);
+  p1.y += archBoost;
+  const p2 = p3.clone().addScaledVector(nEnd, ext);
+  p2.y += archBoost;
 
   return new THREE.CubicBezierCurve3(p0, p1, p2, p3);
 }
@@ -2993,10 +3751,17 @@ export function buildJumperWireMesh(
   endWorld: THREE.Vector3,
   colorHex: string,
   meta?: JumperWireMeta,
+  options?: {
+    startNormal?: THREE.Vector3;
+    endNormal?: THREE.Vector3;
+  },
 ): JumperWireHandle {
   const wireGroup = new THREE.Group();
   const plugH = 5.6;
-  const curve = buildWireCurve(startWorld, endWorld);
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const nStart = (options?.startNormal ?? upVec).clone().normalize();
+  const nEnd = (options?.endNormal ?? upVec).clone().normalize();
+  const curve = buildWireCurve(startWorld, endWorld, nStart, nEnd);
 
   const tubeGeo = new THREE.TubeGeometry(curve, 52, 0.56, 8, false);
   const pickTubeGeo = new THREE.TubeGeometry(curve, 24, 1.55, 6, false);
@@ -3024,16 +3789,18 @@ export function buildJumperWireMesh(
   const housingGeo = new THREE.BoxGeometry(2.1, plugH, 2.1);
   const collarGeo = new THREE.BoxGeometry(2.26, 1.3, 2.26);
   const pinTipGeo = new THREE.BoxGeometry(0.55, 1.2, 0.55);
-  const plugPickGeo = new THREE.BoxGeometry(2.75, plugH + 1.4, 2.75);
+  // Keep plug pick bounds narrower than 2.54mm pitch so neighbor empty pins are never blocked
+  const plugPickGeo = new THREE.BoxGeometry(2.1, plugH + 1.4, 2.1);
 
-  const ends: Array<{ pt: THREE.Vector3; end: 'from' | 'to' }> = [
-    { pt: startWorld, end: 'from' },
-    { pt: endWorld, end: 'to' },
+  const ends: Array<{ pt: THREE.Vector3; normal: THREE.Vector3; end: 'from' | 'to' }> = [
+    { pt: startWorld, normal: nStart, end: 'from' },
+    { pt: endWorld, normal: nEnd, end: 'to' },
   ];
 
-  for (const { pt, end } of ends) {
+  for (const { pt, normal, end } of ends) {
     const plug = new THREE.Group();
     plug.position.copy(pt);
+    plug.quaternion.setFromUnitVectors(upVec, normal);
 
     const hMesh = new THREE.Mesh(housingGeo, housingMat);
     hMesh.position.y = plugH / 2;

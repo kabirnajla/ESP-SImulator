@@ -3,6 +3,12 @@ export interface UiCopy {
   navComponents: string;
   navEnclosure: string;
   navPinout: string;
+  navTemplates: string;
+  templatesTitle: string;
+  templatesSubtitle: string;
+  createFromTemplate: string;
+  addToCurrentSim: string;
+  blankWorkbenchBtn: string;
   exportStlCta: string;
   runSim: string;
   stopSim: string;

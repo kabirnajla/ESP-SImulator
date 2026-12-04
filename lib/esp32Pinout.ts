@@ -567,6 +567,9 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
       { key: 'vcc', label: 'VCC (5V)', kind: 'power5v', defaultGpio: 'VIN' },
       { key: 'in', label: 'IN', kind: 'gpio', defaultGpio: 'D25' },
       { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+      { key: 'no', label: 'NO (Normally Open)', kind: 'gpio' },
+      { key: 'com', label: 'COM (Common)', kind: 'power5v' },
+      { key: 'nc', label: 'NC (Normally Closed)', kind: 'gpio' },
     ],
     mountingHolesMm: [
       { xMm: -19.2, zMm: -6.3, holeDiaMm: 3.0 },

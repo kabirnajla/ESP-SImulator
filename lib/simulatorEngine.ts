@@ -685,6 +685,7 @@ export interface SimulatorRuntime {
   buzzerUntilMs: number;
   waterLevelPct: number;
   pumpActive: boolean;
+  pumpVelocity: number;
   lastEnvWaterLevelPct?: number;
   elapsedMs: number;
   waitUntilMs: number;
@@ -740,6 +741,7 @@ export function createInitialSimulationState(): SimulationState {
     sdActive: false,
     waterLevelPct: 25,
     pumpActive: false,
+    pumpVelocity: 0,
     error: null,
   };
 }
@@ -785,6 +787,7 @@ export function createSimulatorRuntime(
     buzzerUntilMs: 0,
     waterLevelPct: envInputs.waterLevelPct ?? 25,
     pumpActive: false,
+    pumpVelocity: 0,
     lastEnvWaterLevelPct: envInputs.waterLevelPct,
     elapsedMs: 0,
     waitUntilMs: 0,
@@ -1566,8 +1569,10 @@ export function stepSimulation(
     runtime.buzzerUntilMs = 0;
   }
 
-  // Update physical 5V Water Pump flow & Tank Water Level
+  // Update physical 5V Water Pump impeller inertia, spatial tank hose reach & drain valve
+  const tanks = runtime.components.filter((c) => c.type === 'prop_water_tank');
   let maxPumpFlow = 0;
+  let maxTankFillFlow = 0;
   for (const comp of runtime.components) {
     if (comp.type !== 'water_pump') continue;
     const gpio = resolveEffectiveGpio(comp.id, 'in', runtime.components, runtime.extraWires);
@@ -1575,12 +1580,30 @@ export function stepSimulation(
       const p = runtime.pins[gpio];
       const flow = p.mode === 'PWM' ? p.pwmDuty / 255 : p.digital;
       if (flow > maxPumpFlow) maxPumpFlow = flow;
+      if (flow > 0.05) {
+        const reachesTank =
+          tanks.length === 0 ||
+          tanks.some((t) => Math.hypot(comp.xMm - t.xMm, comp.zMm - t.zMm) <= 95);
+        if (reachesTank && flow > maxTankFillFlow) {
+          maxTankFillFlow = flow;
+        }
+      }
     }
   }
-  runtime.pumpActive = maxPumpFlow > 0.05;
-  if (runtime.pumpActive) {
-    // Smoothly fill the tank at ~14% per simulated second at full speed
-    runtime.waterLevelPct = Math.min(100, runtime.waterLevelPct + (dtMs / 1000) * 14 * maxPumpFlow);
+  const dtSec = Math.max(0, dtMs) / 1000;
+  const rampRate = maxPumpFlow > runtime.pumpVelocity ? 3.8 : 2.6;
+  runtime.pumpVelocity = Math.max(
+    0,
+    Math.min(1, runtime.pumpVelocity + (maxPumpFlow - runtime.pumpVelocity) * Math.min(1, dtSec * rampRate)),
+  );
+  runtime.pumpActive = maxPumpFlow > 0.05 || runtime.pumpVelocity > 0.08;
+  if (maxTankFillFlow > 0.05) {
+    // Smoothly fill reachable tank at ~14% per simulated second at full speed
+    runtime.waterLevelPct = Math.min(100, runtime.waterLevelPct + dtSec * 14 * maxTankFillFlow);
+  }
+  if (runtime.envInputs.drainValveOpen) {
+    // Open brass drain valve bleeds water cleanly at ~8% per simulated second
+    runtime.waterLevelPct = Math.max(0, runtime.waterLevelPct - dtSec * 8);
   }
 
   if (runtime.phase === 'error') {
@@ -1777,6 +1800,7 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
     sdActive: runtime.sdActiveUntilMs > runtime.elapsedMs,
     waterLevelPct: Math.round(runtime.waterLevelPct * 10) / 10,
     pumpActive: runtime.pumpActive,
+    pumpFlowLph: Math.round(runtime.pumpVelocity * 120),
     error: runtime.error,
   };
 }

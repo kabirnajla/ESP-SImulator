@@ -194,14 +194,35 @@ export default function Workbench3D({
   onEnclosureBuilt,
 }: Workbench3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const [hoverLabel, setHoverLabel] = useState<{ text: string; x: number; y: number } | null>(null);
-  const [hoverCallout, setHoverCallout] = useState<ProjectedCallout | null>(null);
+  const calloutSvgRef = useRef<SVGSVGElement | null>(null);
+  const calloutPolyRef = useRef<SVGPolylineElement | null>(null);
+  const calloutRingOuterRef = useRef<SVGCircleElement | null>(null);
+  const calloutRingInnerRef = useRef<SVGCircleElement | null>(null);
+  const calloutCardRef = useRef<HTMLDivElement | null>(null);
+  const hoverLabelRef = useRef<HTMLDivElement | null>(null);
+
+  const [calloutData, setCalloutData] = useState<{ key: string; info: HoverCalloutInfo } | null>(
+    null,
+  );
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [hoverCursor, setHoverCursor] = useState<string | null>(null);
-  const hoverStateRef = useRef<{ text: string | null; cursor: string | null; calloutKey: string | null }>({
+
+  const viewportMetricsRef = useRef({ left: 0, top: 0, w: 900, h: 640 });
+  const cardSizeRef = useRef({ w: 272, h: 108 });
+  const hoverLabelSizeRef = useRef({ w: 120, h: 24 });
+  const hoverStateRef = useRef<{
+    text: string | null;
+    labelVisible: boolean;
+    cursor: string | null;
+    calloutKey: string | null;
+    calloutVisible: boolean;
+    lastViewportKey: string;
+  }>({
     text: null,
+    labelVisible: false,
     cursor: null,
     calloutKey: null,
+    calloutVisible: false,
+    lastViewportKey: '',
   });
 
   const callbacksRef = useRef({
@@ -416,7 +437,8 @@ export default function Workbench3D({
     rimLight.position.set(-85, 65, -75);
     scene.add(rimLight);
 
-    const deskGeo = new THREE.PlaneGeometry(520, 520);
+    let currentGridHalf = 130;
+    let deskGeo = new THREE.PlaneGeometry(520, 520);
     const deskMat = new THREE.ShadowMaterial({
       color: 0x3b2f20,
       opacity: 0.14,
@@ -428,10 +450,79 @@ export default function Workbench3D({
     deskMesh.layers.set(1);
     scene.add(deskMesh);
 
-    const gridHelper = new THREE.GridHelper(260, 26, 0xd6c6af, 0xd6c6af);
+    let gridHelper = new THREE.GridHelper(260, 26, 0xd6c6af, 0xd6c6af);
     gridHelper.position.y = 0.01;
     gridHelper.layers.set(1);
     scene.add(gridHelper);
+
+    const disposeGridHelper = (gh: THREE.GridHelper) => {
+      gh.geometry.dispose();
+      if (Array.isArray(gh.material)) {
+        gh.material.forEach((m) => m.dispose());
+      } else {
+        gh.material.dispose();
+      }
+    };
+
+    const syncWorkspaceExtent = () => {
+      const st = liveStateRef.current;
+      let maxExtent = 80;
+      if (st.boardPresent) {
+        const bp = st.boardPose;
+        const { halfW, halfL } = getEsp32Footprint(bp);
+        maxExtent = Math.max(maxExtent, Math.abs(bp.xMm) + halfW, Math.abs(bp.zMm) + halfL);
+      }
+      for (const comp of st.components) {
+        const { halfW, halfL } = getComponentFootprint(comp);
+        maxExtent = Math.max(
+          maxExtent,
+          Math.abs(comp.xMm) + halfW,
+          Math.abs(comp.zMm) + halfL,
+        );
+      }
+      if (currentBuilt?.bounds) {
+        const b = currentBuilt.bounds;
+        maxExtent = Math.max(
+          maxExtent,
+          Math.abs(b.centerXMm) + b.outerWidthMm * 0.5,
+          Math.abs(b.centerZMm) + b.outerLengthMm * 0.5,
+        );
+      }
+
+      // Snap half-size in 40mm steps starting at 130mm so size = reqHalf * 2 stays cleanly divisible by 10mm
+      const reqHalf = Math.min(
+        1300,
+        130 + Math.ceil(Math.max(0, maxExtent - 80) / 40) * 40,
+      );
+      if (reqHalf === currentGridHalf) return;
+      currentGridHalf = reqHalf;
+
+      scene.remove(gridHelper);
+      disposeGridHelper(gridHelper);
+      gridHelper = new THREE.GridHelper(reqHalf * 2, (reqHalf * 2) / 10, 0xd6c6af, 0xd6c6af);
+      gridHelper.position.y = 0.01;
+      gridHelper.layers.set(1);
+      scene.add(gridHelper);
+
+      deskGeo.dispose();
+      deskGeo = new THREE.PlaneGeometry(reqHalf * 4, reqHalf * 4);
+      deskMesh.geometry = deskGeo;
+
+      if (scene.fog instanceof THREE.Fog) {
+        scene.fog.near = Math.max(240, reqHalf * 1.9);
+        scene.fog.far = Math.max(480, reqHalf * 3.8);
+      }
+      controls.maxDistance = Math.max(310, reqHalf * 2.5);
+      camera.far = Math.max(850, reqHalf * 5);
+      camera.updateProjectionMatrix();
+
+      const shadowHalf = Math.min(480, Math.max(120, reqHalf));
+      keyLight.shadow.camera.left = -shadowHalf;
+      keyLight.shadow.camera.right = shadowHalf;
+      keyLight.shadow.camera.top = shadowHalf;
+      keyLight.shadow.camera.bottom = -shadowHalf;
+      keyLight.shadow.camera.updateProjectionMatrix();
+    };
 
     const bedOutlineGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(220, 0.2, 220));
     const bedOutlineMat = new THREE.LineBasicMaterial({
@@ -666,7 +757,12 @@ export default function Workbench3D({
       frameId = window.setTimeout(poll, 5);
     }
 
-    function updatePreviewWire(startLocal: THREE.Vector3 | null, endLocal: THREE.Vector3 | null) {
+    function updatePreviewWire(
+      startLocal: THREE.Vector3 | null,
+      endLocal: THREE.Vector3 | null,
+      startNormal?: THREE.Vector3,
+      endNormal?: THREE.Vector3,
+    ) {
       if (previewWireMesh) {
         circuitRoot.remove(previewWireMesh);
         previewWireMesh.geometry.dispose();
@@ -674,7 +770,7 @@ export default function Workbench3D({
       }
       if (!startLocal || !endLocal) return;
       if (startLocal.distanceTo(endLocal) < 0.5) return;
-      const curve = buildWireCurve(startLocal, endLocal);
+      const curve = buildWireCurve(startLocal, endLocal, startNormal, endNormal);
       const geo = new THREE.TubeGeometry(curve, 32, 0.52, 8, false);
       previewWireMesh = new THREE.Mesh(geo, previewWireMat);
       previewWireMesh.layers.set(1);
@@ -689,18 +785,81 @@ export default function Workbench3D({
     const _tmpCenter = new THREE.Vector3();
     const _tmpSize = new THREE.Vector3();
     const _tmpDir = new THREE.Vector3();
+    const _tmpUpVec = new THREE.Vector3(0, 1, 0);
+    const _tmpZVec = new THREE.Vector3(0, 0, 1);
+    const _tmpMatInv = new THREE.Matrix4();
 
-    function resolveEndpointLocalPos(ep: WireEndpoint, fallbackSide: 'left' | 'right' = 'right'): THREE.Vector3 | null {
+    function resolveEndpointLocalPose(
+      ep: WireEndpoint,
+      fallbackSide: 'left' | 'right' = 'right',
+    ): { pos: THREE.Vector3; normal: THREE.Vector3 } | null {
       if (ep.kind === 'esp32') {
         if (!esp32Handles || !liveStateRef.current.boardPresent) return null;
         esp32Handles.group.updateMatrix();
-        return getEsp32PinWorldLocalPos(ep.pinLabel, fallbackSide).applyMatrix4(esp32Handles.group.matrix);
+        return {
+          pos: getEsp32PinWorldLocalPos(ep.pinLabel, fallbackSide).applyMatrix4(esp32Handles.group.matrix),
+          normal: _tmpUpVec.clone().applyQuaternion(esp32Handles.group.quaternion).normalize(),
+        };
       }
       const entry = compHandlesMap.get(ep.compId);
       const off = entry?.handle.pinOffsets[ep.pinKey];
       if (!entry || !off) return null;
       entry.handle.group.updateMatrix();
-      return off.clone().applyMatrix4(entry.handle.group.matrix);
+      const localNormal = entry.handle.pinNormals?.[ep.pinKey] ?? _tmpUpVec;
+      return {
+        pos: off.clone().applyMatrix4(entry.handle.group.matrix),
+        normal: localNormal.clone().applyQuaternion(entry.handle.group.quaternion).normalize(),
+      };
+    }
+
+    function placeTorusAtPose(
+      mesh: THREE.Mesh,
+      pos: THREE.Vector3,
+      normal: THREE.Vector3,
+      offsetMm = 2.2,
+    ) {
+      mesh.position.copy(pos).addScaledVector(normal, offsetMm);
+      mesh.quaternion.setFromUnitVectors(_tmpZVec, normal);
+    }
+
+    function syncPumpTankTargets(waterPct: number): Set<string> {
+      const fedTankIds = new Set<string>();
+      const tanks: Array<{ id: string; comp: PlacedComponent; handle: ComponentVisualHandle }> = [];
+      for (const [id, { handle, comp }] of compHandlesMap.entries()) {
+        if (comp.type === 'prop_water_tank') {
+          tanks.push({ id, comp, handle });
+        }
+      }
+      const waterSurfaceWorldY = 2.9 + (Math.max(0, Math.min(100, waterPct)) / 100) * 28.5;
+
+      for (const { handle, comp } of compHandlesMap.values()) {
+        if (comp.type !== 'water_pump' || !handle.setPumpTarget) continue;
+        handle.group.updateMatrix();
+        let nearest: (typeof tanks)[number] | null = null;
+        let nearestDist = Infinity;
+        for (const tk of tanks) {
+          const d = Math.hypot(tk.comp.xMm - comp.xMm, tk.comp.zMm - comp.zMm);
+          if (d <= 95 && d < nearestDist) {
+            nearest = tk;
+            nearestDist = d;
+          }
+        }
+        if (nearest) {
+          fedTankIds.add(nearest.id);
+          nearest.handle.group.updateMatrix();
+          _tmpMatInv.copy(handle.group.matrix).invert();
+          const tankRimInCircuit = new THREE.Vector3(0, 32.0, 0).applyMatrix4(nearest.handle.group.matrix);
+          const tankWaterInCircuit = new THREE.Vector3(0, waterSurfaceWorldY, 0).applyMatrix4(
+            nearest.handle.group.matrix,
+          );
+          const targetInPump = tankRimInCircuit.applyMatrix4(_tmpMatInv);
+          const waterYInPump = tankWaterInCircuit.applyMatrix4(_tmpMatInv).y;
+          handle.setPumpTarget(targetInPump, waterYInPump);
+        } else {
+          handle.setPumpTarget(null);
+        }
+      }
+      return fedTankIds;
     }
 
     function applyBoardTransform(group: THREE.Object3D, bp: BoardPose) {
@@ -799,9 +958,9 @@ export default function Workbench3D({
       }
 
       if (st.pendingWireFrom) {
-        const p = resolveEndpointLocalPos(st.pendingWireFrom);
+        const p = resolveEndpointLocalPose(st.pendingWireFrom);
         if (p) {
-          wireMarker.position.set(p.x, p.y + 2.2, p.z);
+          placeTorusAtPose(wireMarker, p.pos, p.normal, 2.2);
           wireMarker.visible = true;
         } else {
           wireMarker.visible = false;
@@ -812,9 +971,9 @@ export default function Workbench3D({
 
       // UI-to-3D highlight beacons (from Pinout table or Code Snippet chips)
       if (!isPrintBed && st.highlightedPinLabel && st.boardPresent && esp32Handles) {
-        const pinPos = resolveEndpointLocalPos({ kind: 'esp32', pinLabel: st.highlightedPinLabel });
-        if (pinPos) {
-          uiBeaconPin.position.set(pinPos.x, pinPos.y + 2.6, pinPos.z);
+        const pinPose = resolveEndpointLocalPose({ kind: 'esp32', pinLabel: st.highlightedPinLabel });
+        if (pinPose) {
+          placeTorusAtPose(uiBeaconPin, pinPose.pos, pinPose.normal, 2.6);
           uiBeaconPin.visible = true;
         } else {
           uiBeaconPin.visible = false;
@@ -868,6 +1027,7 @@ export default function Workbench3D({
     }
 
     function applyTransforms(dt: number) {
+      syncWorkspaceExtent();
       const st = liveStateRef.current;
       const showEnc = st.mode === 'enclosure' || st.showEnclosureInSim;
       const isPrintBed = st.mode === 'enclosure' && st.viewPresentation === 'print_bed';
@@ -898,7 +1058,7 @@ export default function Workbench3D({
         applyBoardTransform(esp32Handles.group, st.boardPose);
       }
 
-      // Smooth selective hover lift for external hardware components (MCU boards lift individual subparts instead!)
+      // Smooth selective hover lift for external hardware components (MCU boards & 400pt breadboards stay grounded so pins/subparts inspect cleanly)
       let liftAnimating = false;
       const boardSubpartsAllowed =
         !isPrintBed &&
@@ -906,8 +1066,11 @@ export default function Workbench3D({
         !dragSession &&
         !wireDragSession;
 
+      const simRunning = st.simState.running || Boolean(st.simState.pumpActive);
+      const elapsedSec = lastTime / 1000;
+
       for (const [id, { handle, comp }] of compHandlesMap.entries()) {
-        const isBoard = isMcuBoardType(comp.type);
+        const isBoard = isMcuBoardType(comp.type) || comp.type === 'breadboard';
         const shouldLift =
           !isPrintBed &&
           !isBoard &&
@@ -923,6 +1086,10 @@ export default function Workbench3D({
         applyCompTransform(handle.group, comp, nextLift);
         if (Math.abs(nextLift - targetLift) > 0.025) {
           liftAnimating = true;
+        }
+
+        if (simRunning && handle.tickVisual) {
+          handle.tickVisual(dt, elapsedSec);
         }
 
         // Smooth selective micro-lift for ALL individual sub-parts on every MCU / Raspberry Pi board
@@ -1080,11 +1247,13 @@ export default function Workbench3D({
 
           camera.position.add(_tmpVecB);
           controls.target.add(_tmpVecB);
-          camera.position.x = THREE.MathUtils.clamp(camera.position.x, -340, 340);
-          camera.position.z = THREE.MathUtils.clamp(camera.position.z, -340, 340);
-          camera.position.y = Math.max(6, Math.min(340, camera.position.y));
-          controls.target.x = THREE.MathUtils.clamp(controls.target.x, -260, 260);
-          controls.target.z = THREE.MathUtils.clamp(controls.target.z, -260, 260);
+          const panLimit = Math.max(260, currentGridHalf * 1.6);
+          const camLimit = Math.max(340, currentGridHalf * 2.2);
+          camera.position.x = THREE.MathUtils.clamp(camera.position.x, -camLimit, camLimit);
+          camera.position.z = THREE.MathUtils.clamp(camera.position.z, -camLimit, camLimit);
+          camera.position.y = Math.max(6, Math.min(camLimit, camera.position.y));
+          controls.target.x = THREE.MathUtils.clamp(controls.target.x, -panLimit, panLimit);
+          controls.target.z = THREE.MathUtils.clamp(controls.target.z, -panLimit, panLimit);
         }
       }
 
@@ -1110,7 +1279,8 @@ export default function Workbench3D({
         Math.abs(curExplode - targetExplode) > 0.005 ||
         camTransition !== null ||
         wasdActive ||
-        liftAnimating
+        liftAnimating ||
+        simRunning
       );
     }
 
@@ -1146,12 +1316,13 @@ export default function Workbench3D({
       hoveredCompId = null;
       hoveredIsEsp32 = false;
       hoveredSubpartId = null;
-      setHoverCallout(null);
+      hoveredCompSubpart = null;
+      hideCalloutDom();
       setContextMenu(null);
-      hoverStateRef.current.calloutKey = null;
     });
 
     function rebuildCircuit() {
+      syncWorkspaceExtent();
       if (!esp32Handles) return;
       for (const { handle } of compHandlesMap.values()) {
         circuitRoot.remove(handle.group);
@@ -1179,14 +1350,12 @@ export default function Workbench3D({
         handle.group.updateMatrix();
         for (const [pinKey, targetPinLabel] of Object.entries(comp.pinMap)) {
           if (!targetPinLabel) continue;
-          const localPin = handle.pinOffsets[pinKey];
-          if (!localPin) continue;
-          const endPos = localPin.clone().applyMatrix4(handle.group.matrix);
-          const localEspPos = getEsp32PinWorldLocalPos(
-            targetPinLabel,
+          const endPose = resolveEndpointLocalPose({ kind: 'comp', compId: comp.id, pinKey });
+          const startPose = resolveEndpointLocalPose(
+            { kind: 'esp32', pinLabel: targetPinLabel },
             comp.xMm < bp.xMm ? 'left' : 'right',
           );
-          const startPos = localEspPos.clone().applyMatrix4(esp32Handles.group.matrix);
+          if (!endPose || !startPose) continue;
           const pinMeta = findPinByLabel(targetPinLabel);
           const wireColor =
             pinKey === 'gnd' || pinKey === 'cathode'
@@ -1194,12 +1363,21 @@ export default function Workbench3D({
               : pinKey === 'vcc'
                 ? '#DC2626'
                 : pinMeta?.defaultColor || '#F97316';
-          const wire = buildJumperWireMesh(startPos, endPos, wireColor, {
-            kind: 'pinMap',
-            compId: comp.id,
-            pinKey,
-            esp32PinLabel: targetPinLabel,
-          });
+          const wire = buildJumperWireMesh(
+            startPose.pos,
+            endPose.pos,
+            wireColor,
+            {
+              kind: 'pinMap',
+              compId: comp.id,
+              pinKey,
+              esp32PinLabel: targetPinLabel,
+            },
+            {
+              startNormal: startPose.normal,
+              endNormal: endPose.normal,
+            },
+          );
           wiresGroup.add(wire.mesh);
           wireHandles.push(wire);
         }
@@ -1207,8 +1385,8 @@ export default function Workbench3D({
 
       // Render arbitrary point-to-point extra wires (Breadboard, Comp <-> Comp, ESP32 <-> Breadboard)
       for (const ew of st.extraWires) {
-        const pFrom = resolveEndpointLocalPos(ew.from);
-        const pTo = resolveEndpointLocalPos(ew.to);
+        const pFrom = resolveEndpointLocalPose(ew.from);
+        const pTo = resolveEndpointLocalPose(ew.to);
         if (!pFrom || !pTo) continue;
         const guessGnd =
           (ew.from.kind === 'esp32' && ew.from.pinLabel.startsWith('GND')) ||
@@ -1221,12 +1399,21 @@ export default function Workbench3D({
           (ew.from.kind === 'comp' && ew.from.pinKey.includes('pos')) ||
           (ew.to.kind === 'comp' && ew.to.pinKey.includes('pos'));
         const color = ew.color || (guessGnd ? '#1E293B' : guessV ? '#DC2626' : '#0EA5E9');
-        const wire = buildJumperWireMesh(pFrom, pTo, color, {
-          kind: 'extra',
-          wireId: ew.id,
-          from: ew.from,
-          to: ew.to,
-        });
+        const wire = buildJumperWireMesh(
+          pFrom.pos,
+          pTo.pos,
+          color,
+          {
+            kind: 'extra',
+            wireId: ew.id,
+            from: ew.from,
+            to: ew.to,
+          },
+          {
+            startNormal: pFrom.normal,
+            endNormal: pTo.normal,
+          },
+        );
         wiresGroup.add(wire.mesh);
         wireHandles.push(wire);
       }
@@ -1313,6 +1500,9 @@ export default function Workbench3D({
             gpio2Intensity > 0.2 ? Math.min(0.68, gpio2Intensity * 0.28) : 0;
         }
       }
+
+      const liveWaterPct = sim.waterLevelPct ?? env.waterLevelPct ?? 25;
+      const fedTankIds = syncPumpTankTargets(liveWaterPct);
 
       for (const [id, { handle, comp }] of compHandlesMap.entries()) {
         if (comp.type === 'led') {
@@ -1402,7 +1592,8 @@ export default function Workbench3D({
           handle.updateVisual({ armBaseAngle, armGripAngle });
         } else if (comp.type === 'prop_water_tank') {
           handle.updateVisual({
-            waterLevelPct: sim.waterLevelPct ?? env.waterLevelPct ?? 25,
+            waterLevelPct: liveWaterPct,
+            inflowActive: Boolean(sim.pumpActive && fedTankIds.has(id)),
           });
         }
       }
@@ -1606,12 +1797,14 @@ export default function Workbench3D({
           kind: 'new';
           from: WireEndpoint;
           anchorLocal: THREE.Vector3;
+          anchorNormal: THREE.Vector3;
         }
       | {
           kind: 'finish_pending';
           from: WireEndpoint;
           to: WireEndpoint;
           anchorLocal: THREE.Vector3;
+          anchorNormal: THREE.Vector3;
         }
       | {
           kind: 'reconnect';
@@ -1619,18 +1812,132 @@ export default function Workbench3D({
           draggedEnd: 'from' | 'to';
           anchorEp: WireEndpoint;
           anchorLocal: THREE.Vector3;
+          anchorNormal: THREE.Vector3;
         }
       | null = null;
 
-    const setHoverUi = (label: { text: string; x: number; y: number } | null, cursor: string | null) => {
-      if (hoverStateRef.current.cursor !== cursor) {
-        hoverStateRef.current.cursor = cursor;
-        setHoverCursor(cursor);
+    const getBaseCursorForTool = (tool: InteractionTool) =>
+      tool === 'move' ? 'move' : tool === 'wire' ? 'crosshair' : 'grab';
+
+    const syncViewportRect = () => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      viewportMetricsRef.current = {
+        left: rect.left,
+        top: rect.top,
+        w: rect.width || container.clientWidth || 900,
+        h: rect.height || container.clientHeight || 640,
+      };
+    };
+
+    const hideCalloutDom = () => {
+      if (hoverStateRef.current.calloutVisible) {
+        if (calloutSvgRef.current) {
+          calloutSvgRef.current.style.opacity = '0';
+          calloutSvgRef.current.style.visibility = 'hidden';
+        }
+        if (calloutCardRef.current) {
+          calloutCardRef.current.style.opacity = '0';
+          calloutCardRef.current.style.visibility = 'hidden';
+        }
+        hoverStateRef.current.calloutVisible = false;
       }
-      const nextText = label?.text ?? null;
-      if (nextText !== null || hoverStateRef.current.text !== null) {
-        hoverStateRef.current.text = nextText;
-        setHoverLabel(label);
+      if (hoverStateRef.current.calloutKey !== null) {
+        hoverStateRef.current.calloutKey = null;
+        setCalloutData(null);
+      }
+    };
+
+    const applyCalloutDom = (projected: ProjectedCallout | null) => {
+      if (!projected) {
+        hideCalloutDom();
+        return;
+      }
+      if (hoverStateRef.current.calloutKey !== projected.key) {
+        hoverStateRef.current.calloutKey = projected.key;
+        setCalloutData({ key: projected.key, info: projected.info });
+      }
+      const cardW = cardSizeRef.current.w;
+      const cardAttachX =
+        projected.cardSide === 'left' ? projected.cardX + cardW : projected.cardX;
+      const cardAttachY = projected.cardY + 26;
+      const elbowX =
+        projected.cardSide === 'left' ? cardAttachX + 18 : cardAttachX - 18;
+
+      const svg = calloutSvgRef.current;
+      if (svg) {
+        const vpKey = `${projected.viewportW}x${projected.viewportH}`;
+        if (hoverStateRef.current.lastViewportKey !== vpKey) {
+          hoverStateRef.current.lastViewportKey = vpKey;
+          svg.setAttribute('viewBox', `0 0 ${projected.viewportW} ${projected.viewportH}`);
+        }
+        if (!hoverStateRef.current.calloutVisible) {
+          svg.style.opacity = '1';
+          svg.style.visibility = 'visible';
+        }
+      }
+      if (calloutPolyRef.current) {
+        calloutPolyRef.current.setAttribute(
+          'points',
+          `${projected.anchorX.toFixed(1)},${projected.anchorY.toFixed(1)} ${elbowX.toFixed(1)},${cardAttachY.toFixed(1)} ${cardAttachX.toFixed(1)},${cardAttachY.toFixed(1)}`,
+        );
+        calloutPolyRef.current.setAttribute('stroke', projected.info.accentColor);
+      }
+      if (calloutRingOuterRef.current) {
+        calloutRingOuterRef.current.setAttribute('cx', projected.anchorX.toFixed(1));
+        calloutRingOuterRef.current.setAttribute('cy', projected.anchorY.toFixed(1));
+        calloutRingOuterRef.current.setAttribute('stroke', projected.info.accentColor);
+      }
+      if (calloutRingInnerRef.current) {
+        calloutRingInnerRef.current.setAttribute('cx', projected.anchorX.toFixed(1));
+        calloutRingInnerRef.current.setAttribute('cy', projected.anchorY.toFixed(1));
+        calloutRingInnerRef.current.setAttribute('fill', projected.info.accentColor);
+      }
+      const card = calloutCardRef.current;
+      if (card) {
+        card.style.transform = `translate3d(${projected.cardX.toFixed(1)}px, ${projected.cardY.toFixed(1)}px, 0)`;
+        if (!hoverStateRef.current.calloutVisible) {
+          card.style.opacity = '1';
+          card.style.visibility = 'visible';
+        }
+      }
+      hoverStateRef.current.calloutVisible = true;
+    };
+
+    const setHoverUi = (label: { text: string; x: number; y: number } | null, cursor: string | null) => {
+      const resolvedCursor = cursor ?? getBaseCursorForTool(liveStateRef.current.interactionTool);
+      if (hoverStateRef.current.cursor !== resolvedCursor) {
+        hoverStateRef.current.cursor = resolvedCursor;
+        container.style.cursor = resolvedCursor;
+      }
+      const lblEl = hoverLabelRef.current;
+      if (!lblEl) return;
+      if (label) {
+        if (hoverStateRef.current.text !== label.text) {
+          hoverStateRef.current.text = label.text;
+          lblEl.textContent = label.text;
+        }
+        const vm = viewportMetricsRef.current;
+        const maxX = Math.max(24, vm.w - hoverLabelSizeRef.current.w - 12);
+        const tx = Math.min(Math.max(12, label.x + 14), maxX);
+        const ty = Math.max(12, label.y - 26);
+        lblEl.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)`;
+        if (!hoverStateRef.current.labelVisible) {
+          lblEl.style.opacity = '1';
+          lblEl.style.visibility = 'visible';
+          hoverStateRef.current.labelVisible = true;
+        }
+        if (hoverStateRef.current.calloutVisible) {
+          hideCalloutDom();
+        }
+      } else {
+        if (hoverStateRef.current.text !== null) {
+          hoverStateRef.current.text = null;
+        }
+        if (hoverStateRef.current.labelVisible) {
+          lblEl.style.opacity = '0';
+          lblEl.style.visibility = 'hidden';
+          hoverStateRef.current.labelVisible = false;
+        }
       }
     };
 
@@ -1648,8 +1955,8 @@ export default function Workbench3D({
       const anchorY = (-_projVec.y * 0.5 + 0.5) * rectH;
       if (anchorX < -20 || anchorX > rectW + 20 || anchorY < -20 || anchorY > rectH + 20) return null;
 
-      const cardW = 272;
-      const cardH = 104;
+      const cardW = cardSizeRef.current.w;
+      const cardH = cardSizeRef.current.h;
       const placeLeft = anchorX > rectW * 0.56;
       const cardSide: 'left' | 'right' = placeLeft ? 'left' : 'right';
       const rawCardX = placeLeft ? anchorX - cardW - 44 : anchorX + 44;
@@ -1679,23 +1986,26 @@ export default function Workbench3D({
       hoveredIsEsp32 = false;
       hoveredSubpartId = null;
       hoveredCompSubpart = null;
-      if (hoverStateRef.current.calloutKey !== null) {
-        hoverStateRef.current.calloutKey = null;
-        setHoverCallout(null);
-      }
+      hideCalloutDom();
       if (hadHover) requestRender();
     };
 
     const updatePointer = (e: PointerEvent) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const vm = viewportMetricsRef.current;
+      pointer.x = ((e.clientX - vm.left) / vm.w) * 2 - 1;
+      pointer.y = -((e.clientY - vm.top) / vm.h) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
     };
 
     const pickPinAtPointer = (
       excludeSelf?: WireEndpoint,
-    ): { endpoint: WireEndpoint; label: string; localPos: THREE.Vector3; distance: number } | null => {
+    ): {
+      endpoint: WireEndpoint;
+      label: string;
+      localPos: THREE.Vector3;
+      normal: THREE.Vector3;
+      distance: number;
+    } | null => {
       const targets: THREE.Object3D[] = [];
       if (esp32Handles && liveStateRef.current.boardPresent) {
         targets.push(esp32Handles.group);
@@ -1710,12 +2020,13 @@ export default function Workbench3D({
             pinLabel === 'GND' ? (pinSide === 'left' ? 'GND_L' : 'GND_R') : pinLabel;
           const ep: WireEndpoint = { kind: 'esp32', pinLabel: exactPinLabel };
           if (excludeSelf && areWireEndpointsEqual(ep, excludeSelf)) continue;
-          const pos = resolveEndpointLocalPos(ep, pinSide);
-          if (pos) {
+          const pose = resolveEndpointLocalPose(ep, pinSide);
+          if (pose) {
             return {
               endpoint: ep,
               label: `ESP32 · ${exactPinLabel}`,
-              localPos: pos,
+              localPos: pose.pos,
+              normal: pose.normal,
               distance: h.distance,
             };
           }
@@ -1726,12 +2037,13 @@ export default function Workbench3D({
           const entry = compHandlesMap.get(compId);
           const ep: WireEndpoint = { kind: 'comp', compId, pinKey };
           if (excludeSelf && areWireEndpointsEqual(ep, excludeSelf)) continue;
-          const pos = resolveEndpointLocalPos(ep);
-          if (pos && entry) {
+          const pose = resolveEndpointLocalPose(ep);
+          if (pose && entry) {
             return {
               endpoint: ep,
               label: `${entry.comp.label} · ${pinKey}`,
-              localPos: pos,
+              localPos: pose.pos,
+              normal: pose.normal,
               distance: h.distance,
             };
           }
@@ -1747,12 +2059,13 @@ export default function Workbench3D({
           if (sock) {
             const ep: WireEndpoint = { kind: 'comp', compId, pinKey: sock.key };
             if (excludeSelf && areWireEndpointsEqual(ep, excludeSelf)) continue;
-            const pos = resolveEndpointLocalPos(ep);
-            if (pos) {
+            const pose = resolveEndpointLocalPose(ep);
+            if (pose) {
               return {
                 endpoint: ep,
                 label: `${entry.comp.label} · ${sock.label}`,
-                localPos: pos,
+                localPos: pose.pos,
+                normal: pose.normal,
                 distance: h.distance,
               };
             }
@@ -1930,6 +2243,7 @@ export default function Workbench3D({
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      syncViewportRect();
       if (e.button === 2) {
         rightDownPos = { x: e.clientX, y: e.clientY };
         return;
@@ -1946,12 +2260,13 @@ export default function Workbench3D({
         const destPin = pickPinAtPointer(st.pendingWireFrom);
         if (destPin) {
           controls.enabled = false;
-          const startLocal = resolveEndpointLocalPos(st.pendingWireFrom) ?? destPin.localPos;
+          const startPose = resolveEndpointLocalPose(st.pendingWireFrom);
           wireDragSession = {
             kind: 'finish_pending',
             from: st.pendingWireFrom,
             to: destPin.endpoint,
-            anchorLocal: startLocal,
+            anchorLocal: startPose?.pos ?? destPin.localPos,
+            anchorNormal: startPose?.normal ?? _tmpUpVec.clone(),
           };
           return;
         }
@@ -1960,27 +2275,27 @@ export default function Workbench3D({
       const pinHit = tool === 'wire' ? pickPinAtPointer() : null;
       const hitWire = tool === 'wire' || tool === 'move' ? pickWireAtPointer() : null;
 
-      // 1. Check existing plug grab (explicit plug cap closer than pinHit, or non-wire mode plug drag)
+      // 1. Reconnect an existing wire if grabbing its plug in Move mode OR grabbing a wire away from any pin in Wire mode
+      //    (In Wire mode, pin colliders ALWAYS take priority so already-occupied pins can still originate new wires cleanly!)
       const preferPlugReconnect =
         hitWire &&
         ((tool === 'move' && Boolean(hitWire.end)) ||
-          (tool === 'wire' &&
-            ((Boolean(hitWire.end) && (!pinHit || hitWire.distance <= pinHit.distance + 1.5)) ||
-              (!pinHit && Boolean(hitWire)))));
+          (tool === 'wire' && !pinHit));
 
       if (preferPlugReconnect && hitWire) {
         const draggedEnd = hitWire.end ?? hitWire.nearestEnd;
         const eps = getWireMetaEndpoints(hitWire.wire);
         const anchorEp = draggedEnd === 'from' ? eps.to : eps.from;
-        const anchorLocal = resolveEndpointLocalPos(anchorEp);
-        if (anchorLocal) {
+        const anchorPose = resolveEndpointLocalPose(anchorEp);
+        if (anchorPose) {
           controls.enabled = false;
           wireDragSession = {
             kind: 'reconnect',
             wire: hitWire.wire,
             draggedEnd,
             anchorEp,
-            anchorLocal,
+            anchorLocal: anchorPose.pos,
+            anchorNormal: anchorPose.normal,
           };
           callbacksRef.current.onSelect(getWireSelectionTarget(hitWire.wire));
           return;
@@ -1994,8 +2309,9 @@ export default function Workbench3D({
           kind: 'new',
           from: pinHit.endpoint,
           anchorLocal: pinHit.localPos,
+          anchorNormal: pinHit.normal,
         };
-        hoverRing.position.set(pinHit.localPos.x, pinHit.localPos.y + 2.2, pinHit.localPos.z);
+        placeTorusAtPose(hoverRing, pinHit.localPos, pinHit.normal, 2.2);
         hoverRing.visible = true;
         requestRender();
         return;
@@ -2103,9 +2419,9 @@ export default function Workbench3D({
     const onPointerMove = (e: PointerEvent) => {
       updatePointer(e);
       const st = liveStateRef.current;
-      const rect = renderer.domElement.getBoundingClientRect();
-      const relX = e.clientX - rect.left;
-      const relY = e.clientY - rect.top;
+      const vm = viewportMetricsRef.current;
+      const relX = e.clientX - vm.left;
+      const relY = e.clientY - vm.top;
 
       if (wireDragSession) {
         const excludeSelf =
@@ -2114,16 +2430,26 @@ export default function Workbench3D({
             : wireDragSession.anchorEp;
         const snapPin = pickPinAtPointer(excludeSelf);
         if (snapPin) {
-          hoverRing.position.set(snapPin.localPos.x, snapPin.localPos.y + 2.2, snapPin.localPos.z);
+          placeTorusAtPose(hoverRing, snapPin.localPos, snapPin.normal, 2.2);
           hoverRing.visible = true;
-          updatePreviewWire(wireDragSession.anchorLocal, snapPin.localPos);
+          updatePreviewWire(
+            wireDragSession.anchorLocal,
+            snapPin.localPos,
+            wireDragSession.anchorNormal,
+            snapPin.normal,
+          );
           setHoverUi({ text: `-> ${snapPin.label}`, x: relX, y: relY }, 'crosshair');
         } else {
           hoverRing.visible = false;
           dragPlane.constant = -(circuitRoot.position.y + 4.5);
           if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
             _tmpVecB.set(intersectPt.x, 4.5, intersectPt.z);
-            updatePreviewWire(wireDragSession.anchorLocal, _tmpVecB);
+            updatePreviewWire(
+              wireDragSession.anchorLocal,
+              _tmpVecB,
+              wireDragSession.anchorNormal,
+              _tmpUpVec,
+            );
           }
           setHoverUi(null, 'crosshair');
         }
@@ -2245,10 +2571,10 @@ export default function Workbench3D({
 
       // Hide callout cleanly if pointer leaves canvas or user is orbiting with mouse button held
       const insideCanvas =
-        e.clientX >= rect.left &&
-        e.clientX <= rect.right &&
-        e.clientY >= rect.top &&
-        e.clientY <= rect.bottom;
+        e.clientX >= vm.left &&
+        e.clientX <= vm.left + vm.w &&
+        e.clientY >= vm.top &&
+        e.clientY <= vm.top + vm.h;
       if (!insideCanvas || e.buttons !== 0) {
         clearHoverInspection();
         setHoverUi(null, null);
@@ -2287,21 +2613,25 @@ export default function Workbench3D({
       // Update live rubber-band wire preview if two-click wiring is in progress
       if (st.pendingWireFrom) {
         const pinHitPending = pickPinAtPointer(st.pendingWireFrom);
+        const pA = resolveEndpointLocalPose(st.pendingWireFrom);
         if (pinHitPending) {
-          hoverRing.position.set(pinHitPending.localPos.x, pinHitPending.localPos.y + 2.2, pinHitPending.localPos.z);
+          placeTorusAtPose(hoverRing, pinHitPending.localPos, pinHitPending.normal, 2.2);
           hoverRing.visible = true;
-          const pA = resolveEndpointLocalPos(st.pendingWireFrom);
-          updatePreviewWire(pA, pinHitPending.localPos);
+          updatePreviewWire(
+            pA?.pos ?? null,
+            pinHitPending.localPos,
+            pA?.normal,
+            pinHitPending.normal,
+          );
           setHoverUi({ text: `-> ${pinHitPending.label}`, x: relX, y: relY }, 'crosshair');
           clearHoverInspection();
           requestRender();
           return;
         }
-        const pA = resolveEndpointLocalPos(st.pendingWireFrom);
         dragPlane.constant = -(circuitRoot.position.y + 4.5);
         if (pA && raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
           _tmpVecB.set(intersectPt.x, 4.5, intersectPt.z);
-          updatePreviewWire(pA, _tmpVecB);
+          updatePreviewWire(pA.pos, _tmpVecB, pA.normal, _tmpUpVec);
           requestRender();
         }
       } else if (previewWireMesh) {
@@ -2315,7 +2645,7 @@ export default function Workbench3D({
         // 1. Pin or Breadboard 400-pt socket hover (works in orbit, move, AND wire modes!)
         const pinHit = pickPinAtPointer(st.pendingWireFrom ?? undefined);
         if (pinHit) {
-          hoverRing.position.set(pinHit.localPos.x, pinHit.localPos.y + 2.2, pinHit.localPos.z);
+          placeTorusAtPose(hoverRing, pinHit.localPos, pinHit.normal, 2.2);
           hoverRing.visible = true;
           const hadLift =
             hoveredCompId !== null ||
@@ -2355,9 +2685,8 @@ export default function Workbench3D({
           if (info) {
             _tmpVecC.copy(pinHit.localPos);
             _tmpVecC.y += circuitRoot.position.y + 1.2;
-            const projected = projectCallout(key, _tmpVecC, info, rect.width, rect.height);
-            hoverStateRef.current.calloutKey = projected?.key ?? null;
-            setHoverCallout(projected);
+            const projected = projectCallout(key, _tmpVecC, info, vm.w, vm.h);
+            applyCalloutDom(projected);
           }
           setHoverUi(null, st.interactionTool === 'wire' ? 'crosshair' : 'pointer');
           if (hadLift || hoverRing.visible) requestRender();
@@ -2394,9 +2723,8 @@ export default function Workbench3D({
             _tmpVecC.y += circuitRoot.position.y + 8;
             const info = describeWireCallout(eps.from, eps.to, st.components, st.extraWires, st.lang);
             const key = `wire:${getWireMetaLabel(wireHit.wire)}`;
-            const projected = projectCallout(key, _tmpVecC, info, rect.width, rect.height);
-            hoverStateRef.current.calloutKey = projected?.key ?? null;
-            setHoverCallout(projected);
+            const projected = projectCallout(key, _tmpVecC, info, vm.w, vm.h);
+            applyCalloutDom(projected);
           }
           setHoverUi(null, 'pointer');
           if (hadLift) requestRender();
@@ -2425,11 +2753,10 @@ export default function Workbench3D({
               `subpart:${subpartHit}`,
               _tmpVecC,
               info,
-              rect.width,
-              rect.height,
+              vm.w,
+              vm.h,
             );
-            hoverStateRef.current.calloutKey = projected?.key ?? null;
-            setHoverCallout(projected);
+            applyCalloutDom(projected);
             setHoverUi(null, 'pointer');
             if (changed) requestRender();
             return;
@@ -2461,11 +2788,10 @@ export default function Workbench3D({
               `boardsub:${comp.id}:${boardSubHit.subpartKey}`,
               _tmpVecC,
               info,
-              rect.width,
-              rect.height,
+              vm.w,
+              vm.h,
             );
-            hoverStateRef.current.calloutKey = projected?.key ?? null;
-            setHoverCallout(projected);
+            applyCalloutDom(projected);
             setHoverUi(null, 'pointer');
             if (changed) requestRender();
             return;
@@ -2473,12 +2799,12 @@ export default function Workbench3D({
         }
 
         // 4. Hardware component hover -> selective 3D lift + SVG leader-line callout
-        // (Bare PCB hover on ESP32 and all 11 MCU/Pi boards intentionally stays quiet so inspecting subparts is effortless!)
+        // (Bare PCB hover on ESP32, all 11 MCU/Pi boards, and 400pt breadboards stays quiet so pin/subpart inspection never flickers!)
         const hwHit = pickHardwareAtPointer();
         if (hwHit?.kind === 'comp') {
           const comp = st.components.find((c) => c.id === hwHit.id);
           const entry = compHandlesMap.get(hwHit.id);
-          if (comp && entry && !isMcuBoardType(comp.type)) {
+          if (comp && entry && !isMcuBoardType(comp.type) && comp.type !== 'breadboard') {
             const changed =
               hoveredCompId !== comp.id ||
               hoveredIsEsp32 ||
@@ -2500,11 +2826,10 @@ export default function Workbench3D({
               `comp:${comp.id}`,
               _tmpVecC,
               info,
-              rect.width,
-              rect.height,
+              vm.w,
+              vm.h,
             );
-            hoverStateRef.current.calloutKey = projected?.key ?? null;
-            setHoverCallout(projected);
+            applyCalloutDom(projected);
             setHoverUi(null, 'pointer');
             if (changed) requestRender();
             return;
@@ -2541,7 +2866,7 @@ export default function Workbench3D({
             if (ep.kind === 'esp32') {
               const info = describeEsp32PinCallout(ep.pinLabel, st.components, st.extraWires, st.lang);
               const smartSpec = buildSmartInsertForEsp32Pin(ep.pinLabel, st.components, st.extraWires);
-              setHoverCallout(null);
+              hideCalloutDom();
               setContextMenu({
                 x: menuX,
                 y: menuY,
@@ -2560,7 +2885,7 @@ export default function Workbench3D({
             if (comp) {
               const info = describeComponentPinCallout(comp, ep.pinKey, st.components, st.extraWires, st.lang);
               const smartSpec = buildSmartInsertForComponentPin(comp, ep.pinKey, st.components, st.extraWires);
-              setHoverCallout(null);
+              hideCalloutDom();
               setContextMenu({
                 x: menuX,
                 y: menuY,
@@ -2588,7 +2913,7 @@ export default function Workbench3D({
             } else if (eps.to.kind === 'esp32') {
               smartSpec = buildSmartInsertForEsp32Pin(eps.to.pinLabel, st.components, st.extraWires);
             }
-            setHoverCallout(null);
+            hideCalloutDom();
             setContextMenu({
               x: menuX,
               y: menuY,
@@ -2608,7 +2933,7 @@ export default function Workbench3D({
           if (subpartHit) {
             const info = describeEsp32SubpartCallout(subpartHit, st.lang);
             const smartSpec = buildSmartInsertForSubpart(subpartHit);
-            setHoverCallout(null);
+            hideCalloutDom();
             setContextMenu({
               x: menuX,
               y: menuY,
@@ -2630,7 +2955,7 @@ export default function Workbench3D({
             if (comp) {
               const info = describeBoardSubpartCallout(comp.type, boardSubHit.subpartKey, st.lang);
               const smartSpec = buildSmartInsertForBoardSubpart(comp.type, boardSubHit.subpartKey);
-              setHoverCallout(null);
+              hideCalloutDom();
               setContextMenu({
                 x: menuX,
                 y: menuY,
@@ -2653,7 +2978,7 @@ export default function Workbench3D({
             if (comp) {
               const info = describeComponentCallout(comp, st.components, st.extraWires, st.lang);
               const smartSpec = buildSmartInsertForComponent(comp, st.components, st.extraWires);
-              setHoverCallout(null);
+              hideCalloutDom();
               setContextMenu({
                 x: menuX,
                 y: menuY,
@@ -2671,7 +2996,7 @@ export default function Workbench3D({
           } else if (hwHit?.kind === 'esp32' && st.boardPresent) {
             const info = describeEsp32BoardCallout(st.lang);
             const smartSpec = buildSmartInsertForSubpart('led_gpio2');
-            setHoverCallout(null);
+            hideCalloutDom();
             setContextMenu({
               x: menuX,
               y: menuY,
@@ -2869,7 +3194,9 @@ export default function Workbench3D({
     };
 
     // Capture phase ensures `controls.enabled = false` runs BEFORE OrbitControls captures the pointer!
+    syncViewportRect();
     renderer.domElement.addEventListener('pointerdown', onPointerDown, { capture: true });
+    renderer.domElement.addEventListener('pointerenter', syncViewportRect);
     renderer.domElement.addEventListener('contextmenu', onContextMenu);
     renderer.domElement.addEventListener('dblclick', onDoubleClick);
     renderer.domElement.addEventListener('pointerleave', onPointerLeave);
@@ -2878,11 +3205,14 @@ export default function Workbench3D({
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('resize', syncViewportRect, { passive: true });
+    window.addEventListener('scroll', syncViewportRect, { passive: true, capture: true });
 
     const resizeObs = new ResizeObserver(() => {
       if (!container || disposed) return;
       const w = container.clientWidth || 800;
       const h = container.clientHeight || 600;
+      syncViewportRect();
       const pr = computePixelRatio();
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
@@ -2895,6 +3225,22 @@ export default function Workbench3D({
       requestRender();
     });
     resizeObs.observe(container);
+
+    const overlayResizeObs = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const bw = entry.borderBoxSize?.[0]?.inlineSize;
+        const bh = entry.borderBoxSize?.[0]?.blockSize;
+        const rw = bw ?? entry.contentRect.width;
+        const rh = bh ?? entry.contentRect.height;
+        if (entry.target === calloutCardRef.current && rw > 0 && rh > 0) {
+          cardSizeRef.current = { w: rw, h: rh };
+        } else if (entry.target === hoverLabelRef.current && rw > 0 && rh > 0) {
+          hoverLabelSizeRef.current = { w: rw, h: rh };
+        }
+      }
+    });
+    if (calloutCardRef.current) overlayResizeObs.observe(calloutCardRef.current);
+    if (hoverLabelRef.current) overlayResizeObs.observe(hoverLabelRef.current);
 
     // Wait for hardware silkscreen font ("Barlow Semi Condensed") before building PCB & component textures
     void ensureHardwareFontsReady().then(() => {
@@ -2918,7 +3264,9 @@ export default function Workbench3D({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObs.disconnect();
+      overlayResizeObs.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      renderer.domElement.removeEventListener('pointerenter', syncViewportRect);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       renderer.domElement.removeEventListener('dblclick', onDoubleClick);
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
@@ -2927,6 +3275,8 @@ export default function Workbench3D({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('resize', syncViewportRect);
+      window.removeEventListener('scroll', syncViewportRect, { capture: true });
       controls.dispose();
       outlinePass.dispose();
       esp32Handles?.dispose();
@@ -2940,6 +3290,7 @@ export default function Workbench3D({
       baseMat.dispose();
       lidMat.dispose();
       mountsMat.dispose();
+      disposeGridHelper(gridHelper);
       deskGeo.dispose();
       deskMat.dispose();
       bedOutlineGeo.dispose();
@@ -3025,90 +3376,85 @@ export default function Workbench3D({
     }
   }, [focusTargetTrigger]);
 
-  const cursorClass = hoverCursor
-    ? hoverCursor === 'crosshair'
-      ? 'cursor-crosshair'
-      : hoverCursor === 'grabbing'
-        ? 'cursor-grabbing'
-        : hoverCursor === 'grab'
-          ? 'cursor-grab'
-          : 'cursor-pointer'
-    : interactionTool === 'move'
-      ? 'cursor-move'
-      : interactionTool === 'wire'
-        ? 'cursor-crosshair'
-        : 'cursor-grab active:cursor-grabbing';
+  useEffect(() => {
+    const el = mountRef.current;
+    if (el) {
+      const nextCursor =
+        interactionTool === 'move'
+          ? 'move'
+          : interactionTool === 'wire'
+            ? 'crosshair'
+            : 'grab';
+      hoverStateRef.current.cursor = nextCursor;
+      el.style.cursor = nextCursor;
+    }
+  }, [interactionTool]);
 
   return (
     <div
       ref={mountRef}
       data-testid="workbench-3d-canvas"
-      className={`w-full h-full relative select-none ${cursorClass}`}
+      className="w-full h-full relative select-none cursor-grab active:cursor-grabbing"
     >
-      {/* Learn-ESP32 style SVG dashed leader-line + floating code callout card */}
-      {hoverCallout && !hoverLabel && !contextMenu && (
-        <>
-          <svg
-            className="pointer-events-none absolute inset-0 w-full h-full z-20 overflow-visible"
-            viewBox={`0 0 ${hoverCallout.viewportW} ${hoverCallout.viewportH}`}
-            preserveAspectRatio="none"
-          >
-            {(() => {
-              const cardAttachX =
-                hoverCallout.cardSide === 'left'
-                  ? hoverCallout.cardX + 272
-                  : hoverCallout.cardX;
-              const cardAttachY = hoverCallout.cardY + 26;
-              const elbowX =
-                hoverCallout.cardSide === 'left'
-                  ? cardAttachX + 18
-                  : cardAttachX - 18;
-              return (
-                <>
-                  <polyline
-                    points={`${hoverCallout.anchorX},${hoverCallout.anchorY} ${elbowX},${cardAttachY} ${cardAttachX},${cardAttachY}`}
-                    fill="none"
-                    stroke={hoverCallout.info.accentColor}
-                    strokeWidth="1.5"
-                    strokeDasharray="4 3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <circle
-                    cx={hoverCallout.anchorX}
-                    cy={hoverCallout.anchorY}
-                    r="5.5"
-                    fill="#FFFDF9"
-                    stroke={hoverCallout.info.accentColor}
-                    strokeWidth="2"
-                  />
-                  <circle
-                    cx={hoverCallout.anchorX}
-                    cy={hoverCallout.anchorY}
-                    r="2.2"
-                    fill={hoverCallout.info.accentColor}
-                  />
-                </>
-              );
-            })()}
-          </svg>
-          <div
-            data-testid="hover-callout-card"
-            style={{
-              left: hoverCallout.cardX,
-              top: hoverCallout.cardY,
-              width: 272,
-            }}
-            className="pointer-events-none absolute z-20 rounded-xl bg-[#FFFDF9] border border-[#D6D0C4] shadow-[0_8px_24px_rgba(28,25,23,0.12)] px-3 py-2.5 text-left"
-          >
+      {/* Zero-rerender SVG dashed leader-line + floating code callout card (positioned via CSS translate3d) */}
+      <svg
+        ref={calloutSvgRef}
+        className="pointer-events-none absolute inset-0 w-full h-full z-20 overflow-visible"
+        style={{ opacity: 0, visibility: 'hidden' }}
+        viewBox="0 0 900 640"
+        preserveAspectRatio="none"
+      >
+        <polyline
+          ref={calloutPolyRef}
+          points="0,0 0,0 0,0"
+          fill="none"
+          stroke={calloutData?.info.accentColor ?? '#0284C7'}
+          strokeWidth="1.5"
+          strokeDasharray="4 3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle
+          ref={calloutRingOuterRef}
+          cx="0"
+          cy="0"
+          r="5.5"
+          fill="#FFFDF9"
+          stroke={calloutData?.info.accentColor ?? '#0284C7'}
+          strokeWidth="2"
+        />
+        <circle
+          ref={calloutRingInnerRef}
+          cx="0"
+          cy="0"
+          r="2.2"
+          fill={calloutData?.info.accentColor ?? '#0284C7'}
+        />
+      </svg>
+      <div
+        ref={calloutCardRef}
+        data-testid="hover-callout-card"
+        style={{
+          left: 0,
+          top: 0,
+          width: 272,
+          opacity: 0,
+          visibility: 'hidden',
+          transform: 'translate3d(-9999px, -9999px, 0)',
+          willChange: 'transform',
+        }}
+        className="pointer-events-none absolute z-20 rounded-xl bg-[#FFFDF9] border border-[#D6D0C4] shadow-[0_8px_24px_rgba(28,25,23,0.12)] px-3 py-2.5 text-left"
+      >
+        {calloutData && (
+          <>
             <div className="flex items-center justify-between gap-1.5 mb-0.5">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
                   className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: hoverCallout.info.accentColor }}
+                  style={{ backgroundColor: calloutData.info.accentColor }}
                 />
                 <span className="text-[10px] font-bold uppercase tracking-wider text-[#78716C] truncate">
-                  {hoverCallout.info.badge}
+                  {calloutData.info.badge}
                 </span>
               </div>
               <span className="text-[9.5px] font-medium text-[#A8A29E] shrink-0">
@@ -3116,17 +3462,17 @@ export default function Workbench3D({
               </span>
             </div>
             <div className="text-[13px] font-bold text-[#1C1917] leading-tight truncate">
-              {hoverCallout.info.title}
+              {calloutData.info.title}
             </div>
             <div className="text-[11px] text-[#57534E] leading-snug mt-0.5 line-clamp-2">
-              {hoverCallout.info.subtitle}
+              {calloutData.info.subtitle}
             </div>
             <div className="mt-1.5 px-2 py-1 rounded-md bg-[#F4EFE6] border border-[#E7E2D8] font-mono text-[10.5px] leading-snug text-[#1C1917] break-words">
-              {hoverCallout.info.codeHint}
+              {calloutData.info.codeHint}
             </div>
-          </div>
-        </>
-      )}
+          </>
+        )}
+      </div>
 
       {/* Quick Right-Click Smart Code Context Menu (Solid Ivory, zero backdrop-blur) */}
       {contextMenu && (
@@ -3238,17 +3584,18 @@ export default function Workbench3D({
         </div>
       )}
 
-      {hoverLabel && (
-        <div
-          style={{
-            left: Math.min(Math.max(12, hoverLabel.x + 14), 680),
-            top: Math.max(12, hoverLabel.y - 26),
-          }}
-          className="pointer-events-none absolute z-20 px-2 py-0.5 rounded bg-stone-900 text-white text-[11px] font-mono shadow-sm whitespace-nowrap"
-        >
-          {hoverLabel.text}
-        </div>
-      )}
+      <div
+        ref={hoverLabelRef}
+        style={{
+          left: 0,
+          top: 0,
+          opacity: 0,
+          visibility: 'hidden',
+          transform: 'translate3d(-9999px, -9999px, 0)',
+          willChange: 'transform',
+        }}
+        className="pointer-events-none absolute z-20 px-2 py-0.5 rounded bg-stone-900 text-white text-[11px] font-mono shadow-sm whitespace-nowrap"
+      />
     </div>
   );
 }

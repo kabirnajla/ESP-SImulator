@@ -120,6 +120,7 @@ export async function renderCatalogThumbnails(
         }
         scene.remove(handle.group);
         handle.dispose();
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       }
 
       envTex.dispose();

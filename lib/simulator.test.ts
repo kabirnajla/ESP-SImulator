@@ -12,9 +12,12 @@ import {
 import {
   BREADBOARD_SOCKETS,
   COMPONENT_CATALOG,
+  ESP32_PINS,
   findBreadboardSocket,
   findNearestBreadboardSocket,
 } from './esp32Pinout';
+import { buildEsp32BoardGroup, buildComponentVisual } from './esp32Model';
+import { getMcuBoardPinout } from './boardPinouts';
 import { buildMcuBoardVisual, isMcuBoardType } from './boardModels';
 import {
   buildSmartInsertForBoardSubpart,
@@ -890,7 +893,7 @@ test('generateCircuitStarterSketch builds a multi-component sketch (incl. Breadb
   assert.equal(s.pins[4].digital, 1, 'Breadboard-wired LED GPIO 4 should be driven HIGH on tick 0');
   assert.ok(s.oledCommands.length > 0, 'OLED should receive draw commands');
   assert.match(s.lcdLines[0], /ESP32 Ready/);
-  assert.ok(s.sdFiles['/log.txt']?.includes('Auto-Sketch Boot OK'));
+  assert.ok(s.sdFiles?.['/log.txt']?.includes('Auto-Sketch Boot OK'));
   assert.ok(s.serialLogs.some((l) => l.text.includes('DHT22 Temp=')));
 });
 
@@ -1185,6 +1188,187 @@ test('all 11 MCU/SBC boards expose ESP32-grade liftable subparts, bare-PCB guard
 
   assert.ok(totalSubparts >= 180, `Expected >= 180 total liftable subparts across 11 boards, got ${totalSubparts}`);
 });
+
+test('every ESP32 pin, all 11 MCU boards, and all breakout modules expose non-overlapping clickable 3D pin colliders', () => {
+  // 1. ESP32 DevKit V1 main board: all 30 pins clickable with non-overlapping cylindrical colliders
+  const esp = buildEsp32BoardGroup();
+  const espHits: THREE.Mesh[] = [];
+  esp.group.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh && obj.userData?.esp32PinLabel) {
+      espHits.push(obj as THREE.Mesh);
+    }
+  });
+  assert.equal(espHits.length, ESP32_PINS.length, 'ESP32 must have one collider mesh per pin');
+  for (let i = 0; i < espHits.length; i++) {
+    for (let j = i + 1; j < espHits.length; j++) {
+      const a = espHits[i].position;
+      const b = espHits[j].position;
+      const distXZ = Math.hypot(a.x - b.x, a.z - b.z);
+      assert.ok(distXZ >= 2.5, `ESP32 pin colliders ${espHits[i].userData.esp32PinLabel} & ${espHits[j].userData.esp32PinLabel} too close: ${distXZ}`);
+    }
+  }
+  esp.dispose();
+
+  // 2. Every catalog component with pins (all 11 MCU boards + all 17 wired breakout modules)
+  const allTypes = Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>;
+  for (const type of allTypes) {
+    if (type === 'breadboard' || COMPONENT_CATALOG[type].category === 'prop') continue;
+    const spec = COMPONENT_CATALOG[type];
+    assert.ok(spec.pins.length > 0, `${type} expected to have pins`);
+
+    const placed: PlacedComponent = {
+      id: `collider-${type}`,
+      type,
+      label: spec.nameEn,
+      xMm: 0,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    };
+    const visual = buildComponentVisual(placed);
+    const hitMeshesByKey = new Map<string, THREE.Mesh>();
+    visual.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && typeof obj.userData?.compPinKey === 'string') {
+        hitMeshesByKey.set(obj.userData.compPinKey, obj as THREE.Mesh);
+      }
+    });
+
+    // Every declared catalog pin & pinout pin must have BOTH pinOffset AND 3D collider mesh
+    for (const p of spec.pins) {
+      assert.ok(visual.pinOffsets[p.key], `${type} missing pinOffset for ${p.key}`);
+      assert.ok(hitMeshesByKey.has(p.key), `${type} missing 3D clickable pin collider for ${p.key}`);
+    }
+    const boardPins = getMcuBoardPinout(type);
+    if (boardPins) {
+      assert.equal(hitMeshesByKey.size, boardPins.length, `${type} collider count mismatch`);
+    }
+
+    // Verify no adjacent pin colliders overlap in 3D space using bounding boxes shrunk slightly for epsilon
+    const boxes: Array<{ key: string; box: THREE.Box3 }> = [];
+    for (const [key, mesh] of hitMeshesByKey.entries()) {
+      mesh.updateMatrixWorld(true);
+      mesh.geometry.computeBoundingBox();
+      const box = mesh.geometry.boundingBox!.clone().applyMatrix4(mesh.matrixWorld);
+      box.expandByScalar(-0.04);
+      boxes.push({ key, box });
+    }
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        assert.equal(
+          boxes[i].box.intersectsBox(boxes[j].box),
+          false,
+          `${type} pin colliders overlap: ${boxes[i].key} and ${boxes[j].key}`,
+        );
+      }
+    }
+
+    visual.dispose();
+  }
+});
+
+test('open workbench expands past 110mm, exposes secondary ICSP/PoE/SWD/relay pins, preserves occupied-pin fanout, and computes InstancedMesh bounds', () => {
+  // 1. Dynamic workbench bounds beyond legacy +-110mm limit
+  const farPose = resolveNonOverlappingPose({
+    movingId: '__esp32__',
+    targetX: 260,
+    targetZ: -220,
+    prevX: 0,
+    prevZ: 0,
+    halfW: 16,
+    halfL: 28,
+    boardPose: DEFAULT_BOARD_POSE,
+    boardPresent: true,
+    components: [],
+    enclosureConfig: null,
+  });
+  assert.equal(farPose.xMm, 260);
+  assert.equal(farPose.zMm, -220);
+
+  // 2. Newly registered secondary headers + Relay NO/COM/NC terminals
+  const expectedPinKeys: Array<[keyof typeof COMPONENT_CATALOG, string[]]> = [
+    ['arduino_uno', ['icsp_miso', 'icsp_vcc', 'icsp_sck', 'icsp_mosi', 'icsp_rst', 'icsp_gnd', 'icsp1_miso', 'icsp1_sck']],
+    ['arduino_mega', ['icsp_miso', 'icsp_mosi', 'icsp1_miso', 'icsp1_rst']],
+    ['arduino_nano', ['icsp_miso', 'icsp_sck', 'icsp_mosi', 'icsp_gnd']],
+    ['rpi_4b', ['poe_tr1', 'poe_tr2', 'poe_tr3', 'poe_tr4']],
+    ['rpi_pico_w', ['swclk', 'swd_gnd', 'swdio']],
+    ['stm32_bluepill', ['swd_3v3', 'swdio', 'swdclk', 'swd_gnd']],
+    ['relay', ['no', 'com', 'nc', 'in', 'vcc', 'gnd']],
+  ];
+  for (const [type, keys] of expectedPinKeys) {
+    const specKeys = new Set(COMPONENT_CATALOG[type].pins.map((p) => p.key));
+    for (const k of keys) {
+      assert.ok(specKeys.has(k), `${type} catalog missing pin ${k}`);
+    }
+  }
+
+  // 3. Occupying a pin once and connecting another endpoint preserves existing pinMap wire via extraWires
+  const relayComp: PlacedComponent = {
+    id: 'relay-fanout',
+    type: 'relay',
+    label: 'Relay',
+    xMm: 40,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: { in: 'D16', gnd: 'GND_R', vcc: 'VIN' },
+  };
+  const fanout = connectAnyWire(
+    [relayComp],
+    [],
+    { kind: 'comp', compId: 'relay-fanout', pinKey: 'gnd' },
+    { kind: 'comp', compId: 'relay-fanout', pinKey: 'com' },
+  );
+  assert.equal(fanout.components[0].pinMap.gnd, 'GND_R');
+  assert.equal(fanout.extraWires.length, 1);
+
+  // 4. Every InstancedMesh across ESP32 and detailed components must initialize boundingSphere
+  const esp = buildEsp32BoardGroup();
+  esp.group.traverse((obj) => {
+    if ((obj as THREE.InstancedMesh).isInstancedMesh) {
+      assert.ok((obj as THREE.InstancedMesh).boundingSphere, 'ESP32 InstancedMesh missing boundingSphere');
+    }
+  });
+  esp.dispose();
+
+  const instTypes: Array<keyof typeof COMPONENT_CATALOG> = [
+    'breadboard',
+    'dht22',
+    'servo',
+    'lcd1602',
+    'neopixel',
+    'water_pump',
+    'robot_arm',
+    'prop_box',
+    'microbit_v2',
+  ];
+  for (const type of instTypes) {
+    const visual = buildComponentVisual({
+      id: `inst-${type}`,
+      type,
+      label: type,
+      xMm: 0,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    });
+    let instCount = 0;
+    visual.group.traverse((obj) => {
+      if ((obj as THREE.InstancedMesh).isInstancedMesh) {
+        instCount++;
+        assert.ok(
+          (obj as THREE.InstancedMesh).boundingSphere,
+          `${type} InstancedMesh missing boundingSphere`,
+        );
+      }
+    });
+    assert.ok(instCount >= 1, `${type} expected at least one InstancedMesh batch`);
+    visual.dispose();
+  }
+});
+
+
 
 
 

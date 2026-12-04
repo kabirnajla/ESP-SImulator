@@ -496,7 +496,7 @@ export default function CodeSimulatorPanel({
                 <div className="flex items-center gap-1.5">
                   {simState.pumpActive && (
                     <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono font-bold">
-                      PUMP ON
+                      PUMP ON{typeof simState.pumpFlowLph === 'number' && simState.pumpFlowLph > 0 ? ` · ${simState.pumpFlowLph} L/h` : ''}
                     </span>
                   )}
                   <span
@@ -513,23 +513,49 @@ export default function CodeSimulatorPanel({
                   style={{ width: `${liveWaterPct}%` }}
                 />
               </div>
-              <div className="flex items-center justify-end gap-1">
-                {[0, 25, 100].map((lvl) => (
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                {hasWaterTank ? (
                   <button
-                    key={lvl}
                     type="button"
+                    data-testid="drain-valve-toggle"
                     onClick={() =>
-                      onUpdateEnvInputs((p) => ({ ...p, waterLevelPct: lvl }))
+                      onUpdateEnvInputs((p) => ({ ...p, drainValveOpen: !p.drainValveOpen }))
                     }
-                    className="px-2 py-0.5 rounded border border-sky-200 bg-white hover:bg-sky-100 text-[10px] font-mono font-semibold text-sky-800 cursor-pointer"
+                    className={`px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
+                      envInputs.drainValveOpen
+                        ? 'border-amber-500 bg-amber-100 text-amber-900'
+                        : 'border-sky-200 bg-white hover:bg-sky-100 text-sky-800'
+                    }`}
                   >
-                    {lvl === 0
+                    {envInputs.drainValveOpen
                       ? lang === 'th'
-                        ? 'ระบาย 0%'
-                        : 'Drain 0%'
-                      : `${lvl}%`}
+                        ? 'วาล์วระบายน้ำ: เปิด'
+                        : 'Drain Valve: OPEN'
+                      : lang === 'th'
+                        ? 'วาล์วระบายน้ำ: ปิด'
+                        : 'Drain Valve: CLOSED'}
                   </button>
-                ))}
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-1">
+                  {[0, 25, 100].map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() =>
+                        onUpdateEnvInputs((p) => ({ ...p, waterLevelPct: lvl }))
+                      }
+                      className="px-2 py-0.5 rounded border border-sky-200 bg-white hover:bg-sky-100 text-[10px] font-mono font-semibold text-sky-800 cursor-pointer"
+                    >
+                      {lvl === 0
+                        ? lang === 'th'
+                          ? 'ระบาย 0%'
+                          : 'Empty 0%'
+                        : `${lvl}%`}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           )}

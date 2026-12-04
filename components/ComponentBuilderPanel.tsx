@@ -1036,8 +1036,8 @@ export default function ComponentBuilderPanel({
               </div>
               <input
                 type="range"
-                min={-95}
-                max={95}
+                min={-Math.max(150, Math.ceil((Math.abs(boardPose.xMm) + 50) / 50) * 50)}
+                max={Math.max(150, Math.ceil((Math.abs(boardPose.xMm) + 50) / 50) * 50)}
                 step={1}
                 value={boardPose.xMm}
                 onChange={(e) =>
@@ -1053,8 +1053,8 @@ export default function ComponentBuilderPanel({
               </div>
               <input
                 type="range"
-                min={-95}
-                max={95}
+                min={-Math.max(150, Math.ceil((Math.abs(boardPose.zMm) + 50) / 50) * 50)}
+                max={Math.max(150, Math.ceil((Math.abs(boardPose.zMm) + 50) / 50) * 50)}
                 step={1}
                 value={boardPose.zMm}
                 onChange={(e) =>
@@ -1146,8 +1146,8 @@ export default function ComponentBuilderPanel({
                 </div>
                 <input
                   type="range"
-                  min={-95}
-                  max={95}
+                  min={-Math.max(150, Math.ceil((Math.abs(selectedComp.xMm) + 50) / 50) * 50)}
+                  max={Math.max(150, Math.ceil((Math.abs(selectedComp.xMm) + 50) / 50) * 50)}
                   step={1}
                   value={selectedComp.xMm}
                   onChange={(e) =>
@@ -1164,8 +1164,8 @@ export default function ComponentBuilderPanel({
                 </div>
                 <input
                   type="range"
-                  min={-95}
-                  max={95}
+                  min={-Math.max(150, Math.ceil((Math.abs(selectedComp.zMm) + 50) / 50) * 50)}
+                  max={Math.max(150, Math.ceil((Math.abs(selectedComp.zMm) + 50) / 50) * 50)}
                   step={1}
                   value={selectedComp.zMm}
                   onChange={(e) =>
@@ -1275,47 +1275,95 @@ export default function ComponentBuilderPanel({
                 })()}
               </div>
             ) : (
-              COMPONENT_CATALOG[selectedComp.type].pins.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-stone-700">{t.pinWiring}</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {COMPONENT_CATALOG[selectedComp.type].pins.map((p) => {
-                      const currentPin = selectedComp.pinMap[p.key] ?? '';
-                      return (
-                        <label key={p.key} className="block space-y-1">
-                          <span className="text-[11px] text-stone-500">{p.label}</span>
-                          <select
-                            value={String(currentPin)}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (!val) {
-                                onDisconnectWire(selectedComp.id, p.key);
-                              } else {
-                                onUpdateComponent(selectedComp.id, {
-                                  pinMap: { ...selectedComp.pinMap, [p.key]: val },
-                                });
-                              }
-                            }}
-                            className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs font-mono text-stone-800 focus:outline-none focus:border-[#EA580C]"
-                          >
-                            <option value="">-- {lang === 'th' ? 'ไม่ต่อสาย' : 'Unconnected'} --</option>
-                            <option value="GND">GND</option>
-                            <option value="GND_L">GND_L (Left)</option>
-                            <option value="GND_R">GND_R (Right)</option>
-                            <option value="3V3">3V3 (3.3V)</option>
-                            <option value="VIN">VIN (5V)</option>
-                            {SELECTABLE_GPIO_PINS.map((gp) => (
-                              <option key={`${gp.side}-${gp.label}`} value={gp.label}>
-                                {gp.label} (GPIO{gp.gpio})
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      );
-                    })}
+              <div className="space-y-3">
+                {COMPONENT_CATALOG[selectedComp.type].pins.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-stone-700">{t.pinWiring}</span>
+                      <span className="text-[10px] font-mono text-stone-500">
+                        {COMPONENT_CATALOG[selectedComp.type].pins.length}{' '}
+                        {lang === 'th' ? 'ขา' : 'pins'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                      {COMPONENT_CATALOG[selectedComp.type].pins.map((p) => {
+                        const currentPin = selectedComp.pinMap[p.key] ?? '';
+                        return (
+                          <label key={p.key} className="block space-y-1">
+                            <span className="text-[11px] text-stone-500 truncate block">{p.label}</span>
+                            <select
+                              value={String(currentPin)}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (!val) {
+                                  onDisconnectWire(selectedComp.id, p.key);
+                                } else {
+                                  onUpdateComponent(selectedComp.id, {
+                                    pinMap: { ...selectedComp.pinMap, [p.key]: val },
+                                  });
+                                }
+                              }}
+                              className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs font-mono text-stone-800 focus:outline-none focus:border-[#EA580C]"
+                            >
+                              <option value="">-- {lang === 'th' ? 'ไม่ต่อสาย' : 'Unconnected'} --</option>
+                              <option value="GND">GND</option>
+                              <option value="GND_L">GND_L (Left)</option>
+                              <option value="GND_R">GND_R (Right)</option>
+                              <option value="3V3">3V3 (3.3V)</option>
+                              <option value="VIN">VIN (5V)</option>
+                              {SELECTABLE_GPIO_PINS.map((gp) => (
+                                <option key={`${gp.side}-${gp.label}`} value={gp.label}>
+                                  {gp.label} (GPIO{gp.gpio})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )
+                )}
+
+                {(() => {
+                  const compExtraWires = extraWires.filter(
+                    (w) =>
+                      (w.from.kind === 'comp' && w.from.compId === selectedComp.id) ||
+                      (w.to.kind === 'comp' && w.to.compId === selectedComp.id),
+                  );
+                  if (compExtraWires.length === 0) return null;
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-stone-600">
+                        {lang === 'th' ? 'สายไฟที่ต่อในโหมด 3D' : '3D Connected Wires'} ({compExtraWires.length})
+                      </div>
+                      <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
+                        {compExtraWires.map((w) => (
+                          <div
+                            key={w.id}
+                            className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-[#E5E0D5] bg-white text-[11px] font-mono"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onSelect({ kind: 'extra_wire', id: w.id }, true)}
+                              className="flex-1 text-left truncate cursor-pointer text-stone-800"
+                            >
+                              {formatWireEndpoint(w.from, components)} ↔ {formatWireEndpoint(w.to, components)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDisconnectExtraWire(w.id)}
+                              aria-label="Remove connected wire"
+                              className="p-0.5 text-stone-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             )}
           </div>
         )
