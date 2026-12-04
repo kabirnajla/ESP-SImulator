@@ -1,0 +1,4246 @@
+{
+  "schemaVersion": "1.0.0",
+  "assetCount": 100,
+  "units": "m",
+  "upAxis": "+Y",
+  "gltfVersion": "2.0",
+  "compression": "KHR_draco_mesh_compression",
+  "licenseFile": "NOTICE.md",
+  "assets": [
+    {
+      "id": "r-0201-0603metric",
+      "label": "R_0201_0603Metric",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_SMD.3dshapes/R_0201_0603Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_SMD.3dshapes/R_0201_0603Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_0201_0603Metric"
+      ],
+      "modelUrl": "models/r-0201-0603metric.glb",
+      "bytes": 4872,
+      "sha256": "0ef6a03f789ddc13ad913e9a9f58930b7690f3e4a89996e3e637760e326b5693",
+      "boundsM": {
+        "min": [
+          -0.0003000000142492354,
+          -4.718549537643171e-20,
+          -0.00015000457642599948
+        ],
+        "max": [
+          0.0003000000142492354,
+          0.00023000228975433864,
+          0.00015000000712461772
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-0402-1005metric",
+      "label": "R_0402_1005Metric",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_SMD.3dshapes/R_0402_1005Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_SMD.3dshapes/R_0402_1005Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_0402_1005Metric"
+      ],
+      "modelUrl": "models/r-0402-1005metric.glb",
+      "bytes": 4828,
+      "sha256": "0805b9e403932bc333b6a470ccf093309f664e5a8460880b50c4cf435e8d5653",
+      "boundsM": {
+        "min": [
+          -0.0005000000237487257,
+          -8.326842393716036e-20,
+          -0.0002500076370779426
+        ],
+        "max": [
+          0.0005000000237487257,
+          0.0003500011516734959,
+          0.0002500000118743629
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-0603-1608metric",
+      "label": "R_0603_1608Metric",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_0603_1608Metric"
+      ],
+      "modelUrl": "models/r-0603-1608metric.glb",
+      "bytes": 4760,
+      "sha256": "d4b06bc8e7fb35c43b987bc95fcd775c49c1f96a863bda017c187be3e711ef50",
+      "boundsM": {
+        "min": [
+          -0.0007999999797903001,
+          -1.1657613084661807e-19,
+          -0.0004000122135039421
+        ],
+        "max": [
+          0.0007999999797903001,
+          0.00045000686077401064,
+          0.0003999999898951502
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-0805-2012metric",
+      "label": "R_0805_2012Metric",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_SMD.3dshapes/R_0805_2012Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_SMD.3dshapes/R_0805_2012Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_0805_2012Metric"
+      ],
+      "modelUrl": "models/r-0805-2012metric.glb",
+      "bytes": 4756,
+      "sha256": "1449641a7497443df5373471a5a19177d5d823a0c26def8bd9d6ac54af8e9f2b",
+      "boundsM": {
+        "min": [
+          -0.0010000000474974513,
+          -1.6098234621689849e-19,
+          -0.0006000051507726314
+        ],
+        "max": [
+          0.0010000000474974513,
+          0.00044998968951404116,
+          0.0006000000284984709
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-1206-3216metric",
+      "label": "R_1206_3216Metric",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_SMD.3dshapes/R_1206_3216Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_SMD.3dshapes/R_1206_3216Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_1206_3216Metric"
+      ],
+      "modelUrl": "models/r-1206-3216metric.glb",
+      "bytes": 4700,
+      "sha256": "f602351e88a14422f75b63281b4f71a26a549e97026088a77949e94643f33026",
+      "boundsM": {
+        "min": [
+          -0.0015999999595806003,
+          -1.776411078253401e-19,
+          -0.0008000244270078841
+        ],
+        "max": [
+          0.0015999999595806003,
+          0.0005500083789229396,
+          0.0007999999797903003
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-1210-3225metric",
+      "label": "R_1210_3225Metric",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_SMD.3dshapes/R_1210_3225Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_SMD.3dshapes/R_1210_3225Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_1210_3225Metric"
+      ],
+      "modelUrl": "models/r-1210-3225metric.glb",
+      "bytes": 4672,
+      "sha256": "70b6d4d32a2b9f93558e60aee2694201345101d40fb483f5e84c0047b097d3bd",
+      "boundsM": {
+        "min": [
+          -0.0015999999595806003,
+          -2.7755337180817345e-19,
+          -0.0012500074226409201
+        ],
+        "max": [
+          0.0015999999595806003,
+          0.0005500087863765661,
+          0.001249999972060323
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-2010-5025metric",
+      "label": "R_2010_5025Metric",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_SMD.3dshapes/R_2010_5025Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_SMD.3dshapes/R_2010_5025Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_2010_5025Metric"
+      ],
+      "modelUrl": "models/r-2010-5025metric.glb",
+      "bytes": 4664,
+      "sha256": "2658ba09a6e224a8819bd95ba44cf766ddb06913a7d8ca2e28c0c66003fa97b0",
+      "boundsM": {
+        "min": [
+          -0.0024999999441206455,
+          -2.775642285537132e-19,
+          -0.0012500381562858824
+        ],
+        "max": [
+          0.0024999999441206455,
+          0.0006000137072987859,
+          0.001249999972060323
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-2512-6332metric",
+      "label": "R_2512_6332Metric",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_SMD.3dshapes/R_2512_6332Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_SMD.3dshapes/R_2512_6332Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_2512_6332Metric"
+      ],
+      "modelUrl": "models/r-2512-6332metric.glb",
+      "bytes": 4624,
+      "sha256": "66105d45e5a594c59138d116d1bb49713d81979f21e5ab4fa139b4a481f1e6ed",
+      "boundsM": {
+        "min": [
+          -0.0031500000040978193,
+          -3.552794756149011e-19,
+          -0.0016000365139916546
+        ],
+        "max": [
+          0.0031500000040978193,
+          0.0005999999702908103,
+          0.0015999999595806007
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-axial-din0204-l3-6mm-d1-6mm-p5-08mm-horizontal",
+      "label": "R_Axial_DIN0204_L3.6mm_D1.6mm_P5.08mm_Horizontal",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_THT.3dshapes/R_Axial_DIN0204_L3.6mm_D1.6mm_P5.08mm_Horizontal.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_THT.3dshapes/R_Axial_DIN0204_L3.6mm_D1.6mm_P5.08mm_Horizontal.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_Axial_DIN0204_L36mm_D16mm_P508mm_Horizontal"
+      ],
+      "modelUrl": "models/r-axial-din0204-l3-6mm-d1-6mm-p5-08mm-horizontal.glb",
+      "bytes": 33020,
+      "sha256": "2b20aefc2989657f800bb502ea04fd9b162362b57f1c36d23199e0fa1689b8d1",
+      "boundsM": {
+        "min": [
+          -0.0002496892411727458,
+          -0.003000000026077033,
+          -0.0008000239613465969
+        ],
+        "max": [
+          0.005329689010977745,
+          0.0015997726004570727,
+          0.0007990055601112545
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-axial-din0204-l3-6mm-d1-6mm-p7-62mm-horizontal",
+      "label": "R_Axial_DIN0204_L3.6mm_D1.6mm_P7.62mm_Horizontal",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_THT.3dshapes/R_Axial_DIN0204_L3.6mm_D1.6mm_P7.62mm_Horizontal.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_THT.3dshapes/R_Axial_DIN0204_L3.6mm_D1.6mm_P7.62mm_Horizontal.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_Axial_DIN0204_L36mm_D16mm_P762mm_Horizontal"
+      ],
+      "modelUrl": "models/r-axial-din0204-l3-6mm-d1-6mm-p7-62mm-horizontal.glb",
+      "bytes": 31424,
+      "sha256": "9ebc0e450d043dafa495ca4409a5dc998e8d008cc7b02ad2e38c4aa15219b751",
+      "boundsM": {
+        "min": [
+          -0.0002496892411727458,
+          -0.003000000026077033,
+          -0.0008000239613465969
+        ],
+        "max": [
+          0.007869688794016838,
+          0.0015997726004570727,
+          0.0007990055601112545
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-axial-din0207-l6-3mm-d2-5mm-p10-16mm-horizontal",
+      "label": "R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_THT.3dshapes/R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_THT.3dshapes/R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_Axial_DIN0207_L63mm_D25mm_P1016mm_Horizontal"
+      ],
+      "modelUrl": "models/r-axial-din0207-l6-3mm-d2-5mm-p10-16mm-horizontal.glb",
+      "bytes": 31232,
+      "sha256": "2a3e92ee9aa62350bace374d78c31cae995c6c51ddfd85be6cfd9f23cbcdf2ad",
+      "boundsM": {
+        "min": [
+          -0.0002996270777657628,
+          -0.003000000026077033,
+          -0.0012500201119109993
+        ],
+        "max": [
+          0.010459627024829388,
+          0.002499623922631145,
+          0.0012484461767598987
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "r-axial-din0207-l6-3mm-d2-5mm-p15-24mm-horizontal",
+      "label": "R_Axial_DIN0207_L6.3mm_D2.5mm_P15.24mm_Horizontal",
+      "category": "resistor",
+      "sourceType": "step-cad",
+      "sourcePath": "Resistor_THT.3dshapes/R_Axial_DIN0207_L6.3mm_D2.5mm_P15.24mm_Horizontal.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Resistor_THT.3dshapes/R_Axial_DIN0207_L6.3mm_D2.5mm_P15.24mm_Horizontal.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "R_Axial_DIN0207_L63mm_D25mm_P1524mm_Horizontal"
+      ],
+      "modelUrl": "models/r-axial-din0207-l6-3mm-d2-5mm-p15-24mm-horizontal.glb",
+      "bytes": 31160,
+      "sha256": "3339ead31cb67369ca0c416d966a5e6605aac3b25abfd0b6fa5fb2f7dd4634d6",
+      "boundsM": {
+        "min": [
+          -0.0002996270777657628,
+          -0.003000000026077033,
+          -0.0012500201119109993
+        ],
+        "max": [
+          0.015539627522230148,
+          0.002499623922631145,
+          0.0012484461767598987
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-0201-0603metric",
+      "label": "LED_0201_0603Metric",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_SMD.3dshapes/LED_0201_0603Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_SMD.3dshapes/LED_0201_0603Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_0201_0603Metric"
+      ],
+      "modelUrl": "models/led-0201-0603metric.glb",
+      "bytes": 3200,
+      "sha256": "fee61e6bfe602f8bdf24f5860bcd6d83d460cbb32299ff0478044dc3800d8e8e",
+      "boundsM": {
+        "min": [
+          -0.00032500000088475645,
+          -2.7756249018195714e-20,
+          -0.00017499923706054696
+        ],
+        "max": [
+          0.00032500000088475645,
+          0.0002000037347897888,
+          0.00017499999376013878
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-0402-1005metric",
+      "label": "LED_0402_1005Metric",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_SMD.3dshapes/LED_0402_1005Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_SMD.3dshapes/LED_0402_1005Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_0402_1005Metric"
+      ],
+      "modelUrl": "models/led-0402-1005metric.glb",
+      "bytes": 5052,
+      "sha256": "912cf8c4cb84a82a0da6ccf5c950bc7c8ccd36d6adb45666e63bd75a4644f7b0",
+      "boundsM": {
+        "min": [
+          -0.0005000000237487257,
+          -5.72475705615841e-20,
+          -0.0002500076370779426
+        ],
+        "max": [
+          0.0005000000237487257,
+          0.0005000074161216619,
+          0.0002500000118743629
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-0603-1608metric",
+      "label": "LED_0603_1608Metric",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_SMD.3dshapes/LED_0603_1608Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_SMD.3dshapes/LED_0603_1608Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_0603_1608Metric"
+      ],
+      "modelUrl": "models/led-0603-1608metric.glb",
+      "bytes": 5116,
+      "sha256": "d782bb5773f2af035043c67d2104d9ca6fd36362a44f33e3fa6d69cbe6c47528",
+      "boundsM": {
+        "min": [
+          -0.0007999999797903001,
+          -9.229000102941355e-20,
+          -0.0004000122135039421
+        ],
+        "max": [
+          0.0007999999797903001,
+          0.0010999985970556738,
+          0.0003999999898951502
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-0805-2012metric",
+      "label": "LED_0805_2012Metric",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_SMD.3dshapes/LED_0805_2012Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_SMD.3dshapes/LED_0805_2012Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_0805_2012Metric"
+      ],
+      "modelUrl": "models/led-0805-2012metric.glb",
+      "bytes": 5112,
+      "sha256": "2483956a0a40b8abba576467cb6213f57f29bc8a76f9a6facb1d862370cde49c",
+      "boundsM": {
+        "min": [
+          -0.0010000000474974513,
+          -1.4571423596907833e-19,
+          -0.0006250016158446673
+        ],
+        "max": [
+          0.0010000000474974513,
+          0.0010999972000718121,
+          0.0006249999860301615
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-1206-3216metric",
+      "label": "LED_1206_3216Metric",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_SMD.3dshapes/LED_1206_3216Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_SMD.3dshapes/LED_1206_3216Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_1206_3216Metric"
+      ],
+      "modelUrl": "models/led-1206-3216metric.glb",
+      "bytes": 5120,
+      "sha256": "8310b9041c37694499beb3dff1afe43877f4fa2914086a67112f35abb6b6e24f",
+      "boundsM": {
+        "min": [
+          -0.0015999999595806003,
+          -1.845800020588271e-19,
+          -0.0008000244270078841
+        ],
+        "max": [
+          0.0015999999595806003,
+          0.0011000139638781552,
+          0.0007999999797903003
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-1210-3225metric",
+      "label": "LED_1210_3225Metric",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_SMD.3dshapes/LED_1210_3225Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_SMD.3dshapes/LED_1210_3225Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_1210_3225Metric"
+      ],
+      "modelUrl": "models/led-1210-3225metric.glb",
+      "bytes": 5120,
+      "sha256": "b3a475cb5812e243f82b7d8e990cbc44c918aa5680fc4e7fdcea58660be24ac6",
+      "boundsM": {
+        "min": [
+          -0.0015999999595806003,
+          -2.8449226604166045e-19,
+          -0.0012500002048909668
+        ],
+        "max": [
+          0.0015999999595806003,
+          0.0011000139638781552,
+          0.001249999972060323
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-d10-0mm",
+      "label": "LED_D10.0mm",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_THT.3dshapes/LED_D10.0mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_THT.3dshapes/LED_D10.0mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_D10.0mm"
+      ],
+      "modelUrl": "models/led-d10-0mm.glb",
+      "bytes": 9488,
+      "sha256": "d56ae788d416ec832d310555e70dac37080af3b937f60a51d5ea0f7d56cc10aa",
+      "boundsM": {
+        "min": [
+          -0.0037299999967217445,
+          -0.002000000094994903,
+          -0.005495048593729736
+        ],
+        "max": [
+          0.006763270124793053,
+          0.016499999910593036,
+          0.005495085846632719
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-d3-0mm",
+      "label": "LED_D3.0mm",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_THT.3dshapes/LED_D3.0mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_THT.3dshapes/LED_D3.0mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_D3.0mm"
+      ],
+      "modelUrl": "models/led-d3-0mm.glb",
+      "bytes": 7836,
+      "sha256": "19455864ddcb934c2c3121bafefaabaa9bf7f82315d47968bbb6fc9ed57a2f5f",
+      "boundsM": {
+        "min": [
+          -0.0002300000051036477,
+          -0.002499999944120646,
+          -0.001899756491184236
+        ],
+        "max": [
+          0.003169973846524954,
+          0.0082999998703599,
+          0.001899729249998927
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-d5-0mm",
+      "label": "LED_D5.0mm",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_THT.3dshapes/LED_D5.0mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_THT.3dshapes/LED_D5.0mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_D5.0mm"
+      ],
+      "modelUrl": "models/led-d5-0mm.glb",
+      "bytes": 7708,
+      "sha256": "6ceaf7329c7a975c4bc99f11c69ec269c1798dd61e1631b0d75eccc15a863291",
+      "boundsM": {
+        "min": [
+          -0.001230000052601099,
+          -0.002499999944120646,
+          -0.0028971754945814623
+        ],
+        "max": [
+          0.004166472237557173,
+          0.01160000078380108,
+          0.0028971787542104717
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-d8-0mm",
+      "label": "LED_D8.0mm",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_THT.3dshapes/LED_D8.0mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_THT.3dshapes/LED_D8.0mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_D8.0mm"
+      ],
+      "modelUrl": "models/led-d8-0mm.glb",
+      "bytes": 8484,
+      "sha256": "28ea71eb056dfd34a771e9523ba5630def6801edac7d511eed66ccdaacc0d17c",
+      "boundsM": {
+        "min": [
+          -0.002730000065639615,
+          -0.002000000094994903,
+          -0.004499749746173622
+        ],
+        "max": [
+          0.005770053714513779,
+          0.014000000432133678,
+          0.00449982238933444
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "led-d5-0mm-4-rgb",
+      "label": "LED_D5.0mm-4_RGB",
+      "category": "led",
+      "sourceType": "step-cad",
+      "sourcePath": "LED_THT.3dshapes/LED_D5.0mm-4_RGB.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/LED_THT.3dshapes/LED_D5.0mm-4_RGB.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LED_D5.0mm-4"
+      ],
+      "modelUrl": "models/led-d5-0mm-4-rgb.glb",
+      "bytes": 8092,
+      "sha256": "d54f96afafeea95a9df58f702a07db9855999dc2c2926781cf78a78d6ea1210d",
+      "boundsM": {
+        "min": [
+          -0.0005949999904260039,
+          -0.002499999944120646,
+          -0.0028971754945814623
+        ],
+        "max": [
+          0.004801472183316946,
+          0.01160000078380108,
+          0.0028971787542104717
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-1p1t-sh-no-ck-kmr2xxg",
+      "label": "SW_Push_1P1T-SH_NO_CK_KMR2xxG",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_SMD.3dshapes/SW_Push_1P1T-SH_NO_CK_KMR2xxG.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_SMD.3dshapes/SW_Push_1P1T-SH_NO_CK_KMR2xxG.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_Push_1P1T-SH_NO_CK_KMR2xxG"
+      ],
+      "modelUrl": "models/sw-push-1p1t-sh-no-ck-kmr2xxg.glb",
+      "bytes": 15644,
+      "sha256": "ecad15af5643921f65564b37b7faffbc1474469381c9631cd0e4ecae9896fffa",
+      "boundsM": {
+        "min": [
+          -0.002300000051036477,
+          -3.9999998989515305e-05,
+          -0.0013999999500811104
+        ],
+        "max": [
+          0.002300000051036477,
+          0.0019000137690454728,
+          0.0013999999500811102
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-1p1t-no-ck-kmr2",
+      "label": "SW_Push_1P1T_NO_CK_KMR2",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_SMD.3dshapes/SW_Push_1P1T_NO_CK_KMR2.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_SMD.3dshapes/SW_Push_1P1T_NO_CK_KMR2.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_Push_1P1T_NO_CK_KMR2"
+      ],
+      "modelUrl": "models/sw-push-1p1t-no-ck-kmr2.glb",
+      "bytes": 15304,
+      "sha256": "2e1b01d334e63ee0397474a2bf6c19771b9e1568dbe0231f8b47a1623f16ab53",
+      "boundsM": {
+        "min": [
+          -0.002300000051036477,
+          -3.108624358108236e-19,
+          -0.0013999999500811104
+        ],
+        "max": [
+          0.002300000051036477,
+          0.0019000137690454728,
+          0.0013999999500811102
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-1p1t-no-ck-ksc6xxg",
+      "label": "SW_Push_1P1T_NO_CK_KSC6xxG",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_SMD.3dshapes/SW_Push_1P1T_NO_CK_KSC6xxG.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_SMD.3dshapes/SW_Push_1P1T_NO_CK_KSC6xxG.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_Push_1P1T_NO_CK_KSC6xxG"
+      ],
+      "modelUrl": "models/sw-push-1p1t-no-ck-ksc6xxg.glb",
+      "bytes": 39208,
+      "sha256": "45bd8ae5c62c7e1ed17818bf2d657066b4920470e93b84f6db893316ed396ff1",
+      "boundsM": {
+        "min": [
+          -0.004999999888241291,
+          -5.273516804391075e-19,
+          -0.0031250098254531635
+        ],
+        "max": [
+          0.004999999888241291,
+          0.00769999995827675,
+          0.0031250000465661296
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-1p1t-no-ck-ksc6xxj",
+      "label": "SW_Push_1P1T_NO_CK_KSC6xxJ",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_SMD.3dshapes/SW_Push_1P1T_NO_CK_KSC6xxJ.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_SMD.3dshapes/SW_Push_1P1T_NO_CK_KSC6xxJ.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_Push_1P1T_NO_CK_KSC6xxJ"
+      ],
+      "modelUrl": "models/sw-push-1p1t-no-ck-ksc6xxj.glb",
+      "bytes": 39704,
+      "sha256": "ac4e3eb10e965186b2e94a9b103162f60e2e9d4a24e734c01b2e501646d02413",
+      "boundsM": {
+        "min": [
+          -0.0034000000450760126,
+          -5.273531280051794e-19,
+          -0.00312500004656613
+        ],
+        "max": [
+          0.0034000000450760126,
+          0.007679999805986883,
+          0.0031250000465661296
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-1p1t-no-ck-ksc7xxj",
+      "label": "SW_Push_1P1T_NO_CK_KSC7xxJ",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_SMD.3dshapes/SW_Push_1P1T_NO_CK_KSC7xxJ.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_SMD.3dshapes/SW_Push_1P1T_NO_CK_KSC7xxJ.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_Push_1P1T_NO_CK_KSC7xxJ"
+      ],
+      "modelUrl": "models/sw-push-1p1t-no-ck-ksc7xxj.glb",
+      "bytes": 17904,
+      "sha256": "5705123a832e926e7d4fb80f1b4778a830ddc223fc916b02c7a551e692446f48",
+      "boundsM": {
+        "min": [
+          -0.0034000000450760126,
+          -5.217991271797687e-19,
+          -0.0031000000890344394
+        ],
+        "max": [
+          0.0034000000450760126,
+          0.004399963654577733,
+          0.003100000089034439
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-12mm-wuerth-430476085716",
+      "label": "SW_PUSH-12mm_Wuerth-430476085716",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_THT.3dshapes/SW_PUSH-12mm_Wuerth-430476085716.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_THT.3dshapes/SW_PUSH-12mm_Wuerth-430476085716.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_PUSH-12mm_Wuerth-430476085716"
+      ],
+      "modelUrl": "models/sw-push-12mm-wuerth-430476085716.glb",
+      "bytes": 28748,
+      "sha256": "1cedab3afb2cffef1b56a937bb8596c8b6ef138b42ca4dae15b7b22314258a77",
+      "boundsM": {
+        "min": [
+          -0.0007200385443866253,
+          -0.0035580289550125608,
+          -0.003499999642372133
+        ],
+        "max": [
+          0.013220038264989853,
+          0.008500069379806522,
+          0.008500000461935999
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-1p1t-6x3-5mm-h4-3-apem-mjtp1243",
+      "label": "SW_PUSH_1P1T_6x3.5mm_H4.3_APEM_MJTP1243",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_THT.3dshapes/SW_PUSH_1P1T_6x3.5mm_H4.3_APEM_MJTP1243.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_THT.3dshapes/SW_PUSH_1P1T_6x3.5mm_H4.3_APEM_MJTP1243.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_PUSH_1P1T_6x3.5mm_H4.3_APEM_MJTP1243"
+      ],
+      "modelUrl": "models/sw-push-1p1t-6x3-5mm-h4-3-apem-mjtp1243.glb",
+      "bytes": 16384,
+      "sha256": "0b375abdb5c914332926f015ce5d1f7ef577c63bcba878e42afa98805b814c66",
+      "boundsM": {
+        "min": [
+          -0.0006545368814840913,
+          -0.0035000001080334195,
+          -0.0017500228714197887
+        ],
+        "max": [
+          0.00715453689917922,
+          0.004300022963434459,
+          0.0017500000540167098
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-1p1t-6x3-5mm-h5-0-apem-mjtp1250",
+      "label": "SW_PUSH_1P1T_6x3.5mm_H5.0_APEM_MJTP1250",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_THT.3dshapes/SW_PUSH_1P1T_6x3.5mm_H5.0_APEM_MJTP1250.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_THT.3dshapes/SW_PUSH_1P1T_6x3.5mm_H5.0_APEM_MJTP1250.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_PUSH_1P1T_6x3.5mm_H5.0_APEM_MJTP1250"
+      ],
+      "modelUrl": "models/sw-push-1p1t-6x3-5mm-h5-0-apem-mjtp1250.glb",
+      "bytes": 16380,
+      "sha256": "1f5afce89499b84b3db9a597dd9f0990e38535154af5247a8375a6b7eff2c2c6",
+      "boundsM": {
+        "min": [
+          -0.0006545368814840913,
+          -0.0035000001080334195,
+          -0.0017500228714197887
+        ],
+        "max": [
+          0.00715453689917922,
+          0.005000045988708735,
+          0.0017500000540167098
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-6mm",
+      "label": "SW_PUSH_6mm",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_THT.3dshapes/SW_PUSH_6mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_THT.3dshapes/SW_PUSH_6mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_PUSH_6mm"
+      ],
+      "modelUrl": "models/sw-push-6mm.glb",
+      "bytes": 16940,
+      "sha256": "3967cce6e8bcc39e5a962047d27aefd710206d01ed613f8b9426067f8de3574b",
+      "boundsM": {
+        "min": [
+          -0.00043723112321458757,
+          -0.0035000001080334195,
+          -0.0007500117644667635
+        ],
+        "max": [
+          0.0067372312769293785,
+          0.0043000229634344595,
+          0.005249999929219485
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sw-push-6mm-h13mm",
+      "label": "SW_PUSH_6mm_H13mm",
+      "category": "switch",
+      "sourceType": "step-cad",
+      "sourcePath": "Button_Switch_THT.3dshapes/SW_PUSH_6mm_H13mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Button_Switch_THT.3dshapes/SW_PUSH_6mm_H13mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SW_PUSH_6mm_h13mm"
+      ],
+      "modelUrl": "models/sw-push-6mm-h13mm.glb",
+      "bytes": 16384,
+      "sha256": "8d6cfc1600e2753d5b7abbc0429b130a365a8e48d92abda0a264987998989fc2",
+      "boundsM": {
+        "min": [
+          -0.00043723112321458757,
+          -0.0035000001080334195,
+          -0.000750015489757062
+        ],
+        "max": [
+          0.0067372312769293785,
+          0.013000000268220905,
+          0.005249999929219485
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "usb-c-receptacle-amphenol-12401610e4-2a",
+      "label": "USB_C_Receptacle_Amphenol_12401610E4-2A",
+      "category": "usb",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_USB.3dshapes/USB_C_Receptacle_Amphenol_12401610E4-2A.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_USB.3dshapes/USB_C_Receptacle_Amphenol_12401610E4-2A.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "USB_C_Receptacle_Amphenol_12401610E4-2A"
+      ],
+      "modelUrl": "models/usb-c-receptacle-amphenol-12401610e4-2a.glb",
+      "bytes": 25148,
+      "sha256": "8c6916232ea7a2bf9693c2d555f78cb1902389524979d977e488bd4145b7c820",
+      "boundsM": {
+        "min": [
+          -0.004600000102072954,
+          -0.0008999999845400462,
+          -0.005269999615848065
+        ],
+        "max": [
+          0.004600017797201872,
+          0.0032799998298287413,
+          0.005229999776929618
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "usb-c-receptacle-gct-usb4085",
+      "label": "USB_C_Receptacle_GCT_USB4085",
+      "category": "usb",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4085.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4085.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "USB_C_Receptacle_GCT_USB4085"
+      ],
+      "modelUrl": "models/usb-c-receptacle-gct-usb4085.glb",
+      "bytes": 40424,
+      "sha256": "1f5dc59c804953db640f338473279421804b2e3e5d0994855f0eb37098f11ea8",
+      "boundsM": {
+        "min": [
+          -0.0014949999749660492,
+          -0.002110000001266599,
+          -0.0005599996075034148
+        ],
+        "max": [
+          0.0074450429528951645,
+          0.00345000973902643,
+          0.008609999902546408
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "usb-c-receptacle-gct-usb4105-xx-a-16p-topmnt-horizontal",
+      "label": "USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal",
+      "category": "usb",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "USB_C_Receptacle_16P_TopMnt_Horizontal_GCT_USB4105-xx-A"
+      ],
+      "modelUrl": "models/usb-c-receptacle-gct-usb4105-xx-a-16p-topmnt-horizontal.glb",
+      "bytes": 38020,
+      "sha256": "f7885d58396c89ab4887814a4153eb318fc1cedfa2c0e7e5c1edd57e2add0e37",
+      "boundsM": {
+        "min": [
+          -0.004470000043511391,
+          -0.0009500000160187493,
+          -0.004104999825358392
+        ],
+        "max": [
+          0.004470000043511391,
+          0.0033099877182394283,
+          0.0036750000435858974
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "usb-c-receptacle-gct-usb4125-xx-x-0190-6p-topmnt-horizontal",
+      "label": "USB_C_Receptacle_GCT_USB4125-xx-x-0190_6P_TopMnt_Horizontal",
+      "category": "usb",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4125-xx-x-0190_6P_TopMnt_Horizontal.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4125-xx-x-0190_6P_TopMnt_Horizontal.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "USB_C_Receptacle_GCT_USB4125-xx-x_6P_TopMnt_Horizontal"
+      ],
+      "modelUrl": "models/usb-c-receptacle-gct-usb4125-xx-x-0190-6p-topmnt-horizontal.glb",
+      "bytes": 25772,
+      "sha256": "f60398188eacddffa42ccd0fd7dade3ed44215686d78570e10f7d5a3ccad1633",
+      "boundsM": {
+        "min": [
+          -0.004470000043511391,
+          -0.0019000000320374977,
+          -0.0034999516792595404
+        ],
+        "max": [
+          0.004470000043511391,
+          0.0032600583508610743,
+          0.0034000000450760135
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "usb-c-receptacle-gct-usb4125-xx-x-6p-topmnt-horizontal",
+      "label": "USB_C_Receptacle_GCT_USB4125-xx-x_6P_TopMnt_Horizontal",
+      "category": "usb",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4125-xx-x_6P_TopMnt_Horizontal.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4125-xx-x_6P_TopMnt_Horizontal.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "USB_C_Receptacle_GCT_USB4125-xx-x_6P_TopMnt_Horizontal"
+      ],
+      "modelUrl": "models/usb-c-receptacle-gct-usb4125-xx-x-6p-topmnt-horizontal.glb",
+      "bytes": 25816,
+      "sha256": "8d57356e6eb0447321bc642a4a3c005a7932f16d13c42e9caef88b8ecde70878",
+      "boundsM": {
+        "min": [
+          -0.004470000043511391,
+          -0.0010000000474974522,
+          -0.0034999516792595404
+        ],
+        "max": [
+          0.004470000043511391,
+          0.0032599875703454035,
+          0.0034000000450760135
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "usb-c-receptacle-gct-usb4135-gf-a-6p-topmnt-horizontal",
+      "label": "USB_C_Receptacle_GCT_USB4135-GF-A_6P_TopMnt_Horizontal",
+      "category": "usb",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4135-GF-A_6P_TopMnt_Horizontal.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4135-GF-A_6P_TopMnt_Horizontal.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "USB_C_Receptacle_6P_TopMnt_Horizontal_GCT_USB4135-GF-A"
+      ],
+      "modelUrl": "models/usb-c-receptacle-gct-usb4135-gf-a-6p-topmnt-horizontal.glb",
+      "bytes": 27892,
+      "sha256": "09ce8b7f64941fa63512ece325e7e8b5b3a07e0b1cd38d8a3e324b1c2c347dff",
+      "boundsM": {
+        "min": [
+          -0.005570000037550926,
+          -7.321820728273978e-19,
+          -0.0034475519787520188
+        ],
+        "max": [
+          0.005570000037550926,
+          0.0032599531114101427,
+          0.00345250009559095
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "usb-micro-b-molex-47346-0001",
+      "label": "USB_Micro-B_Molex_47346-0001",
+      "category": "usb",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_USB.3dshapes/USB_Micro-B_Molex_47346-0001.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_USB.3dshapes/USB_Micro-B_Molex_47346-0001.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "USB_Micro-B_Molex_47346-0001"
+      ],
+      "modelUrl": "models/usb-micro-b-molex-47346-0001.glb",
+      "bytes": 38780,
+      "sha256": "29a2967d4b35d54c88de736f237c661422376fa555eb363ba12532c9c06bd6f8",
+      "boundsM": {
+        "min": [
+          -0.003988536540418863,
+          -0.0002400001976639025,
+          -0.001647746423259378
+        ],
+        "max": [
+          0.003988539334386587,
+          0.0026965523138642324,
+          0.0037697514053434142
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-1x02-p2-54mm-vertical",
+      "label": "PinHeader_1x02_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_1x02_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-1x02-p2-54mm-vertical.glb",
+      "bytes": 2840,
+      "sha256": "b137acd03b635680c6634d3e1dbdfe95f764e9ba49e7af58c5df72065637e3b1",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.001270000124350191
+        ],
+        "max": [
+          0.0012699611252173781,
+          0.008539998903870584,
+          0.003809999907389284
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-1x03-p2-54mm-vertical",
+      "label": "PinHeader_1x03_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x03_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x03_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_1x03_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-1x03-p2-54mm-vertical.glb",
+      "bytes": 3108,
+      "sha256": "acbf1a2fc6d06cc153187d89ecf565f6fedafa7b15ce3f7a3b9849728916e40f",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.0012699998915195474
+        ],
+        "max": [
+          0.0012700000079348683,
+          0.008539998903870586,
+          0.006349999923259022
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-1x04-p2-54mm-vertical",
+      "label": "PinHeader_1x04_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x04_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x04_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_1x04_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-1x04-p2-54mm-vertical.glb",
+      "bytes": 3384,
+      "sha256": "bf234e69a949c84c073e6cf437b8cfc442e95fa3160e8585efa37a705d8bf05b",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.0012699998915195474
+        ],
+        "max": [
+          0.0012700386578217149,
+          0.008539998903870586,
+          0.008890000171959402
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-1x05-p2-54mm-vertical",
+      "label": "PinHeader_1x05_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x05_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x05_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_1x05_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-1x05-p2-54mm-vertical.glb",
+      "bytes": 3648,
+      "sha256": "c6ab13b23c3dc6352a94aabbc26fe0e1f0efd5cb2ae738babd2c82698f545fb0",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.0012699998915195474
+        ],
+        "max": [
+          0.0012700000079348683,
+          0.008539998903870586,
+          0.011429999954998495
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-1x06-p2-54mm-vertical",
+      "label": "PinHeader_1x06_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x06_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x06_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_1x06_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-1x06-p2-54mm-vertical.glb",
+      "bytes": 3848,
+      "sha256": "3c669f65cdf9205fbddd2768e4894ec114e52205876c2fd2b911140fd797a279",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.0012699998915195474
+        ],
+        "max": [
+          0.0012701161904260516,
+          0.008539959788322454,
+          0.01396999973803759
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-1x08-p2-54mm-vertical",
+      "label": "PinHeader_1x08_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x08_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x08_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_1x08_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-1x08-p2-54mm-vertical.glb",
+      "bytes": 4132,
+      "sha256": "fb501c93ad280b68f02e15ef34717bf0d2125cd473677ce0f54d64a5ba7aa465",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.0012699998915195474
+        ],
+        "max": [
+          0.0012700386578217149,
+          0.008539941161870962,
+          0.01905000023543835
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-1x09-p2-54mm-vertical",
+      "label": "PinHeader_1x09_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x09_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x09_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_1x09_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-1x09-p2-54mm-vertical.glb",
+      "bytes": 4272,
+      "sha256": "fef06d0f7647d4e27e25222c7e3488edbc0725d7d3c940a4960d25ef9581d77b",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.0012699998915195474
+        ],
+        "max": [
+          0.0012701161904260516,
+          0.008540075272321708,
+          0.021590000018477443
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-2x03-p2-54mm-vertical",
+      "label": "PinHeader_2x03_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x03_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x03_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_2x03_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-2x03-p2-54mm-vertical.glb",
+      "bytes": 3692,
+      "sha256": "fef7ebe270ac20f1f4aeb4f2f480c8a684d58d86db609300305e06d21b80e8db",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.0012699998915195474
+        ],
+        "max": [
+          0.003810000140219927,
+          0.008539998903870586,
+          0.006349999923259022
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinheader-2x04-p2-54mm-vertical",
+      "label": "PinHeader_2x04_P2.54mm_Vertical",
+      "category": "header",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x04_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x04_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinHeader_2x04_P254mm_Vertical"
+      ],
+      "modelUrl": "models/pinheader-2x04-p2-54mm-vertical.glb",
+      "bytes": 4140,
+      "sha256": "a4a87593e76a52447298506218996421f104f6f5af39c4df024f773b8923339b",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003000000026077033,
+          -0.0012699998915195474
+        ],
+        "max": [
+          0.0038099223747849464,
+          0.008539998903870586,
+          0.008890000171959402
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinsocket-1x02-p2-54mm-vertical",
+      "label": "PinSocket_1x02_P2.54mm_Vertical",
+      "category": "socket",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x02_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x02_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinSocket_1x02_P2.54mm_Vertical"
+      ],
+      "modelUrl": "models/pinsocket-1x02-p2-54mm-vertical.glb",
+      "bytes": 3156,
+      "sha256": "96e139c81e78b4c525bd8b84305c0cf17c8fc6049e0ecd15518368cb267db488",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003100000089034439,
+          -0.0012700262013822816
+        ],
+        "max": [
+          0.0012699480867013335,
+          0.008500000461935999,
+          0.003809999907389284
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinsocket-1x03-p2-54mm-vertical",
+      "label": "PinSocket_1x03_P2.54mm_Vertical",
+      "category": "socket",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x03_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x03_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinSocket_1x03_P2.54mm_Vertical"
+      ],
+      "modelUrl": "models/pinsocket-1x03-p2-54mm-vertical.glb",
+      "bytes": 3556,
+      "sha256": "4b46aa81b32495d317843b234ec4f06f32f3ae2c2558198ec8a34f6e05c2aa69",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003100000089034439,
+          -0.0012699742801487468
+        ],
+        "max": [
+          0.0012699480867013335,
+          0.008500000461936,
+          0.006349999923259022
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinsocket-1x04-p2-54mm-vertical",
+      "label": "PinSocket_1x04_P2.54mm_Vertical",
+      "category": "socket",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x04_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x04_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinSocket_1x04_P2.54mm_Vertical"
+      ],
+      "modelUrl": "models/pinsocket-1x04-p2-54mm-vertical.glb",
+      "bytes": 3960,
+      "sha256": "563693b849dab623c2e871c353cb9f5ec94ad51b1417747b25edb66d8e54aa86",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003100000089034439,
+          -0.0012699998915195487
+        ],
+        "max": [
+          0.0012700386578217149,
+          0.008500075899064544,
+          0.008890000171959402
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinsocket-1x06-p2-54mm-vertical",
+      "label": "PinSocket_1x06_P2.54mm_Vertical",
+      "category": "socket",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x06_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x06_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinSocket_1x06_P2.54mm_Vertical"
+      ],
+      "modelUrl": "models/pinsocket-1x06-p2-54mm-vertical.glb",
+      "bytes": 4720,
+      "sha256": "a3bd48a629aa6e9cf0bb829d4a590f91c0d305dccc5045c4b1a26a6d3d101ef3",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003100000089034439,
+          -0.0012699998915195487
+        ],
+        "max": [
+          0.0012701161904260516,
+          0.008500075899064546,
+          0.01396999973803759
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "pinsocket-1x08-p2-54mm-vertical",
+      "label": "PinSocket_1x08_P2.54mm_Vertical",
+      "category": "socket",
+      "sourceType": "step-cad",
+      "sourcePath": "Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x08_P2.54mm_Vertical.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Connector_PinSocket_2.54mm.3dshapes/PinSocket_1x08_P2.54mm_Vertical.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "PinSocket_1x08_P2.54mm_Vertical"
+      ],
+      "modelUrl": "models/pinsocket-1x08-p2-54mm-vertical.glb",
+      "bytes": 5484,
+      "sha256": "12d6458ed0be7820107efca94d0387874732aeb669c363c303959700cf854d80",
+      "boundsM": {
+        "min": [
+          -0.0012700000079348683,
+          -0.003100000089034439,
+          -0.0012699998915195487
+        ],
+        "max": [
+          0.0012700386578217149,
+          0.008500075899064546,
+          0.01905000023543835
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "relay-dpdt-finder-30-22",
+      "label": "Relay_DPDT_Finder_30.22",
+      "category": "relay",
+      "sourceType": "step-cad",
+      "sourcePath": "Relay_THT.3dshapes/Relay_DPDT_Finder_30.22.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Relay_THT.3dshapes/Relay_DPDT_Finder_30.22.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Relay_DPDT_Finder_30.22"
+      ],
+      "modelUrl": "models/relay-dpdt-finder-30-22.glb",
+      "bytes": 3536,
+      "sha256": "9d02b79b54be6940e91e2e436d7f62018f66c2dd5609086cac8689de6df604f5",
+      "boundsM": {
+        "min": [
+          -0.0012600000482052565,
+          -0.0035000001080334213,
+          -0.008859973400831226
+        ],
+        "max": [
+          0.019039999693632126,
+          0.01140002813190222,
+          0.001240000012330711
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "relay-dpdt-finder-40-52",
+      "label": "Relay_DPDT_Finder_40.52",
+      "category": "relay",
+      "sourceType": "step-cad",
+      "sourcePath": "Relay_THT.3dshapes/Relay_DPDT_Finder_40.52.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Relay_THT.3dshapes/Relay_DPDT_Finder_40.52.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Relay_DPDT_Finder_40.52"
+      ],
+      "modelUrl": "models/relay-dpdt-finder-40-52.glb",
+      "bytes": 7308,
+      "sha256": "7e620434e5d53e97e0750c9514358377f1c59900b4d4c0447125f052cdab394e",
+      "boundsM": {
+        "min": [
+          -0.003000000026077032,
+          -0.005299999844282866,
+          -0.0024500619620084823
+        ],
+        "max": [
+          0.026000000536441803,
+          0.025000138208270083,
+          0.009949999861419203
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "relay-dpdt-omron-g2rl",
+      "label": "Relay_DPDT_Omron_G2RL",
+      "category": "relay",
+      "sourceType": "step-cad",
+      "sourcePath": "Relay_THT.3dshapes/Relay_DPDT_Omron_G2RL.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Relay_THT.3dshapes/Relay_DPDT_Omron_G2RL.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Relay_DPDT_Omron_G2RL"
+      ],
+      "modelUrl": "models/relay-dpdt-omron-g2rl.glb",
+      "bytes": 11212,
+      "sha256": "64eb0336b1d6a688d43a2b1271f2262272f428aeaad8f7710da6b81bba4eab49",
+      "boundsM": {
+        "min": [
+          -0.002300000051036477,
+          -0.0035000001080334213,
+          -0.009999996051192289
+        ],
+        "max": [
+          0.026499999687075615,
+          0.01570014096796513,
+          0.002499999944120646
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "relay-dpdt-omron-g5v-2",
+      "label": "Relay_DPDT_Omron_G5V-2",
+      "category": "relay",
+      "sourceType": "step-cad",
+      "sourcePath": "Relay_THT.3dshapes/Relay_DPDT_Omron_G5V-2.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Relay_THT.3dshapes/Relay_DPDT_Omron_G5V-2.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Relay_DPDT_Omron_G5V-2"
+      ],
+      "modelUrl": "models/relay-dpdt-omron-g5v-2.glb",
+      "bytes": 3088,
+      "sha256": "0c66fac708c4913abb92e68ad4fce90814970443bc79a5465f552337121df79b",
+      "boundsM": {
+        "min": [
+          -0.0012000000569969416,
+          -0.003000000026077033,
+          -0.0012999996542930631
+        ],
+        "max": [
+          0.008699869737029076,
+          0.011500080116093164,
+          0.018999999389052395
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "relay-dpdt-omron-g6a",
+      "label": "Relay_DPDT_Omron_G6A",
+      "category": "relay",
+      "sourceType": "step-cad",
+      "sourcePath": "Relay_THT.3dshapes/Relay_DPDT_Omron_G6A.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Relay_THT.3dshapes/Relay_DPDT_Omron_G6A.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Relay_DPDT_Omron_G6A"
+      ],
+      "modelUrl": "models/relay-dpdt-omron-g6a.glb",
+      "bytes": 11360,
+      "sha256": "8ce7de10b3ec5ef558f02af3c3642de23c3e15d6d8d1c81e824b1cead8b2392e",
+      "boundsM": {
+        "min": [
+          -0.0012100000167265534,
+          -0.003160000080242754,
+          -0.0011400002986192723
+        ],
+        "max": [
+          0.008690052665770054,
+          0.00819989293813706,
+          0.018859999254345897
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "buzzer-12x9-5rm7-6",
+      "label": "Buzzer_12x9.5RM7.6",
+      "category": "buzzer",
+      "sourceType": "step-cad",
+      "sourcePath": "Buzzer_Beeper.3dshapes/Buzzer_12x9.5RM7.6.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Buzzer_Beeper.3dshapes/Buzzer_12x9.5RM7.6.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Buzzer_12x95RM76"
+      ],
+      "modelUrl": "models/buzzer-12x9-5rm7-6.glb",
+      "bytes": 30952,
+      "sha256": "d7566bfa76cf35002baf05b13b7b306271d4aa540fbcb23594016937163388b9",
+      "boundsM": {
+        "min": [
+          -0.002192541491240263,
+          -0.003000000026077033,
+          -0.0059981350786984
+        ],
+        "max": [
+          0.00980006717145443,
+          0.009529999457299713,
+          0.005998135078698398
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "buzzer-15x7-5rm7-6",
+      "label": "Buzzer_15x7.5RM7.6",
+      "category": "buzzer",
+      "sourceType": "step-cad",
+      "sourcePath": "Buzzer_Beeper.3dshapes/Buzzer_15x7.5RM7.6.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Buzzer_Beeper.3dshapes/Buzzer_15x7.5RM7.6.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Buzzer_15x75RM76"
+      ],
+      "modelUrl": "models/buzzer-15x7-5rm7-6.glb",
+      "bytes": 39848,
+      "sha256": "8fdef3bd8b683455f922b69ef6d728d97b07f22604dfcfe2fa7e506a8804dfa2",
+      "boundsM": {
+        "min": [
+          -0.0036926590837538242,
+          -0.003000000026077033,
+          -0.007498164661228659
+        ],
+        "max": [
+          0.011300008744001389,
+          0.007530109956860545,
+          0.0074981646612286585
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "buzzer-murata-pkmcs0909e",
+      "label": "Buzzer_Murata_PKMCS0909E",
+      "category": "buzzer",
+      "sourceType": "step-cad",
+      "sourcePath": "Buzzer_Beeper.3dshapes/Buzzer_Murata_PKMCS0909E.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Buzzer_Beeper.3dshapes/Buzzer_Murata_PKMCS0909E.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Buzzer_Murata_PKMCS0909E4000_R1"
+      ],
+      "modelUrl": "models/buzzer-murata-pkmcs0909e.glb",
+      "bytes": 8556,
+      "sha256": "f5c89bcf3f8de642c4c2d9ef394aa458833330e31ba9c8e16c99c46982e5d2ac",
+      "boundsM": {
+        "min": [
+          -0.0044999998062849045,
+          2.9999999242135262e-05,
+          -0.004499999806284905
+        ],
+        "max": [
+          0.0044999998062849045,
+          0.0019299769774079336,
+          0.004499999806284905
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "buzzer-tdk-ps1240p02bt-d12-2mm-h6-5mm",
+      "label": "Buzzer_TDK_PS1240P02BT_D12.2mm_H6.5mm",
+      "category": "buzzer",
+      "sourceType": "step-cad",
+      "sourcePath": "Buzzer_Beeper.3dshapes/Buzzer_TDK_PS1240P02BT_D12.2mm_H6.5mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Buzzer_Beeper.3dshapes/Buzzer_TDK_PS1240P02BT_D12.2mm_H6.5mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Buzzer_TDK_PS1240P02BT_D122mm_H65mm"
+      ],
+      "modelUrl": "models/buzzer-tdk-ps1240p02bt-d12-2mm-h6-5mm.glb",
+      "bytes": 30316,
+      "sha256": "4b77555366ab505e985cffc54646b77fb4a23bf7a290be246c83153af6129caa",
+      "boundsM": {
+        "min": [
+          -0.0034925416111946106,
+          -0.014999999664723877,
+          -0.005998135078698399
+        ],
+        "max": [
+          0.00850006751716137,
+          0.006529971025884154,
+          0.005998135078698398
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "soic-14-3-9x8-7mm-p1-27mm",
+      "label": "SOIC-14_3.9x8.7mm_P1.27mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_SO.3dshapes/SOIC-14_3.9x8.7mm_P1.27mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_SO.3dshapes/SOIC-14_3.9x8.7mm_P1.27mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SOIC-14_3.9x8.7mm_P1.27mm"
+      ],
+      "modelUrl": "models/soic-14-3-9x8-7mm-p1-27mm.glb",
+      "bytes": 12332,
+      "sha256": "580a23f0f9cd2ce90cae83390887268953ea5a787589255d11a4746b1fb49173",
+      "boundsM": {
+        "min": [
+          -0.003000000026077032,
+          -1.0580425597641208e-18,
+          -0.004350000061094762
+        ],
+        "max": [
+          0.003000046592205763,
+          0.0017500000540167091,
+          0.004350000061094762
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "soic-16-3-9x9-9mm-p1-27mm",
+      "label": "SOIC-16_3.9x9.9mm_P1.27mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_SO.3dshapes/SOIC-16_3.9x9.9mm_P1.27mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_SO.3dshapes/SOIC-16_3.9x9.9mm_P1.27mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SOIC-16_3.9x9.9mm_P1.27mm"
+      ],
+      "modelUrl": "models/soic-16-3-9x9-9mm-p1-27mm.glb",
+      "bytes": 13556,
+      "sha256": "bed71de46a304fcaf65e0a2e35925d7eb705c2916fa58ff77d050de85211e575",
+      "boundsM": {
+        "min": [
+          -0.003000000026077032,
+          -1.0325074167064264e-18,
+          -0.004949999973177911
+        ],
+        "max": [
+          0.0030000503174960613,
+          0.0017500754911452547,
+          0.004949999973177911
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "soic-16-4-55x10-3mm-p1-27mm",
+      "label": "SOIC-16_4.55x10.3mm_P1.27mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_SO.3dshapes/SOIC-16_4.55x10.3mm_P1.27mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_SO.3dshapes/SOIC-16_4.55x10.3mm_P1.27mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SOIC-16_4.55x10.3mm_P1.27mm"
+      ],
+      "modelUrl": "models/soic-16-4-55x10-3mm-p1-27mm.glb",
+      "bytes": 13924,
+      "sha256": "f7c4d9248f303ef6a1081de7f622b6e11160c8bafbad8bf6458f0374a9bb2fa3",
+      "boundsM": {
+        "min": [
+          -0.0035000001080334187,
+          -1.0313972369268037e-18,
+          -0.005150000099092723
+        ],
+        "max": [
+          0.003500068560242653,
+          0.002200077986344697,
+          0.005150000099092723
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "soic-8-3-81x9-347mm-p2-54mm",
+      "label": "SOIC-8_3.81x9.347mm_P2.54mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_SO.3dshapes/SOIC-8_3.81x9.347mm_P2.54mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_SO.3dshapes/SOIC-8_3.81x9.347mm_P2.54mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SOIC-8_3.81x9.347mm_P2.54mm"
+      ],
+      "modelUrl": "models/soic-8-3-81x9-347mm-p2-54mm.glb",
+      "bytes": 7868,
+      "sha256": "7f12c9a9d6af9539c0832e25305bf106a94ccf4dbf9e078b7045dd0c1394f888",
+      "boundsM": {
+        "min": [
+          -0.0030479999259114265,
+          -1.2213563177686743e-18,
+          -0.004673500079661609
+        ],
+        "max": [
+          0.0030479473061859608,
+          0.002234008396044375,
+          0.004673500079661609
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "soic-8-3-9x4-9mm-p1-27mm",
+      "label": "SOIC-8_3.9x4.9mm_P1.27mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_SO.3dshapes/SOIC-8_3.9x4.9mm_P1.27mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_SO.3dshapes/SOIC-8_3.9x4.9mm_P1.27mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "SOIC-8_3.9x4.9mm_P1.27mm"
+      ],
+      "modelUrl": "models/soic-8-3-9x4-9mm-p1-27mm.glb",
+      "bytes": 9192,
+      "sha256": "65be52bf7365227f29cc819fb6fbc1dccfc26148383eeee607ccab86524c3826",
+      "boundsM": {
+        "min": [
+          -0.003000000026077032,
+          -6.350486057901627e-19,
+          -0.002450000029057265
+        ],
+        "max": [
+          0.003000000026077032,
+          0.001750006922520698,
+          0.0024500000290572648
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "lqfp-100-14x14mm-p0-5mm",
+      "label": "LQFP-100_14x14mm_P0.5mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_QFP.3dshapes/LQFP-100_14x14mm_P0.5mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_QFP.3dshapes/LQFP-100_14x14mm_P0.5mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LQFP-100_14x14mm_P0.5mm"
+      ],
+      "modelUrl": "models/lqfp-100-14x14mm-p0-5mm.glb",
+      "bytes": 61596,
+      "sha256": "7bf545b0b693ef211126b1473bcdf59f207a18a215a88101f87b82f77d7a8957",
+      "boundsM": {
+        "min": [
+          -0.00800000037997961,
+          -1.6375790487964557e-18,
+          -0.008000000379979612
+        ],
+        "max": [
+          0.00800000037997961,
+          0.0015001067658886333,
+          0.008000000379979612
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "lqfp-32-5x5mm-p0-5mm",
+      "label": "LQFP-32_5x5mm_P0.5mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_QFP.3dshapes/LQFP-32_5x5mm_P0.5mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_QFP.3dshapes/LQFP-32_5x5mm_P0.5mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LQFP-32_5x5mm_P0.5mm"
+      ],
+      "modelUrl": "models/lqfp-32-5x5mm-p0-5mm.glb",
+      "bytes": 22060,
+      "sha256": "8b5e7eb87f48de5f1fbdbaa0ba7b7ae4e58eb494797a239c04a598ba1f72b23f",
+      "boundsM": {
+        "min": [
+          -0.0035000001080334187,
+          -7.216449873579513e-19,
+          -0.0035000001080334195
+        ],
+        "max": [
+          0.0035000001080334187,
+          0.0015000151470303544,
+          0.0035000001080334195
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "lqfp-32-7x7mm-p0-8mm",
+      "label": "LQFP-32_7x7mm_P0.8mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_QFP.3dshapes/LQFP-32_7x7mm_P0.8mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_QFP.3dshapes/LQFP-32_7x7mm_P0.8mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LQFP-32_7x7mm_P0.8mm"
+      ],
+      "modelUrl": "models/lqfp-32-7x7mm-p0-8mm.glb",
+      "bytes": 21864,
+      "sha256": "20fd455a6299b8707b2fd69c566c59fc1aabf318a1ec320f3473dacc7cb16f6a",
+      "boundsM": {
+        "min": [
+          -0.0044999998062849045,
+          -8.604228041730318e-19,
+          -0.004499999806284905
+        ],
+        "max": [
+          0.0044999998062849045,
+          0.001500000013038516,
+          0.004499999806284905
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "lqfp-48-7x7mm-p0-5mm",
+      "label": "LQFP-48_7x7mm_P0.5mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_QFP.3dshapes/LQFP-48_7x7mm_P0.5mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_QFP.3dshapes/LQFP-48_7x7mm_P0.5mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "LQFP-48_7x7mm_P0.5mm"
+      ],
+      "modelUrl": "models/lqfp-48-7x7mm-p0-5mm.glb",
+      "bytes": 30720,
+      "sha256": "9f9cf168879ca074241630d2eff075c404ef45040c4121c4c3a8955265fee083",
+      "boundsM": {
+        "min": [
+          -0.0044999998062849045,
+          -1.2212452946208332e-18,
+          -0.004499999806284905
+        ],
+        "max": [
+          0.0044999998062849045,
+          0.001500000013038516,
+          0.004499999806284905
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "qfn-16-1ep-3x3mm-p0-5mm-ep1-7x1-7mm",
+      "label": "QFN-16-1EP_3x3mm_P0.5mm_EP1.7x1.7mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DFN_QFN.3dshapes/QFN-16-1EP_3x3mm_P0.5mm_EP1.7x1.7mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DFN_QFN.3dshapes/QFN-16-1EP_3x3mm_P0.5mm_EP1.7x1.7mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "QFN-16-1EP_3x3mm_P0.5mm_EP1.7x1.7mm"
+      ],
+      "modelUrl": "models/qfn-16-1ep-3x3mm-p0-5mm-ep1-7x1-7mm.glb",
+      "bytes": 6028,
+      "sha256": "babf2d0c620e6906727c24bfa4700f58ee8dff9593b763226c43898257bddc50",
+      "boundsM": {
+        "min": [
+          -0.001500000013038516,
+          -3.330669102826791e-19,
+          -0.0015000000130385165
+        ],
+        "max": [
+          0.001500000013038516,
+          0.0007850007386878133,
+          0.0015000000130385165
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "qfn-16-1ep-3x3mm-p0-5mm-ep1-8x1-8mm",
+      "label": "QFN-16-1EP_3x3mm_P0.5mm_EP1.8x1.8mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DFN_QFN.3dshapes/QFN-16-1EP_3x3mm_P0.5mm_EP1.8x1.8mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DFN_QFN.3dshapes/QFN-16-1EP_3x3mm_P0.5mm_EP1.8x1.8mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "QFN-16-1EP_3x3mm_Pitch0.5mm"
+      ],
+      "modelUrl": "models/qfn-16-1ep-3x3mm-p0-5mm-ep1-8x1-8mm.glb",
+      "bytes": 11604,
+      "sha256": "879c0474352287014874b3bdb45be36f5743b53357ae6c572adf5667d642e3d6",
+      "boundsM": {
+        "min": [
+          -0.001500000013038516,
+          -3.330669102826791e-19,
+          -0.0015000000130385165
+        ],
+        "max": [
+          0.001500000013038516,
+          0.0007700132555328315,
+          0.0015000000130385165
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "qfn-16-1ep-4x4mm-p0-65mm-ep2-15x2-15mm",
+      "label": "QFN-16-1EP_4x4mm_P0.65mm_EP2.15x2.15mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DFN_QFN.3dshapes/QFN-16-1EP_4x4mm_P0.65mm_EP2.15x2.15mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DFN_QFN.3dshapes/QFN-16-1EP_4x4mm_P0.65mm_EP2.15x2.15mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "QFN-16-1EP_4x4mm_P0.65mm_EP2.15x2.15mm"
+      ],
+      "modelUrl": "models/qfn-16-1ep-4x4mm-p0-65mm-ep2-15x2-15mm.glb",
+      "bytes": 11628,
+      "sha256": "dcded4012762d8cc2d1809937429632ca504a8ca2879c1e62a0186c2cf976737",
+      "boundsM": {
+        "min": [
+          -0.0020000000949949026,
+          -4.440892309431682e-19,
+          -0.002000000094994903
+        ],
+        "max": [
+          0.0020000000949949026,
+          0.0007500046049244708,
+          0.002000000094994903
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "qfn-16-1ep-4x4mm-p0-65mm-ep2-1x2-1mm",
+      "label": "QFN-16-1EP_4x4mm_P0.65mm_EP2.1x2.1mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DFN_QFN.3dshapes/QFN-16-1EP_4x4mm_P0.65mm_EP2.1x2.1mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DFN_QFN.3dshapes/QFN-16-1EP_4x4mm_P0.65mm_EP2.1x2.1mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "QFN-16-1EP_4x4mm_P0.65mm_EP2.1x2.1mm"
+      ],
+      "modelUrl": "models/qfn-16-1ep-4x4mm-p0-65mm-ep2-1x2-1mm.glb",
+      "bytes": 6068,
+      "sha256": "786fb75af99c4125be4c8b56cb099bb0934b45735da8b717980bc85cb944b88a",
+      "boundsM": {
+        "min": [
+          -0.0020000000949949026,
+          -4.440892309431682e-19,
+          -0.002000000094994903
+        ],
+        "max": [
+          0.0020000000949949026,
+          0.0007499854546040303,
+          0.002000000094994903
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "qfn-16-1ep-4x4mm-p0-65mm-ep2-5x2-5mm",
+      "label": "QFN-16-1EP_4x4mm_P0.65mm_EP2.5x2.5mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DFN_QFN.3dshapes/QFN-16-1EP_4x4mm_P0.65mm_EP2.5x2.5mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DFN_QFN.3dshapes/QFN-16-1EP_4x4mm_P0.65mm_EP2.5x2.5mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "QFN-16-1EP_4x4mm_Pitch0.65mm"
+      ],
+      "modelUrl": "models/qfn-16-1ep-4x4mm-p0-65mm-ep2-5x2-5mm.glb",
+      "bytes": 11532,
+      "sha256": "1b17e4562203bdbc4a62b08f796bb6643d1350470f69fa7a8362b18bbb627b96",
+      "boundsM": {
+        "min": [
+          -0.0020000000949949026,
+          -4.440892309431682e-19,
+          -0.002000000094994903
+        ],
+        "max": [
+          0.0020000000949949026,
+          0.0007700266432948417,
+          0.002000000094994903
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "dip-14-w7-62mm",
+      "label": "DIP-14_W7.62mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DIP.3dshapes/DIP-14_W7.62mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DIP.3dshapes/DIP-14_W7.62mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "DIP-14_W7.62mm"
+      ],
+      "modelUrl": "models/dip-14-w7-62mm.glb",
+      "bytes": 9064,
+      "sha256": "816e0ae44b5966c9b5f0bcd2c9bb8bcb62fd58faf2b469da87add6131fe59587",
+      "boundsM": {
+        "min": [
+          -0.00012700000661425292,
+          -0.0032999999821186074,
+          -0.0019049998372793206
+        ],
+        "max": [
+          0.007747008465230465,
+          0.0036801397800445604,
+          0.01714500039815903
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "dip-16-w7-62mm",
+      "label": "DIP-16_W7.62mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DIP.3dshapes/DIP-16_W7.62mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DIP.3dshapes/DIP-16_W7.62mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "DIP-16_W7.62mm"
+      ],
+      "modelUrl": "models/dip-16-w7-62mm.glb",
+      "bytes": 9780,
+      "sha256": "2eda4db8105b37810c089e16a17baddad8b4f6feb341809578352d6151ee7e7e",
+      "boundsM": {
+        "min": [
+          -0.00012700000661425292,
+          -0.0032999999821186074,
+          -0.0006984993815422064
+        ],
+        "max": [
+          0.00774689856916666,
+          0.0036799011286348152,
+          0.01847849972546101
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "dip-28-w7-62mm",
+      "label": "DIP-28_W7.62mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DIP.3dshapes/DIP-28_W7.62mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DIP.3dshapes/DIP-28_W7.62mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "DIP-28_W7.62mm"
+      ],
+      "modelUrl": "models/dip-28-w7-62mm.glb",
+      "bytes": 13776,
+      "sha256": "5369cec74a2bcd04ecdffc4a35260db57c3a7d64893ad16528976e782abfafd2",
+      "boundsM": {
+        "min": [
+          -0.00012700000661425292,
+          -0.0032999999821186074,
+          -0.0012699998915195472
+        ],
+        "max": [
+          0.0077468762174248695,
+          0.003680159337818631,
+          0.03429000079631806
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "dip-8-w7-62mm",
+      "label": "DIP-8_W7.62mm",
+      "category": "ic",
+      "sourceType": "step-cad",
+      "sourcePath": "Package_DIP.3dshapes/DIP-8_W7.62mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Package_DIP.3dshapes/DIP-8_W7.62mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "DIP-8_W7.62mm"
+      ],
+      "modelUrl": "models/dip-8-w7-62mm.glb",
+      "bytes": 7232,
+      "sha256": "96083f1e78520695f0bfbb6adf919d82cdab99eb4514cf47078f85c9a182c56a",
+      "boundsM": {
+        "min": [
+          -0.00012700000661425292,
+          -0.0032999999821186074,
+          -0.0008249999955296523
+        ],
+        "max": [
+          0.007747012190520763,
+          0.003680055262520912,
+          0.008445000275969507
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "c-0603-1608metric",
+      "label": "C_0603_1608Metric",
+      "category": "capacitor",
+      "sourceType": "step-cad",
+      "sourcePath": "Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "C_0603_1608Metric"
+      ],
+      "modelUrl": "models/c-0603-1608metric.glb",
+      "bytes": 4992,
+      "sha256": "0aef5d8a8190f1de4abea703b46aa4627acd8da08d45cc6814e227d0fad8f658",
+      "boundsM": {
+        "min": [
+          -0.0007999999797903001,
+          -8.215802766886169e-20,
+          -0.00040001221350394216
+        ],
+        "max": [
+          0.0007999999797903001,
+          0.0008000122033990923,
+          0.0003999999898951502
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "c-0805-2012metric",
+      "label": "C_0805_2012Metric",
+      "category": "capacitor",
+      "sourceType": "step-cad",
+      "sourcePath": "Capacitor_SMD.3dshapes/C_0805_2012Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Capacitor_SMD.3dshapes/C_0805_2012Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "C_0805_2012Metric"
+      ],
+      "modelUrl": "models/c-0805-2012metric.glb",
+      "bytes": 4940,
+      "sha256": "44397671edd0e4dbda83c228700e970112c3e01fac20a7b6082fb85ea7012c34",
+      "boundsM": {
+        "min": [
+          -0.0010000000474974513,
+          -1.2989829789561366e-19,
+          -0.0006249885773286227
+        ],
+        "max": [
+          0.0010000000474974513,
+          0.0012499885633587842,
+          0.0006249999860301615
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "c-1206-3216metric",
+      "label": "C_1206_3216Metric",
+      "category": "capacitor",
+      "sourceType": "step-cad",
+      "sourcePath": "Capacitor_SMD.3dshapes/C_1206_3216Metric.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Capacitor_SMD.3dshapes/C_1206_3216Metric.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "C_1206_3216Metric"
+      ],
+      "modelUrl": "models/c-1206-3216metric.glb",
+      "bytes": 4884,
+      "sha256": "4c0035a7263a19637feb55ae1796f76ae7b088755c5ddafbd8e573a4fa978f79",
+      "boundsM": {
+        "min": [
+          -0.0015999999595806003,
+          -1.6875051890283188e-19,
+          -0.0008000244270078843
+        ],
+        "max": [
+          0.0015999999595806003,
+          0.0016000244067981846,
+          0.0007999999797903003
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "cp-elec-6-3x5-2",
+      "label": "CP_Elec_6.3x5.2",
+      "category": "capacitor",
+      "sourceType": "step-cad",
+      "sourcePath": "Capacitor_SMD.3dshapes/CP_Elec_6.3x5.2.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Capacitor_SMD.3dshapes/CP_Elec_6.3x5.2.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "CP_Elec_63x52"
+      ],
+      "modelUrl": "models/cp-elec-6-3x5-2.glb",
+      "bytes": 72380,
+      "sha256": "b6929f91e963159b4f5dfe669c807ad573acdea634339a54462347c6bf28c172",
+      "boundsM": {
+        "min": [
+          -0.0038999998942017555,
+          -7.21720771319228e-20,
+          -0.003299999982118608
+        ],
+        "max": [
+          0.0038999998942017555,
+          0.005200000014156105,
+          0.0032999999821186074
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "cp-radial-d5-0mm-p2-00mm",
+      "label": "CP_Radial_D5.0mm_P2.00mm",
+      "category": "capacitor",
+      "sourceType": "step-cad",
+      "sourcePath": "Capacitor_THT.3dshapes/CP_Radial_D5.0mm_P2.00mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Capacitor_THT.3dshapes/CP_Radial_D5.0mm_P2.00mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "CP_Radial_D50mm_P200mm"
+      ],
+      "modelUrl": "models/cp-radial-d5-0mm-p2-00mm.glb",
+      "bytes": 40244,
+      "sha256": "2031d1eb9c3cae5fe64a31fb3f3cbf698981e7d56aa133a27cefa00c9d9bb61a",
+      "boundsM": {
+        "min": [
+          -0.0014996484387665987,
+          -0.002000000094994903,
+          -0.0024994539562612785
+        ],
+        "max": [
+          0.003500038292258978,
+          0.004999999888241293,
+          0.0024999354500323534
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "cp-radial-d5-0mm-p2-50mm",
+      "label": "CP_Radial_D5.0mm_P2.50mm",
+      "category": "capacitor",
+      "sourceType": "step-cad",
+      "sourcePath": "Capacitor_THT.3dshapes/CP_Radial_D5.0mm_P2.50mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Capacitor_THT.3dshapes/CP_Radial_D5.0mm_P2.50mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "CP_Radial_D50mm_P250mm"
+      ],
+      "modelUrl": "models/cp-radial-d5-0mm-p2-50mm.glb",
+      "bytes": 40168,
+      "sha256": "4caf73345f4db635628640a60446246161724fc27f6ca9f596aceda74ae50316",
+      "boundsM": {
+        "min": [
+          -0.0012496483977884054,
+          -0.002000000094994903,
+          -0.0024994539562612785
+        ],
+        "max": [
+          0.0037500381004065275,
+          0.004999999888241293,
+          0.0024999354500323534
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "cp-radial-d6-3mm-p2-50mm",
+      "label": "CP_Radial_D6.3mm_P2.50mm",
+      "category": "capacitor",
+      "sourceType": "step-cad",
+      "sourcePath": "Capacitor_THT.3dshapes/CP_Radial_D6.3mm_P2.50mm.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Capacitor_THT.3dshapes/CP_Radial_D6.3mm_P2.50mm.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "CP_Radial_D63mm_P250mm"
+      ],
+      "modelUrl": "models/cp-radial-d6-3mm-p2-50mm.glb",
+      "bytes": 40964,
+      "sha256": "0e71ed40e0e874848aa597a76ca7e0b33f5f10b0c50b228d911524d9464702a7",
+      "boundsM": {
+        "min": [
+          -0.0018996928120031953,
+          -0.002000000094994903,
+          -0.0031493164133280537
+        ],
+        "max": [
+          0.004400047939270735,
+          0.006300000008195641,
+          0.003149914322420955
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "raspberrypi-pico",
+      "label": "Raspberry Pi Pico R3 · manufacturer layout",
+      "category": "maker",
+      "sourceType": "manufacturer-layout-plus-step",
+      "sourcePath": "board-sources/raspberrypi-pico-layout.zip",
+      "sourceUrl": "https://pip.raspberrypi.com/documents/RP-008379-DS",
+      "license": "Raspberry-Pi-design-permission + CC-BY-SA-4.0 for generic KiCad packages",
+      "sourceRevision": "R3a Allegro; Pico-R3 STEP bundle RP-008311-DS",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Copper_geometry_1",
+        "Copper_geometry_2",
+        "Copper_geometry_3",
+        "Silkscreen_top",
+        "Silkscreen_bottom",
+        "Soldermask_top",
+        "Soldermask_bottom",
+        "PCB_dielectric",
+        "NAUO3",
+        "NAUO4",
+        "NAUO5",
+        "NAUO6",
+        "NAUO7",
+        "NAUO8",
+        "NAUO9",
+        "NAUO10",
+        "NAUO11",
+        "NAUO12",
+        "NAUO13",
+        "NAUO14",
+        "C10_0402_estimated_package",
+        "C11_0402_estimated_package",
+        "C12_0603_estimated_package",
+        "C13_0603_estimated_package",
+        "C14_0603_estimated_package",
+        "C15_0402_estimated_package",
+        "C16_0402_estimated_package",
+        "C17_0402_estimated_package",
+        "C18_0603_estimated_package",
+        "C3_0402_estimated_package",
+        "C4_0402_estimated_package",
+        "C5_0402_estimated_package",
+        "C6_0402_estimated_package",
+        "C7_0402_estimated_package",
+        "C8_0402_estimated_package",
+        "C9_0402_estimated_package",
+        "R1_0603_estimated_package",
+        "R10_0603_estimated_package",
+        "R11_0603_estimated_package",
+        "R12_0402_estimated_package",
+        "R13_0402_estimated_package",
+        "R14_0603_estimated_package",
+        "R15_0603_estimated_package",
+        "R2_0603_estimated_package",
+        "R3_0603_estimated_package",
+        "R4_0603_estimated_package",
+        "R5_0603_estimated_package",
+        "R6_0603_estimated_package",
+        "R7_0805_estimated_package",
+        "R8_0603_estimated_package",
+        "R9_0603_estimated_package"
+      ],
+      "modelUrl": "models/raspberrypi-pico.glb",
+      "bytes": 416436,
+      "sha256": "39454a588cddeb4da85d6568fbc33151ca6106f6ac58caae31caba437a40e1b2",
+      "boundsM": {
+        "min": [
+          -0.0007900000200606883,
+          -4.966887653133037e-05,
+          -0.052299939320236445
+        ],
+        "max": [
+          0.021790392696857452,
+          0.003769986280426383,
+          0.0007999986410140991
+        ]
+      },
+      "validationWarnings": 0,
+      "stepSourceUrl": "https://pip.raspberrypi.com/documents/RP-008311-DS",
+      "detailLevel": "board-layout-traced",
+      "pcbGeometry": {
+        "source": "Cadence Allegro as imported by KiCad 10",
+        "copper": true,
+        "silkscreen": true,
+        "soldermask": true,
+        "holes": true,
+        "innerCopper": "exported from importer, layer order/depth not certified",
+        "padstackImportWarning": false
+      },
+      "placedPassives": 31,
+      "passiveCandidates": 33,
+      "hasManufacturingVerification": false,
+      "coverage": "Board geometry and selected parts; some packages inferred; not assembly-certified",
+      "assemblyView": {
+        "mode": "selectable-parts",
+        "selectableCount": 43,
+        "pcbPositionEstimatedPackageCount": 31,
+        "manufacturerStepSelectableCount": 12,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "raspberrypi-pico-w",
+      "label": "Raspberry Pi Pico W · manufacturer layout",
+      "category": "maker",
+      "sourceType": "manufacturer-layout-plus-step",
+      "sourcePath": "board-sources/raspberrypi-pico-w-layout.zip",
+      "sourceUrl": "https://pip.raspberrypi.com/documents/RP-008380-DS",
+      "license": "Raspberry-Pi-design-permission + CC-BY-SA-4.0 for generic KiCad packages",
+      "sourceRevision": "R3-2 Allegro; PicoW STEP bundle RP-008318-DS",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Copper_geometry_1",
+        "Copper_geometry_2",
+        "Copper_geometry_3",
+        "Silkscreen_top",
+        "Silkscreen_bottom",
+        "Soldermask_top",
+        "Soldermask_bottom",
+        "PCB_dielectric",
+        "D2",
+        "J1",
+        "SH1",
+        "U1",
+        "U2",
+        "D1",
+        "SW1",
+        "X1",
+        "C1_1206_estimated_package",
+        "C10_0402_estimated_package",
+        "C11_0402_estimated_package",
+        "C12_0603_estimated_package",
+        "C13_0603_estimated_package",
+        "C14_0603_estimated_package",
+        "C15_0402_estimated_package",
+        "C16_0402_estimated_package",
+        "C17_0402_estimated_package",
+        "C18_0603_estimated_package",
+        "C2_1206_estimated_package",
+        "C20_0402_estimated_package",
+        "C21_1206_estimated_package",
+        "C240_0603_estimated_package",
+        "C241_0603_estimated_package",
+        "C242_0402_estimated_package",
+        "C243_0603_estimated_package",
+        "C244_0402_estimated_package",
+        "C245_0402_estimated_package",
+        "C246_0603_estimated_package",
+        "C247_0402_estimated_package",
+        "C248_0603_estimated_package",
+        "C249_0402_estimated_package",
+        "C250_0402_estimated_package",
+        "C251_0402_estimated_package",
+        "C252_0402_estimated_package",
+        "C255_0402_estimated_package",
+        "C256_0402_estimated_package",
+        "C257_0402_estimated_package",
+        "C258_0402_estimated_package",
+        "C260_0603_estimated_package",
+        "C261_0603_estimated_package",
+        "C262_0603_estimated_package",
+        "C271_0603_estimated_package",
+        "C272_0402_estimated_package",
+        "C4_0402_estimated_package",
+        "C5_0402_estimated_package",
+        "C6_0402_estimated_package",
+        "C7_0402_estimated_package",
+        "C8_0402_estimated_package",
+        "C9_0402_estimated_package",
+        "R1_0402_estimated_package",
+        "R10_0402_estimated_package",
+        "R11_0402_estimated_package",
+        "R12_0402_estimated_package",
+        "R13_0402_estimated_package",
+        "R14_0402_estimated_package",
+        "R2_0402_estimated_package",
+        "R20_0402_estimated_package",
+        "R21_0402_estimated_package",
+        "R3_0402_estimated_package",
+        "R5_0402_estimated_package",
+        "R6_0402_estimated_package",
+        "R7_0805_estimated_package",
+        "R8_0402_estimated_package",
+        "R80_0402_estimated_package",
+        "R81_0402_estimated_package",
+        "R86_0402_estimated_package",
+        "R87_0402_estimated_package",
+        "R88_0402_estimated_package",
+        "R9_0603_estimated_package"
+      ],
+      "modelUrl": "models/raspberrypi-pico-w.glb",
+      "bytes": 1016832,
+      "sha256": "875e7e8944fdc97c5b608978d45b77ddf992f6bccbf2c1863105a2324bd63a15",
+      "boundsM": {
+        "min": [
+          -0.0007899500196799636,
+          -4.966887653133037e-05,
+          -0.052349973469972624
+        ],
+        "max": [
+          0.02178993448615074,
+          0.0037346892030537017,
+          0
+        ]
+      },
+      "validationWarnings": 0,
+      "stepSourceUrl": "https://pip.raspberrypi.com/documents/RP-008318-DS",
+      "detailLevel": "board-layout-traced",
+      "pcbGeometry": {
+        "source": "Cadence Allegro as imported by KiCad 10",
+        "copper": true,
+        "silkscreen": true,
+        "soldermask": true,
+        "holes": true,
+        "innerCopper": "exported from importer, layer order/depth not certified",
+        "padstackImportWarning": true
+      },
+      "placedPassives": 61,
+      "passiveCandidates": 61,
+      "hasManufacturingVerification": false,
+      "coverage": "Board geometry and selected parts; some packages inferred; not assembly-certified",
+      "assemblyView": {
+        "mode": "selectable-parts",
+        "selectableCount": 69,
+        "pcbPositionEstimatedPackageCount": 61,
+        "manufacturerStepSelectableCount": 8,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "esp32-s3-wroom-1",
+      "label": "ESP32-S3-WROOM-1",
+      "category": "rf",
+      "sourceType": "step-cad",
+      "sourcePath": "RF_Module.3dshapes/ESP32-S3-WROOM-1.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/RF_Module.3dshapes/ESP32-S3-WROOM-1.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "ESP32-S3-WROOM-1"
+      ],
+      "modelUrl": "models/esp32-s3-wroom-1.glb",
+      "bytes": 24012,
+      "sha256": "1a10a84e4d7642024a0a0bb34b9a9d8e03c8a00a11e77d857c946258a51c3459",
+      "boundsM": {
+        "min": [
+          -0.008999999612569809,
+          -2.83106865985459e-18,
+          -0.012749999761581424
+        ],
+        "max": [
+          0.009000014513731003,
+          0.0030999374575912987,
+          0.012749999761581424
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "esp32-wroom-32",
+      "label": "ESP32-WROOM-32",
+      "category": "rf",
+      "sourceType": "step-cad",
+      "sourcePath": "RF_Module.3dshapes/ESP32-WROOM-32.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/RF_Module.3dshapes/ESP32-WROOM-32.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "ESP32-WROOM-32"
+      ],
+      "modelUrl": "models/esp32-wroom-32.glb",
+      "bytes": 41052,
+      "sha256": "2f92257d29d3e424d85a534ffc5d7a23482499952ac7eda3923c8812ea9c8a95",
+      "boundsM": {
+        "min": [
+          -0.008999999612569809,
+          -3.496092093845172e-18,
+          -0.01574499905109406
+        ],
+        "max": [
+          0.009000062942504883,
+          0.0031000031158328082,
+          0.009754999540746214
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "esp32-wroom-32e",
+      "label": "ESP32-WROOM-32E",
+      "category": "rf",
+      "sourceType": "step-cad",
+      "sourcePath": "RF_Module.3dshapes/ESP32-WROOM-32E.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/RF_Module.3dshapes/ESP32-WROOM-32E.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "ESP32-WROOM-32E"
+      ],
+      "modelUrl": "models/esp32-wroom-32e.glb",
+      "bytes": 23272,
+      "sha256": "cd7fb342240112863be786e12e365bde90c5d8f84c15f054ac88de3707c8f85f",
+      "boundsM": {
+        "min": [
+          -0.008999999612569809,
+          -2.145767342855987e-09,
+          -0.012749999761581424
+        ],
+        "max": [
+          0.009000014513731003,
+          0.0030999374575912987,
+          0.012749999761581424
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "adafruit-ssd1306",
+      "label": "Adafruit_SSD1306",
+      "category": "display",
+      "sourceType": "step-cad",
+      "sourcePath": "Display.3dshapes/Adafruit_SSD1306.step",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Display.3dshapes/Adafruit_SSD1306.step",
+      "license": "CC-BY-SA-4.0",
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Adafruit_SSD1306"
+      ],
+      "modelUrl": "models/adafruit-ssd1306.glb",
+      "bytes": 39000,
+      "sha256": "7c339111e67473625ace7f2fa73b62fa134ea0ac05ec56b5e09ea17dfb0a87c1",
+      "boundsM": {
+        "min": [
+          -0.008635999634861946,
+          -6.767917325653743e-19,
+          -0.0030479989945888532
+        ],
+        "max": [
+          0.026415972039103508,
+          0.0030000773258507304,
+          0.03250800073146821
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "package-cad",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "esp32-devkit-30pin-visual",
+      "label": "ESP32 DevKit 30-pin · visual mockup",
+      "category": "maker",
+      "sourceType": "original-parametric-visual",
+      "sourcePath": "scripts/makers.py",
+      "license": "CC0-1.0",
+      "pinMarkers": [
+        {
+          "node": "Pin_L_01",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_02",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_03",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_04",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_05",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_06",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_07",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_08",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_09",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_10",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_11",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_12",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_13",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_14",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_L_15",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_01",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_02",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_03",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_04",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_05",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_06",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_07",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_08",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_09",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_10",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_11",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_12",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_13",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_14",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_R_15",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        }
+      ],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "board",
+        "shield",
+        "antenna",
+        "usb_shell",
+        "usb_insert",
+        "button_-4",
+        "button_4",
+        "uart_chip",
+        "header_-12",
+        "header_12",
+        "Pin_L_01",
+        "Pin_L_02",
+        "Pin_L_03",
+        "Pin_L_04",
+        "Pin_L_05",
+        "Pin_L_06",
+        "Pin_L_07",
+        "Pin_L_08",
+        "Pin_L_09",
+        "Pin_L_10",
+        "Pin_L_11",
+        "Pin_L_12",
+        "Pin_L_13",
+        "Pin_L_14",
+        "Pin_L_15",
+        "Pin_R_01",
+        "Pin_R_02",
+        "Pin_R_03",
+        "Pin_R_04",
+        "Pin_R_05",
+        "Pin_R_06",
+        "Pin_R_07",
+        "Pin_R_08",
+        "Pin_R_09",
+        "Pin_R_10",
+        "Pin_R_11",
+        "Pin_R_12",
+        "Pin_R_13",
+        "Pin_R_14",
+        "Pin_R_15"
+      ],
+      "modelUrl": "models/esp32-devkit-30pin-visual.glb",
+      "bytes": 162900,
+      "sha256": "39b3df39e0a403ba68c709c37b6b166e5f5234a2784c39170604a83207696f3c",
+      "boundsM": {
+        "min": [
+          -0.014,
+          -0.0034000000953674347,
+          -0.026000007629394525
+        ],
+        "max": [
+          0.014000008583068848,
+          0.004750000000000003,
+          0.027100000381469723
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "visual-reference-only",
+      "coverage": "Approximate visual geometry; not original PCB or a manufacturing model",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "lcd1602-visual",
+      "label": "LCD1602 · Raystar RC1602A package CAD",
+      "category": "maker",
+      "sourceType": "step-cad",
+      "sourcePath": "Display.3dshapes/RC1602A.step",
+      "license": "CC-BY-SA-4.0",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Fusion015_fd_sp"
+      ],
+      "modelUrl": "models/lcd1602-visual.glb",
+      "bytes": 56708,
+      "sha256": "352f0ccd2e99baf8cc1c44be0e9e22c9a0b7e6eaaca4319035ae914367eaa5dd",
+      "boundsM": {
+        "min": [
+          -0.040800001472234726,
+          1.998391018540841e-18,
+          -0.002000529319047929
+        ],
+        "max": [
+          0.043219998478889465,
+          0.009200000204145917,
+          0.04199999943375588
+        ]
+      },
+      "validationWarnings": 0,
+      "sourceRevision": "706ebf838bc436fbfd8ff19ad9da44e89574bc11",
+      "sourceUrl": "https://gitlab.com/kicad/libraries/kicad-packages3D/-/blob/706ebf838bc436fbfd8ff19ad9da44e89574bc11/Display.3dshapes/RC1602A.step",
+      "detailLevel": "package-cad",
+      "variantNote": "Named library variant replacing generic LCD1602 visual. Legacy asset ID preserved. No verified PCB layout or microscopic internal construction.",
+      "coverage": "External package geometry; not an internal geometry, PCB netlist, or SKU-level certification",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "hc-sr04-visual",
+      "label": "HC-SR04 · visual mockup",
+      "category": "maker",
+      "sourceType": "original-parametric-visual",
+      "sourcePath": "scripts/makers.py",
+      "license": "CC0-1.0",
+      "pinMarkers": [
+        {
+          "node": "Pin_01",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_02",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_03",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_04",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        }
+      ],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "board",
+        "transducer_1_housing",
+        "transducer_1_membrane",
+        "grille_1_-4",
+        "grille_1_-3",
+        "grille_1_-2",
+        "grille_1_-1",
+        "grille_1_0",
+        "grille_1_1",
+        "grille_1_2",
+        "grille_1_3",
+        "grille_1_4",
+        "transducer_2_housing",
+        "transducer_2_membrane",
+        "grille_2_-4",
+        "grille_2_-3",
+        "grille_2_-2",
+        "grille_2_-1",
+        "grille_2_0",
+        "grille_2_1",
+        "grille_2_2",
+        "grille_2_3",
+        "grille_2_4",
+        "controller",
+        "Pin_01",
+        "Pin_02",
+        "Pin_03",
+        "Pin_04"
+      ],
+      "modelUrl": "models/hc-sr04-visual.glb",
+      "bytes": 115592,
+      "sha256": "de9993ecf9ca06fac55ba9551d856cfbf2154a984a8ef15397b828670cd63e38",
+      "boundsM": {
+        "min": [
+          -0.0225,
+          -0.0034000000953674325,
+          -0.010000228881835936
+        ],
+        "max": [
+          0.022500007629394532,
+          0.013350000381469726,
+          0.009999999999999998
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "visual-reference-only",
+      "coverage": "Approximate visual geometry; not original PCB or a manufacturing model",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "sg90-visual",
+      "label": "SG90 micro servo · visual mockup",
+      "category": "maker",
+      "sourceType": "original-parametric-visual",
+      "sourcePath": "scripts/makers.py",
+      "license": "CC0-1.0",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "case",
+        "mount_flange",
+        "gear_tower",
+        "spline",
+        "horn",
+        "wire_1",
+        "wire_2",
+        "wire_3",
+        "wire_plug"
+      ],
+      "modelUrl": "models/sg90-visual.glb",
+      "bytes": 42892,
+      "sha256": "1f59743f2065fceb795f5668acda5a26ccfd145aca1f7638037320462dd4e9e4",
+      "boundsM": {
+        "min": [
+          -0.0165,
+          -1.3655743414647663e-18,
+          -0.006150036811828612
+        ],
+        "max": [
+          0.0225,
+          0.026799999237060543,
+          0.0061500000953674345
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "visual-reference-only",
+      "coverage": "Approximate visual geometry; not original PCB or a manufacturing model",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "dht22-visual",
+      "label": "DHT22 enclosure · visual mockup",
+      "category": "maker",
+      "sourceType": "original-parametric-visual",
+      "sourcePath": "scripts/makers.py",
+      "license": "CC0-1.0",
+      "pinMarkers": [
+        {
+          "node": "Pin_01",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_02",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_03",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        },
+        {
+          "node": "Pin_04",
+          "kind": "physical-visual-index",
+          "electricalPin": null
+        }
+      ],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "vented_shell",
+        "sensor_core",
+        "Pin_01",
+        "Pin_02",
+        "Pin_03",
+        "Pin_04"
+      ],
+      "modelUrl": "models/dht22-visual.glb",
+      "bytes": 76428,
+      "sha256": "13a23a383a1ab38d4fa4dbe8f0dea7e136d7f9cf7f93f3cfe387b7948a9d880a",
+      "boundsM": {
+        "min": [
+          -0.0075,
+          -0.003400000095367433,
+          -0.011499999999999998
+        ],
+        "max": [
+          0.0075,
+          0.007300013065338135,
+          0.0115
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "visual-reference-only",
+      "coverage": "Approximate visual geometry; not original PCB or a manufacturing model",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    },
+    {
+      "id": "breadboard-400-style-visual",
+      "label": "400-point breadboard · 400 recessed sockets",
+      "category": "maker",
+      "sourceType": "original-parametric-visual",
+      "sourcePath": "scripts/breadboard.py",
+      "license": "CC0-1.0",
+      "pinMarkers": [],
+      "pinoutVerified": false,
+      "meshNodes": [
+        "Housing_with_400_recessed_Sockets",
+        "Foam_Base",
+        "Center_Channel",
+        "Red_Rail_-24.5",
+        "Red_Rail_24.5",
+        "Blue_Rail_-18.6",
+        "Blue_Rail_18.6"
+      ],
+      "modelUrl": "models/breadboard-400-style-visual.glb",
+      "bytes": 18168,
+      "sha256": "911184268729031b5d69415ceeb2c5d7de5d8d2b99d60ff68354ed11d02cff79",
+      "boundsM": {
+        "min": [
+          -0.04129999923706055,
+          -5.939693181744587e-18,
+          -0.02749986267089843
+        ],
+        "max": [
+          0.04129999923706055,
+          0.009318310737609867,
+          0.027499999999999997
+        ]
+      },
+      "validationWarnings": 0,
+      "detailLevel": "dimension-referenced-visual",
+      "coverage": "Approximate visual geometry; not original PCB or a manufacturing model",
+      "sourceUrl": "https://www.adafruit.com/product/64",
+      "visibleSocketCount": 400,
+      "nominalDimensionsMm": [
+        82.6,
+        55,
+        9.3
+      ],
+      "variantNote": "External nominal dimensions referenced; recess shape and internal connectivity are not manufacturer CAD.",
+      "assemblyView": {
+        "mode": "model-only",
+        "selectableCount": 0,
+        "completeBom": false
+      }
+    }
+  ],
+  "releaseVersion": "3.1.0",
+  "verification": "Provenance and binary integrity audit across all 100; source-layout upgrades are explicitly identified, not a factory certification."
+}
