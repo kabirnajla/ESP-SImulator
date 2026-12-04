@@ -1198,13 +1198,31 @@ function evalCall(
       if (callee === 'getCurrent_mA') {
         const baseMa = 65;
         const pumpMa = runtime.pumpActive ? Math.round(runtime.pumpVelocity * 320) : 0;
+        const fanMa = runtime.components.some((c) => {
+          if (c.type !== 'dc_fan') return false;
+          const g = resolveEffectiveGpio(c.id, 'in', runtime.components, runtime.extraWires);
+          return g !== null && ((runtime.pins[g]?.digital ?? 0) > 0 || (runtime.pins[g]?.pwmDuty ?? 0) > 0);
+        })
+          ? 180
+          : 0;
         const servoMa = Object.keys(runtime.servoAngles).length * 45;
-        return baseMa + pumpMa + servoMa;
+        return baseMa + pumpMa + fanMa + servoMa;
       }
       if (callee === 'getPower_mW') {
         const hasSolar = runtime.components.some((c) => c.type === 'solar_panel');
         const busV = hasSolar ? 3.6 + (runtime.envInputs.lightLux / 1000) * 2.4 : runtime.pumpActive ? 4.85 : 5.02;
-        const ma = 65 + (runtime.pumpActive ? Math.round(runtime.pumpVelocity * 320) : 0) + Object.keys(runtime.servoAngles).length * 45;
+        const fanMa = runtime.components.some((c) => {
+          if (c.type !== 'dc_fan') return false;
+          const g = resolveEffectiveGpio(c.id, 'in', runtime.components, runtime.extraWires);
+          return g !== null && ((runtime.pins[g]?.digital ?? 0) > 0 || (runtime.pins[g]?.pwmDuty ?? 0) > 0);
+        })
+          ? 180
+          : 0;
+        const ma =
+          65 +
+          (runtime.pumpActive ? Math.round(runtime.pumpVelocity * 320) : 0) +
+          fanMa +
+          Object.keys(runtime.servoAngles).length * 45;
         return Math.round(busV * ma);
       }
     }
@@ -1393,6 +1411,12 @@ function evalCall(
             return runtime.envInputs.humidityPct < 45 ? 1 : 0;
           }
         }
+        if (comp.type === 'mq2_gas') {
+          const doGpio = resolveEffectiveGpio(comp.id, 'do', runtime.components, runtime.extraWires);
+          if (doGpio === pin) {
+            return runtime.envInputs.temperatureC >= 36 ? 1 : 0;
+          }
+        }
       }
       return pState ? pState.digital : 0;
     }
@@ -1436,6 +1460,14 @@ function evalCall(
             const tiltFactor = Math.max(0.25, Math.min(1, up.y));
             const luxNorm = Math.max(0, Math.min(1, runtime.envInputs.lightLux / 1000));
             return Math.round(luxNorm * tiltFactor * 4095);
+          }
+        }
+        if (comp.type === 'mq2_gas') {
+          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          if (aoGpio === pin) {
+            // Higher ambient heat / smoke slider raises MQ-2 gas ADC reading realistically
+            const heatNorm = Math.max(0, Math.min(1, (runtime.envInputs.temperatureC - 18) / 30));
+            return Math.round(420 + heatNorm * 3100);
           }
         }
       }

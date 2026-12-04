@@ -44,6 +44,8 @@ import {
   footprintsOverlap,
   get3DRotatedBoxMetrics,
   getComponentFootprint,
+  getEffectiveRotXDeg,
+  getEffectiveRotZDeg,
   getEsp32Footprint,
   getRequiredHardwareEnvelope,
   getRotatedUpNormal,
@@ -1068,7 +1070,7 @@ test('smart-water-pump and robot-arm-radar starter presets simulate cleanly with
   const sArm = stepSimulation(rtArm, 120, armEnv);
   assert.equal(sArm.error, null, `robot-arm-radar error: ${sArm.error}`);
   assert.equal(sArm.servoAngles[13], 125, 'Robot arm base servo should rotate to 125° on radar detection');
-  assert.equal(sArm.servoAngles[12], 30, 'Robot arm gripper should close to 30° on radar detection');
+  assert.equal(sArm.servoAngles[14], 30, 'Robot arm gripper should close to 30° on radar detection');
 });
 
 test('360° 3-axis rotation keeps any tilted/sideways/inverted board flush on y=0 and aims 3D sensors accurately', () => {
@@ -1151,9 +1153,9 @@ test('all 11 new Raspberry Pi / Arduino / ESP32-S3 / C3 / STM32 / micro:bit 3D b
     visual.dispose();
   }
 
-  // Verify entire 42-part catalog has clean Thai & English copy
+  // Verify entire 48-part catalog has clean Thai & English copy
   const allTypes = Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>;
-  assert.equal(allTypes.length, 42, `Expected 42 total catalog parts, got ${allTypes.length}`);
+  assert.equal(allTypes.length, 48, `Expected 48 total catalog parts, got ${allTypes.length}`);
   for (const t of allTypes) {
     assert.ok(COMPONENT_CATALOG[t].descTh.length > 8, `Missing descTh on ${t}`);
     assert.ok(COMPONENT_CATALOG[t].descEn.length > 8, `Missing descEn on ${t}`);
@@ -1709,5 +1711,330 @@ test('wire obstacle avoidance clears intervening PCBs and enclosure corners/boss
       Math.abs(clampedPt.xMm - fitCfg.offsetXMm) + 10 <= fitCfg.innerWidthMm / 2,
       `Clamped X must remain inside enclosure for ${style}/${shapeProfile}`,
     );
+  }
+});
+
+test('6 new real-world components build/simulate, all 8 templates are electrically accurate with zero wire clipping, and all 7x3 enclosure combos contain hardware', () => {
+  // 1. All 6 newly added real-world components build, expose pins, and dispose cleanly
+  const addedSix = [
+    'boost_converter',
+    'dc_power_12v',
+    'level_shifter',
+    'capacitor_module',
+    'dc_fan',
+    'mq2_gas',
+  ] as const;
+  for (const type of addedSix) {
+    const spec = COMPONENT_CATALOG[type];
+    assert.ok(spec, `Missing catalog entry for ${type}`);
+    const placed: PlacedComponent = {
+      id: `six-${type}`,
+      type,
+      label: spec.nameEn,
+      xMm: 0,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    };
+    const visual = buildComponentVisual(placed);
+    assert.ok(visual.group.children.length >= 3, `${type} should be a composite 3D visual`);
+    for (const p of spec.pins) {
+      assert.ok(visual.pinOffsets[p.key], `${type} missing 3D pinOffset for ${p.key}`);
+    }
+    visual.dispose();
+  }
+
+  // 2. Bi-directional BSS138 level shifter resolves HC-SR04 5V ECHO -> ESP32 3.3V D18
+  const gatePreset = STARTER_PRESETS.find((p) => p.id === 'radar-servo-pack');
+  assert.ok(gatePreset, 'radar-servo-pack preset must exist');
+  assert.equal(
+    resolveEffectiveGpio('ultra-1', 'echo', gatePreset.components, gatePreset.extraWires ?? []),
+    18,
+    'HC-SR04 ECHO routed through BSS138 level shifter must resolve to ESP32 GPIO 18',
+  );
+  assert.ok(gatePreset.components.some((c) => c.type === 'boost_converter'));
+  assert.ok(gatePreset.components.some((c) => c.type === 'level_shifter'));
+
+  // 3. Real-world electrical accuracy checks across key templates
+  const pumpPreset = STARTER_PRESETS.find((p) => p.id === 'smart-water-pump');
+  assert.ok(pumpPreset, 'smart-water-pump must exist');
+  assert.equal(
+    pumpPreset.components.some((c) => c.type === 'hcsr04'),
+    false,
+    'smart-water-pump must NOT use HC-SR04 ultrasonic sensor',
+  );
+  assert.ok(pumpPreset.components.some((c) => c.type === 'dc_power_12v'));
+  assert.ok(pumpPreset.components.some((c) => c.type === 'buck_converter'));
+  assert.ok(pumpPreset.components.some((c) => c.type === 'capacitor_module'));
+  assert.ok(pumpPreset.components.some((c) => c.type === 'mosfet_driver'));
+  assert.ok(pumpPreset.components.some((c) => c.type === 'water_level_sensor'));
+
+  const armPreset = STARTER_PRESETS.find((p) => p.id === 'robot-arm-radar');
+  assert.ok(armPreset, 'robot-arm-radar must exist');
+  assert.ok(armPreset.components.some((c) => c.type === 'dc_power_12v'));
+  const armComp = armPreset.components.find((c) => c.type === 'robot_arm');
+  assert.notEqual(armComp?.pinMap.grip, 'D12', 'Robotic arm must avoid boot-strapping pin D12');
+
+  const greenhousePreset = STARTER_PRESETS.find((p) => p.id === 'smart-greenhouse-irrigation');
+  assert.ok(greenhousePreset, 'smart-greenhouse-irrigation must exist');
+  assert.equal(STARTER_PRESETS.length, 8, 'Expected 8 starter templates');
+
+  // 4. Every single one of the 8 templates executes cleanly in simulatorEngine AND has zero wire-obstacle interior clipping
+  for (const preset of STARTER_PRESETS) {
+    const rt = createSimulatorRuntime(
+      preset.code,
+      preset.components,
+      defaultEnv,
+      preset.extraWires ?? [],
+    );
+    const st = stepSimulation(rt, 240, defaultEnv);
+    assert.equal(st.error, null, `Preset ${preset.id} simulation error: ${st.error}`);
+
+    // Verify wire curves avoid intersecting intervening hardware obstacles
+    const obstacles = buildCircuitWireObstacles(preset.boardPose, true, preset.components);
+    const esp = buildEsp32BoardGroup();
+    esp.group.position.set(preset.boardPose.xMm, 0, preset.boardPose.zMm);
+    esp.group.rotation.y = (preset.boardPose.rotationDeg * Math.PI) / 180;
+    esp.group.updateMatrix();
+    const visuals = new Map<string, ReturnType<typeof buildComponentVisual>>();
+    for (const c of preset.components) {
+      const v = buildComponentVisual(c);
+      v.group.position.set(c.xMm, 0, c.zMm);
+      v.group.rotation.y = (c.rotationDeg * Math.PI) / 180;
+      v.group.updateMatrix();
+      visuals.set(c.id, v);
+    }
+
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const ew of preset.extraWires ?? []) {
+      if (ew.from.kind !== 'comp' || ew.to.kind !== 'comp') continue;
+      const vA = visuals.get(ew.from.compId);
+      const vB = visuals.get(ew.to.compId);
+      const offA = vA?.pinOffsets[ew.from.pinKey];
+      const offB = vB?.pinOffsets[ew.to.pinKey];
+      if (!vA || !vB || !offA || !offB) continue;
+      const pA = offA.clone().applyMatrix4(vA.group.matrix);
+      const pB = offB.clone().applyMatrix4(vB.group.matrix);
+      const curve = buildWireCurve(pA, pB, up, up, obstacles);
+      // Sample interior span [0.18..0.82] (clear of own-module pin sockets)
+      for (let s = 5; s <= 21; s++) {
+        const pt = curve.getPoint(s / 26);
+        for (const ob of obstacles) {
+          // Skip obstacles directly enclosing the start or end pins
+          const nearStart =
+            pA.x >= ob.minX - 1.5 && pA.x <= ob.maxX + 1.5 && pA.z >= ob.minZ - 1.5 && pA.z <= ob.maxZ + 1.5;
+          const nearEnd =
+            pB.x >= ob.minX - 1.5 && pB.x <= ob.maxX + 1.5 && pB.z >= ob.minZ - 1.5 && pB.z <= ob.maxZ + 1.5;
+          if (nearStart || nearEnd) continue;
+          const insideStrict =
+            pt.x > ob.minX + 0.5 &&
+            pt.x < ob.maxX - 0.5 &&
+            pt.z > ob.minZ + 0.5 &&
+            pt.z < ob.maxZ - 0.5 &&
+            pt.y < ob.maxY - 0.2;
+          assert.equal(
+            insideStrict,
+            false,
+            `Preset ${preset.id} wire ${ew.id} clipped interior obstacle at (${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}, ${pt.z.toFixed(1)})`,
+          );
+        }
+      }
+    }
+
+    esp.dispose();
+    for (const v of visuals.values()) v.dispose();
+  }
+
+  // 5. MQ-2 Gas Sensor & DC Fan simulation check
+  const mq2Code = `
+    void setup() { Serial.begin(115200); pinMode(26, OUTPUT); }
+    void loop() {
+      int gas = analogRead(32);
+      int alert = digitalRead(33);
+      digitalWrite(26, alert ? HIGH : LOW);
+      Serial.println("GAS=" + String(gas) + " ALERT=" + String(alert));
+      delay(200);
+    }
+  `;
+  const mq2Comps: PlacedComponent[] = [
+    {
+      id: 'mq2-t',
+      type: 'mq2_gas',
+      label: 'MQ-2',
+      xMm: -25,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: { vcc: 'VIN', gnd: 'GND', ao: 'D32', do: 'D33' },
+    },
+    {
+      id: 'fan-t',
+      type: 'dc_fan',
+      label: 'Fan',
+      xMm: 25,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: { vcc: 'VIN', gnd: 'GND', in: 'D26' },
+    },
+  ];
+  const hotSmokeEnv: EnvironmentInputs = { ...defaultEnv, temperatureC: 36 };
+  const rtMq2 = createSimulatorRuntime(mq2Code, mq2Comps, hotSmokeEnv);
+  const stMq2 = stepSimulation(rtMq2, 160, hotSmokeEnv);
+  assert.equal(stMq2.error, null, `MQ-2/Fan error: ${stMq2.error}`);
+  assert.equal(stMq2.pins[26]?.digital, 1, 'Expected MQ-2 alert to trigger exhaust fan on GPIO 26');
+
+  // 6. Exhaustive 7 styles x 3 shape profiles enclosure containment (zero protrusions!)
+  const styles = [
+    'snap_fit',
+    'screw_lid',
+    'flanged_mount',
+    'sloped_console',
+    'split_ribbed',
+    'desk_stand',
+    'open_frame',
+  ] as const;
+  const profiles = ['rounded_rect', 'chamfered_oct', 'pill_stadium'] as const;
+  const rotatedBoard = { xMm: -22, zMm: 12, rotationDeg: 35 };
+  const cornerComp: PlacedComponent = {
+    id: 'corner-fan',
+    type: 'dc_fan',
+    label: 'Fan',
+    xMm: 26,
+    zMm: -18,
+    yMm: 0,
+    rotationDeg: 20,
+    pinMap: {},
+  };
+
+  for (const style of styles) {
+    for (const shapeProfile of profiles) {
+      const baseCfg: EnclosureConfig = { ...DEFAULT_ENCLOSURE_CONFIG, style, shapeProfile };
+      const patch = computeAutoFitEnclosurePatch(rotatedBoard, [cornerComp], baseCfg, true);
+      const fitCfg = clampEnclosureConfigToHardware(
+        { ...baseCfg, ...patch, style, shapeProfile },
+        rotatedBoard,
+        true,
+        [cornerComp],
+      );
+      const built = buildEnclosureGeometries(fitCfg, [cornerComp], rotatedBoard, true);
+      const protrusions = built.warnings.filter(
+        (w) => w.includes('extends') || w.includes('taller'),
+      );
+      assert.equal(
+        protrusions.length,
+        0,
+        `Protrusion detected for ${style}/${shapeProfile}: ${protrusions.join(' | ')}`,
+      );
+      built.baseGeometry.dispose();
+      built.lidGeometry.dispose();
+      built.mountsGeometry.dispose();
+    }
+  }
+});
+
+test('all 8 starter templates keep every jumper wire strictly below closed & sloped enclosure lids', () => {
+  const up = new THREE.Vector3(0, 1, 0);
+  const closedStyles = ['snap_fit', 'screw_lid', 'sloped_console'] as const;
+
+  for (const preset of STARTER_PRESETS) {
+    const obstacles = buildCircuitWireObstacles(preset.boardPose, true, preset.components);
+    const visuals = new Map<string, ReturnType<typeof buildComponentVisual>>();
+    for (const c of preset.components) {
+      const v = buildComponentVisual(c);
+      const spec = COMPONENT_CATALOG[c.type];
+      const rx = getEffectiveRotXDeg(c);
+      const rz = getEffectiveRotZDeg(c);
+      const m = get3DRotatedBoxMetrics(
+        spec.footprintMm.width,
+        spec.footprintMm.height,
+        spec.footprintMm.length,
+        rx,
+        c.rotationDeg,
+        rz,
+      );
+      v.group.position.set(c.xMm, m.groundLiftY + (c.yMm ?? 0), c.zMm);
+      v.group.rotation.order = 'YXZ';
+      v.group.rotation.set(
+        (rx * Math.PI) / 180,
+        (c.rotationDeg * Math.PI) / 180,
+        (rz * Math.PI) / 180,
+      );
+      v.group.updateMatrixWorld(true);
+      visuals.set(c.id, v);
+    }
+
+    for (const style of closedStyles) {
+      const cfg = clampEnclosureConfigToHardware(
+        { ...DEFAULT_ENCLOSURE_CONFIG, ...preset.enclosureOverrides, style },
+        preset.boardPose,
+        true,
+        preset.components,
+      );
+      const built = buildEnclosureGeometries(cfg, preset.components, preset.boardPose, true);
+      const floorT = cfg.floorThicknessMm;
+      const standoff = cfg.includePcbStandoffs ? cfg.standoffHeightMm : 0.5;
+      const circuitY = floorT + standoff;
+      const lipDrop = style === 'snap_fit' ? cfg.lipHeightMm : 0;
+
+      const assertCurveBelowLid = (curve: THREE.Curve<THREE.Vector3>, label: string) => {
+        for (let i = 0; i <= 24; i++) {
+          const pt = curve.getPoint(i / 24);
+          const wy = circuitY + pt.y + 0.56;
+          const zLocal = pt.z - built.bounds.centerZMm;
+          const tSlope = Math.max(
+            0,
+            Math.min(1, (zLocal + built.bounds.innerLengthMm / 2) / built.bounds.innerLengthMm),
+          );
+          const roofY =
+            floorT +
+            built.bounds.innerHeightMm -
+            tSlope * (built.bounds.innerHeightMm - built.bounds.frontInnerHeightMm) -
+            lipDrop;
+          assert.ok(
+            wy <= roofY + 0.05,
+            `${preset.id}/${style} wire ${label} poked lid (wy=${wy.toFixed(1)} > roof=${roofY.toFixed(1)})`,
+          );
+        }
+      };
+
+      for (const c of preset.components) {
+        const v = visuals.get(c.id)!;
+        for (const [pk, espPin] of Object.entries(c.pinMap)) {
+          const off = v.pinOffsets[pk];
+          const ep = ESP32_PINS.find((x) => x.label === espPin);
+          if (!off || !ep) continue;
+          const pA = off.clone().applyMatrix4(v.group.matrixWorld);
+          const pB = new THREE.Vector3(
+            preset.boardPose.xMm + ep.xMm,
+            8.6,
+            preset.boardPose.zMm + ep.zMm,
+          );
+          const nA = up.clone().applyQuaternion(v.group.quaternion);
+          assertCurveBelowLid(buildWireCurve(pA, pB, nA, up, obstacles), `${c.id}.${pk}->${espPin}`);
+        }
+      }
+
+      for (const ew of preset.extraWires ?? []) {
+        if (ew.from.kind !== 'comp' || ew.to.kind !== 'comp') continue;
+        const vA = visuals.get(ew.from.compId);
+        const vB = visuals.get(ew.to.compId);
+        const oA = vA?.pinOffsets[ew.from.pinKey];
+        const oB = vB?.pinOffsets[ew.to.pinKey];
+        if (!vA || !vB || !oA || !oB) continue;
+        const pA = oA.clone().applyMatrix4(vA.group.matrixWorld);
+        const pB = oB.clone().applyMatrix4(vB.group.matrixWorld);
+        const nA = up.clone().applyQuaternion(vA.group.quaternion);
+        const nB = up.clone().applyQuaternion(vB.group.quaternion);
+        assertCurveBelowLid(buildWireCurve(pA, pB, nA, nB, obstacles), ew.id);
+      }
+
+      built.baseGeometry.dispose();
+      built.lidGeometry.dispose();
+      built.mountsGeometry.dispose();
+    }
+
+    for (const v of visuals.values()) v.dispose();
   }
 });

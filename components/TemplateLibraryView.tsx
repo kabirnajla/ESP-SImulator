@@ -181,9 +181,13 @@ export default function TemplateLibraryView({
 
   useEffect(() => {
     let active = true;
-    void renderTemplateThumbnails(STARTER_PRESETS).then((urls) => {
+    void renderTemplateThumbnails(STARTER_PRESETS, (id, url) => {
+      if (active) {
+        setPreviews((prev) => (prev[id] === url ? prev : { ...prev, [id]: url }));
+      }
+    }).then((urls) => {
       if (active && Object.keys(urls).length > 0) {
-        setPreviews(urls);
+        setPreviews((prev) => ({ ...prev, ...urls }));
       }
     });
     return () => {
@@ -270,11 +274,12 @@ export default function TemplateLibraryView({
               >
                 <div>
                   {/* Visual 3D Circuit Preview / Scaled CAD Schematic */}
-                  <div className="relative h-44 w-full bg-[#EFE7D8] border-b border-[#E5E0D5] drafting-grid flex items-center justify-center p-2 overflow-hidden">
+                  <div className="relative h-52 w-full bg-[#EFE7D8] border-b border-[#E5E0D5] drafting-grid flex items-center justify-center p-1.5 overflow-hidden">
                     {previewUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={previewUrl}
+                        data-testid={`template-3d-img-${preset.id}`}
                         alt={lang === 'th' ? preset.titleTh : preset.titleEn}
                         className="w-full h-full object-contain drop-shadow-sm"
                       />

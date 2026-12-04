@@ -10,11 +10,15 @@ import {
 } from './types';
 import {
   clampEnclosureConfigToHardware,
+  computeEnclosureCornerRadius,
   computeRequiredInnerHeightMm,
+  computeScrewBossCenter,
   expandEnclosureForCornerClearance,
   getComponentFootprint,
+  getEnclosureLipInsetMm,
   getEsp32Footprint,
   getRequiredHardwareEnvelope,
+  isPointInsideInnerProfile,
 } from './layoutPhysics';
 
 export const DEFAULT_BOARD_POSE: BoardPose = {
@@ -214,9 +218,12 @@ function resolveEffectiveCornerRadius(
 ): number {
   const maxR = Math.max(1.5, Math.min(width / 2 - minWallInset, height / 2 - minWallInset));
   if (profile === 'pill_stadium') {
-    return Math.max(1.5, Math.min(maxR, Math.max(cornerRadius, Math.min(width, height) * 0.42)));
+    return Math.max(1.5, Math.min(maxR, Math.min(width, height) * 0.42));
   }
-  return Math.max(1.0, Math.min(cornerRadius, maxR));
+  if (profile === 'chamfered_oct') {
+    return Math.max(1.5, Math.min(cornerRadius, maxR, Math.min(width, height) * 0.35));
+  }
+  return Math.max(1.0, Math.min(cornerRadius, maxR, Math.min(width, height) * 0.42));
 }
 
 function makePerimeterShape(
@@ -262,18 +269,14 @@ function makeRectPath(
   h: number,
   radius = 0,
 ): THREE.Path {
-  const r = Math.max(0, Math.min(radius, w / 2 - 0.05, h / 2 - 0.05));
+  const r = Math.max(0, Math.min(radius, w / 2 - 0.15, h / 2 - 0.15));
   const hw = w / 2;
   const hh = h / 2;
   const p = new THREE.Path();
-  if (r > 0.05) {
-    p.moveTo(cx - hw + r, cy - hh);
+  if (r > 0.1) {
     p.absarc(cx - hw + r, cy - hh + r, r, -Math.PI / 2, -Math.PI, true);
-    p.lineTo(cx - hw, cy + hh - r);
     p.absarc(cx - hw + r, cy + hh - r, r, Math.PI, Math.PI / 2, true);
-    p.lineTo(cx + hw - r, cy + hh);
     p.absarc(cx + hw - r, cy + hh - r, r, Math.PI / 2, 0, true);
-    p.lineTo(cx + hw, cy - hh + r);
     p.absarc(cx + hw - r, cy - hh + r, r, 0, -Math.PI / 2, true);
   } else {
     p.moveTo(cx - hw, cy - hh);
@@ -385,7 +388,7 @@ function extrudeXZ(
     bevelThickness: bevel,
     bevelSize: bevel,
     bevelSegments: bevel > 0 ? 2 : 0,
-    curveSegments: 16,
+    curveSegments: 10,
   });
   geo.rotateX(-Math.PI / 2);
   geo.translate(0, yBottom, 0);
@@ -440,7 +443,7 @@ function addWallWithHoles(
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: thickness,
     bevelEnabled: false,
-    curveSegments: 14,
+    curveSegments: 10,
   });
   geo.translate(0, 0, -thickness / 2);
   transform(geo);
@@ -896,10 +899,14 @@ export function buildEnclosureGeometries(
   const innerL = bounds.innerLengthMm;
   const backH = bounds.innerHeightMm;
   const frontH = bounds.frontInnerHeightMm;
-  const cornerR = Math.max(
-    w + 0.5,
-    resolveEffectiveCornerRadius(config.cornerRadiusMm, outerW, outerL, config.shapeProfile, 2.2),
-  );
+  const cornerMetrics = computeEnclosureCornerRadius({
+    shapeProfile: config.shapeProfile,
+    cornerRadiusMm: config.cornerRadiusMm,
+    innerWidthMm: innerW,
+    innerLengthMm: innerL,
+    wallThicknessMm: w,
+  });
+  const cornerR = cornerMetrics.outerCornerR;
 
   const baseParts: THREE.BufferGeometry[] = [];
 
@@ -1112,10 +1119,16 @@ export function buildEnclosureGeometries(
   backCornerGeo.dispose();
   if (frontCornerGeo !== backCornerGeo) frontCornerGeo.dispose();
 
-  // 3. Corner M3 Screw Bosses (if screw_lid style)
+  // 3. Corner M3 Screw Bosses (profile-aware: follows rounded, chamfered, and pill/stadium inner corners)
   const bossRadius = 3.2;
-  const bossInsetX = innerW / 2 - bossRadius + 0.5;
-  const bossInsetZ = innerL / 2 - bossRadius + 0.5;
+  const { bossCenterX: bossInsetX, bossCenterZ: bossInsetZ } = computeScrewBossCenter(
+    innerW,
+    innerL,
+    cornerMetrics.innerCornerR,
+    cornerMetrics.innerChamferInset,
+    config.shapeProfile,
+    bossRadius,
+  );
   if (config.style === 'screw_lid') {
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
@@ -1129,48 +1142,31 @@ export function buildEnclosureGeometries(
     }
   }
 
-  // Helper to verify a 2D footprint's 4 corners stay strictly inside inner cavity + corner profile + screw bosses
-  const innerCornerClearR = Math.max(0, cornerR - w);
+  // Helper to verify a 2D footprint's 4 corners stay strictly inside inner cavity + corner profile + screw bosses + lip
+  const innerCornerClearR = cornerMetrics.innerCornerR;
+  const innerChamferInset = cornerMetrics.innerChamferInset;
+  const lipInset = getEnclosureLipInsetMm(config);
   const isFootprintInsideCase = (fp: { xMm: number; zMm: number; halfW: number; halfL: number; heightMm: number }): { ok: boolean; heightOk: boolean } => {
-    const lipInset =
-      config.style !== 'open_frame' &&
-      config.style !== 'screw_lid' &&
-      config.style !== 'sloped_console' &&
-      hasLid
-        ? 0.9
-        : 0;
     const minWallClear = 0.25 + lipInset;
     let ok = true;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const lx = fp.xMm + sx * fp.halfW - bounds.centerXMm;
         const lz = fp.zMm + sz * fp.halfL - bounds.centerZMm;
-        const ax = Math.abs(lx);
-        const az = Math.abs(lz);
-        if (ax > innerW / 2 - minWallClear || az > innerL / 2 - minWallClear) {
+        if (
+          !isPointInsideInnerProfile(
+            lx,
+            lz,
+            innerW,
+            innerL,
+            innerCornerClearR,
+            config.shapeProfile,
+            config.style,
+            minWallClear,
+            innerChamferInset,
+          )
+        ) {
           ok = false;
-        }
-        if (config.style === 'screw_lid') {
-          const bossLeft = bossInsetX - bossRadius + 0.15;
-          const bossTop = bossInsetZ - bossRadius + 0.15;
-          if (ax > bossLeft && az > bossTop) {
-            ok = false;
-          }
-        }
-        if (innerCornerClearR > 0.3) {
-          const coreX = innerW / 2 - innerCornerClearR;
-          const coreZ = innerL / 2 - innerCornerClearR;
-          if (ax > coreX && az > coreZ) {
-            const dx = ax - coreX;
-            const dz = az - coreZ;
-            const limitR = Math.max(0.1, innerCornerClearR - minWallClear);
-            if (config.shapeProfile === 'chamfered_oct') {
-              const chamferIn = Math.max(0.1, cornerR - w * Math.SQRT2) - minWallClear;
-              if (dx + dz > chamferIn) ok = false;
-            } else if (Math.hypot(dx, dz) > limitR) {
-              ok = false;
-            }
-          }
         }
       }
     }
@@ -1178,12 +1174,14 @@ export function buildEnclosureGeometries(
     let heightOk = true;
     if (hasLid) {
       const standoffH = config.includePcbStandoffs ? config.standoffHeightMm : 0.5;
-      const frontZLocal = fp.zMm + fp.halfL - bounds.centerZMm;
-      const tSlope = Math.max(0, Math.min(1, (frontZLocal + innerL / 2) / Math.max(1, innerL)));
-      const localRoofH = backH - tSlope * (backH - frontH);
-      const lipDrop = config.style !== 'screw_lid' && config.style !== 'sloped_console' ? Math.min(2.5, lipH * 0.45) : 0;
-      if (fp.heightMm + standoffH > localRoofH - lipDrop + 0.35) {
-        heightOk = false;
+      const lipDrop = config.style !== 'screw_lid' && config.style !== 'sloped_console' ? lipH : 0;
+      for (const zEdge of [fp.zMm - fp.halfL, fp.zMm + fp.halfL]) {
+        const zLocal = zEdge - bounds.centerZMm;
+        const tSlope = Math.max(0, Math.min(1, (zLocal + innerL / 2) / Math.max(1, innerL)));
+        const localRoofH = backH - tSlope * (backH - frontH);
+        if (fp.heightMm + standoffH > localRoofH - lipDrop + 0.25) {
+          heightOk = false;
+        }
       }
     }
 
@@ -1200,6 +1198,21 @@ export function buildEnclosureGeometries(
           ? 'ESP32 board extends outside current enclosure inner walls or corners — widen or shift offset.'
           : 'ESP32 board height touches the enclosure lid — increase Inner Height.',
       );
+    }
+  }
+
+  // Check ALL non-prop components regardless of whether a lid is enabled (so open_frame also reports wall/corner protrusions)
+  const compChecks = new Map<string, { ok: boolean; heightOk: boolean }>();
+  for (const comp of components) {
+    const spec = COMPONENT_CATALOG[comp.type];
+    if (!spec || spec.category === 'prop') continue;
+    const compFp = getComponentFootprint(comp);
+    const fpCheck = isFootprintInsideCase(compFp);
+    compChecks.set(comp.id, fpCheck);
+    if (!fpCheck.ok) {
+      warnings.push(`${comp.label} extends close to or outside the enclosure wall/corner.`);
+    } else if (!fpCheck.heightOk) {
+      warnings.push(`${comp.label} is taller than the enclosure cavity at its position.`);
     }
   }
 
@@ -1235,14 +1248,8 @@ export function buildEnclosureGeometries(
 
     for (const comp of components) {
       const spec = COMPONENT_CATALOG[comp.type];
-      if (spec.category === 'prop') continue;
-      const compFp = getComponentFootprint(comp);
-      const fpCheck = isFootprintInsideCase(compFp);
-      if (!fpCheck.ok) {
-        warnings.push(`${comp.label} extends close to or outside the enclosure wall/corner.`);
-      } else if (!fpCheck.heightOk) {
-        warnings.push(`${comp.label} is taller than the enclosure cavity at its position.`);
-      }
+      if (!spec || spec.category === 'prop') continue;
+      const fpCheck = compChecks.get(comp.id) ?? { ok: true, heightOk: true };
 
       if (!config.autoComponentCutouts || !spec.cutoutHint) continue;
 
@@ -1338,7 +1345,7 @@ export function buildEnclosureGeometries(
       }
     }
 
-    lidParts.push(extrudeXZ(lidShape, lidT, 0, 0.15));
+    lidParts.push(extrudeXZ(lidShape, lidT, 0, 0));
 
     // Raised perimeter bezel rim for 'recessed_bezel' lid style
     if (config.lidStyle === 'recessed_bezel' && outerW > 22 && lidLen > 22) {

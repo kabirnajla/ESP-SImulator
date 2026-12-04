@@ -1091,7 +1091,6 @@ export default function Workbench3D({
     }
 
     function applyTransforms(dt: number) {
-      syncWorkspaceExtent();
       const st = liveStateRef.current;
       const showEnc = st.mode === 'enclosure' || st.showEnclosureInSim;
       const isPrintBed = st.mode === 'enclosure' && st.viewPresentation === 'print_bed';
@@ -1349,6 +1348,203 @@ export default function Workbench3D({
       );
     }
 
+    let pendingDragMove: { clientX: number; clientY: number } | null = null;
+    let pendingRotateMove: { clientX: number; clientY: number; shiftKey: boolean } | null = null;
+    let lastHoverRayTime = 0;
+
+    function processPendingDragOrRotate() {
+      const st = liveStateRef.current;
+      const vm = viewportMetricsRef.current;
+
+      if (pendingDragMove && dragSession) {
+        const pt = pendingDragMove;
+        pendingDragMove = null;
+        pointer.x = ((pt.clientX - vm.left) / vm.w) * 2 - 1;
+        pointer.y = -((pt.clientY - vm.top) / vm.h) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        dragPlane.constant = -circuitRoot.position.y;
+        if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+          const rawX = intersectPt.x + dragSession.offsetX;
+          const rawZ = intersectPt.z + dragSession.offsetZ;
+          const activeEnclosure =
+            st.mode === 'enclosure' || st.showEnclosureInSim ? st.enclosureConfig : null;
+
+          if (dragSession.kind === 'board' && esp32Handles) {
+            const wp = dragSession.workingPose;
+            const { halfW, halfL } = getEsp32Footprint(wp);
+            const resolved = resolveNonOverlappingPose({
+              movingId: '__esp32__',
+              targetX: rawX,
+              targetZ: rawZ,
+              prevX: wp.xMm,
+              prevZ: wp.zMm,
+              halfW,
+              halfL,
+              boardPose: wp,
+              boardPresent: st.boardPresent,
+              components: st.components,
+              enclosureConfig: activeEnclosure,
+              smooth: true,
+            });
+            if (Math.abs(resolved.xMm - wp.xMm) > 0.04 || Math.abs(resolved.zMm - wp.zMm) > 0.04) {
+              wp.xMm = resolved.xMm;
+              wp.zMm = resolved.zMm;
+              activeDragBoardPose = wp;
+              applyBoardTransform(esp32Handles.group, wp);
+              esp32Handles.group.updateMatrix();
+              updateConnectedWiresFast('__esp32__', wp, st.boardPresent, st.components);
+              updateSelectionVisuals();
+            }
+          } else if (dragSession.kind === 'comp') {
+            const wc = dragSession.workingComp;
+            const entry = compHandlesMap.get(dragSession.compId);
+            if (entry) {
+              const { halfW, halfL } = getComponentFootprint(wc);
+              const resolved = resolveNonOverlappingPose({
+                movingId: wc.id,
+                targetX: rawX,
+                targetZ: rawZ,
+                prevX: wc.xMm,
+                prevZ: wc.zMm,
+                halfW,
+                halfL,
+                boardPose: st.boardPose,
+                boardPresent: st.boardPresent,
+                components: st.components,
+                enclosureConfig: isPropComponent(wc.type) ? null : activeEnclosure,
+                smooth: true,
+              });
+              if (Math.abs(resolved.xMm - wc.xMm) > 0.04 || Math.abs(resolved.zMm - wc.zMm) > 0.04) {
+                wc.xMm = resolved.xMm;
+                wc.zMm = resolved.zMm;
+                activeDragComp = wc;
+                entry.comp = wc;
+                applyCompTransform(entry.handle.group, wc, 0);
+                entry.handle.group.updateMatrix();
+                const activeComps = getEffectiveComponents();
+                updateConnectedWiresFast(wc.id, st.boardPose, st.boardPresent, activeComps);
+                syncPumpTankTargets(st.simState.waterLevelPct ?? st.envInputs.waterLevelPct ?? 25);
+                updateSelectionVisuals();
+              }
+            }
+          }
+        }
+      }
+
+      if (pendingRotateMove && rotateSession) {
+        const rm = pendingRotateMove;
+        pendingRotateMove = null;
+        const dx = rm.clientX - rotateSession.startClientX;
+        const dy = rm.clientY - rotateSession.startClientY;
+        const relX = rm.clientX - vm.left;
+        const relY = rm.clientY - vm.top;
+        const snap = (deg: number) => (rm.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg));
+        const wrap180 = (deg: number) => {
+          let v = (((deg + 180) % 360) + 360) % 360 - 180;
+          if (v === -180 && deg > 0) v = 180;
+          return v;
+        };
+        const wrap360 = (deg: number) => ((deg % 360) + 360) % 360;
+
+        let nextRotX = rotateSession.initRotX;
+        let nextRotY = rotateSession.initRotY;
+        let nextRotZ = rotateSession.initRotZ;
+        let nextY = rotateSession.initY;
+        let hudText = '';
+
+        if (rotateSession.axis === 'x') {
+          nextRotX = wrap180(snap(rotateSession.initRotX + dy * 0.9));
+          hudText = `Pitch X: ${nextRotX}°`;
+        } else if (rotateSession.axis === 'y') {
+          nextRotY = wrap360(snap(rotateSession.initRotY + dx * 0.9));
+          hudText = `Yaw Y: ${nextRotY}°`;
+        } else if (rotateSession.axis === 'z') {
+          nextRotZ = wrap180(snap(rotateSession.initRotZ - dx * 0.9));
+          hudText = `Roll Z: ${nextRotZ}°`;
+        } else if (rotateSession.axis === 'lift') {
+          nextY = Math.max(0, Math.min(80, Math.round(rotateSession.initY - dy * 0.35)));
+          hudText = `Height Y: +${nextY} mm`;
+        } else {
+          nextRotY = wrap360(snap(rotateSession.initRotY + dx * 0.85));
+          nextRotX = wrap180(snap(rotateSession.initRotX + dy * 0.85));
+          hudText = `X:${nextRotX}° · Y:${nextRotY}°`;
+        }
+
+        const activeEnclosure =
+          st.mode === 'enclosure' || st.showEnclosureInSim ? st.enclosureConfig : null;
+        const nextStandVertical = Math.abs(nextRotX) >= 60 && Math.abs(nextRotX) <= 120;
+
+        if (rotateSession.targetKind === 'board' && rotateSession.workingPose && esp32Handles) {
+          const wp = rotateSession.workingPose;
+          wp.rotXDeg = nextRotX;
+          wp.rotationDeg = nextRotY;
+          wp.rotZDeg = nextRotZ;
+          wp.yMm = nextY;
+          wp.standVertical = nextStandVertical;
+          const { halfW, halfL } = getEsp32Footprint(wp);
+          const resolved = resolveNonOverlappingPose({
+            movingId: '__esp32__',
+            targetX: wp.xMm,
+            targetZ: wp.zMm,
+            prevX: wp.xMm,
+            prevZ: wp.zMm,
+            halfW,
+            halfL,
+            boardPose: wp,
+            boardPresent: st.boardPresent,
+            components: st.components,
+            enclosureConfig: activeEnclosure,
+            smooth: true,
+          });
+          wp.xMm = resolved.xMm;
+          wp.zMm = resolved.zMm;
+          activeDragBoardPose = wp;
+          applyBoardTransform(esp32Handles.group, wp);
+          esp32Handles.group.updateMatrix();
+          updateConnectedWiresFast('__esp32__', wp, st.boardPresent, st.components);
+          syncPumpTankTargets(st.simState.waterLevelPct ?? st.envInputs.waterLevelPct ?? 25);
+          updateSelectionVisuals();
+        } else if (rotateSession.compId && rotateSession.workingComp) {
+          const wc = rotateSession.workingComp;
+          const entry = compHandlesMap.get(wc.id);
+          if (entry) {
+            wc.rotXDeg = nextRotX;
+            wc.rotationDeg = nextRotY;
+            wc.rotZDeg = nextRotZ;
+            wc.yMm = nextY;
+            wc.standVertical = nextStandVertical;
+            const { halfW, halfL } = getComponentFootprint(wc);
+            const resolved = resolveNonOverlappingPose({
+              movingId: wc.id,
+              targetX: wc.xMm,
+              targetZ: wc.zMm,
+              prevX: wc.xMm,
+              prevZ: wc.zMm,
+              halfW,
+              halfL,
+              boardPose: st.boardPose,
+              boardPresent: st.boardPresent,
+              components: st.components,
+              enclosureConfig: isPropComponent(wc.type) ? null : activeEnclosure,
+              smooth: true,
+            });
+            wc.xMm = resolved.xMm;
+            wc.zMm = resolved.zMm;
+            activeDragComp = wc;
+            entry.comp = wc;
+            applyCompTransform(entry.handle.group, wc, 0);
+            entry.handle.group.updateMatrix();
+            const activeComps = getEffectiveComponents();
+            updateConnectedWiresFast(wc.id, st.boardPose, st.boardPresent, activeComps);
+            syncPumpTankTargets(st.simState.waterLevelPct ?? st.envInputs.waterLevelPct ?? 25);
+            updateSelectionVisuals();
+          }
+        }
+        setHoverUi({ text: hudText, x: relX, y: relY }, 'grabbing');
+        clearHoverInspection();
+      }
+    }
+
     function requestRender() {
       if (disposed || renderBusy) {
         if (renderBusy) renderDirty = true;
@@ -1362,6 +1558,7 @@ export default function Workbench3D({
         const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
         lastTime = now;
 
+        processPendingDragOrRotate();
         const keepGoing = applyTransforms(dt);
         controls.update();
         outlinePass.render(scene, camera);
@@ -1479,6 +1676,57 @@ export default function Workbench3D({
         );
         wiresGroup.add(wire.mesh);
         wireHandles.push(wire);
+      }
+    }
+
+    // Fast in-place wire update during active 60fps drag/rotate: ONLY updates wires attached to movedId
+    function updateConnectedWiresFast(
+      movedId: '__esp32__' | string,
+      bp: BoardPose,
+      boardPresentFlag: boolean,
+      comps: PlacedComponent[],
+    ) {
+      if (wireHandles.length === 0) return;
+      const obstacles = buildCircuitWireObstacles(bp, boardPresentFlag, comps);
+      const compById = new Map<string, PlacedComponent>();
+      for (const c of comps) compById.set(c.id, c);
+
+      for (const wh of wireHandles) {
+        const meta = wh.meta;
+        if (!meta) continue;
+        if (meta.kind === 'pinMap') {
+          if (movedId !== '__esp32__' && meta.compId !== movedId) continue;
+          const comp = compById.get(meta.compId);
+          if (!comp) continue;
+          const endPose = resolveEndpointLocalPose({ kind: 'comp', compId: meta.compId, pinKey: meta.pinKey });
+          const startPose = resolveEndpointLocalPose(
+            { kind: 'esp32', pinLabel: meta.esp32PinLabel },
+            comp.xMm < bp.xMm ? 'left' : 'right',
+          );
+          if (startPose && endPose) {
+            wh.updateEndpoints(
+              startPose.pos,
+              endPose.pos,
+              startPose.normal,
+              endPose.normal,
+              obstacles,
+              true,
+            );
+          }
+        } else if (meta.kind === 'extra') {
+          const touchesFrom =
+            (movedId === '__esp32__' && meta.from.kind === 'esp32') ||
+            (meta.from.kind === 'comp' && meta.from.compId === movedId);
+          const touchesTo =
+            (movedId === '__esp32__' && meta.to.kind === 'esp32') ||
+            (meta.to.kind === 'comp' && meta.to.compId === movedId);
+          if (!touchesFrom && !touchesTo) continue;
+          const pFrom = resolveEndpointLocalPose(meta.from);
+          const pTo = resolveEndpointLocalPose(meta.to);
+          if (pFrom && pTo) {
+            wh.updateEndpoints(pFrom.pos, pTo.pos, pFrom.normal, pTo.normal, obstacles, true);
+          }
+        }
       }
     }
 
@@ -1730,6 +1978,12 @@ export default function Workbench3D({
         } else if (comp.type === 'tp4056_charger') {
           const hasPowerSrc = comps.some((c) => c.type === 'solar_panel' || c.type === 'battery18650');
           handle.updateVisual({ chargeActive: hasPowerSrc && env.lightLux >= 150 });
+        } else if (comp.type === 'dc_fan') {
+          const g = resolveEffectiveGpio(comp.id, 'in', comps, ew);
+          const p = g !== null ? sim.pins[g] : undefined;
+          handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
+        } else if (comp.type === 'mq2_gas') {
+          handle.updateVisual({ digitalVal: env.temperatureC >= 36 ? 1 : 0 });
         }
       }
 
@@ -2624,181 +2878,25 @@ export default function Workbench3D({
       }
 
       if (rotateSession) {
-        const dx = e.clientX - rotateSession.startClientX;
-        const dy = e.clientY - rotateSession.startClientY;
-        const snap = (deg: number) => (e.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg));
-        const wrap180 = (deg: number) => {
-          let v = ((deg + 180) % 360 + 360) % 360 - 180;
-          if (v === -180 && deg > 0) v = 180;
-          return v;
-        };
-        const wrap360 = (deg: number) => ((deg % 360) + 360) % 360;
-
-        let nextRotX = rotateSession.initRotX;
-        let nextRotY = rotateSession.initRotY;
-        let nextRotZ = rotateSession.initRotZ;
-        let nextY = rotateSession.initY;
-        let hudText = '';
-
-        if (rotateSession.axis === 'x') {
-          nextRotX = wrap180(snap(rotateSession.initRotX + dy * 0.9));
-          hudText = `Pitch X: ${nextRotX}°`;
-        } else if (rotateSession.axis === 'y') {
-          nextRotY = wrap360(snap(rotateSession.initRotY + dx * 0.9));
-          hudText = `Yaw Y: ${nextRotY}°`;
-        } else if (rotateSession.axis === 'z') {
-          nextRotZ = wrap180(snap(rotateSession.initRotZ - dx * 0.9));
-          hudText = `Roll Z: ${nextRotZ}°`;
-        } else if (rotateSession.axis === 'lift') {
-          nextY = Math.max(0, Math.min(80, Math.round(rotateSession.initY - dy * 0.35)));
-          hudText = `Height Y: +${nextY} mm`;
-        } else {
-          nextRotY = wrap360(snap(rotateSession.initRotY + dx * 0.85));
-          nextRotX = wrap180(snap(rotateSession.initRotX + dy * 0.85));
-          hudText = `X:${nextRotX}° · Y:${nextRotY}°`;
-        }
-
-        const activeEnclosure =
-          st.mode === 'enclosure' || st.showEnclosureInSim ? st.enclosureConfig : null;
-        const nextStandVertical = Math.abs(nextRotX) >= 60 && Math.abs(nextRotX) <= 120;
-
-        if (rotateSession.targetKind === 'board' && rotateSession.workingPose && esp32Handles) {
-          const wp = rotateSession.workingPose;
-          wp.rotXDeg = nextRotX;
-          wp.rotationDeg = nextRotY;
-          wp.rotZDeg = nextRotZ;
-          wp.yMm = nextY;
-          wp.standVertical = nextStandVertical;
-          const { halfW, halfL } = getEsp32Footprint(wp);
-          const resolved = resolveNonOverlappingPose({
-            movingId: '__esp32__',
-            targetX: wp.xMm,
-            targetZ: wp.zMm,
-            prevX: wp.xMm,
-            prevZ: wp.zMm,
-            halfW,
-            halfL,
-            boardPose: wp,
-            boardPresent: st.boardPresent,
-            components: st.components,
-            enclosureConfig: activeEnclosure,
-          });
-          wp.xMm = resolved.xMm;
-          wp.zMm = resolved.zMm;
-          activeDragBoardPose = wp;
-          applyBoardTransform(esp32Handles.group, wp);
-          rebuildWiresOnly(wp, st.boardPresent, st.components, st.extraWires);
-          syncPumpTankTargets(st.simState.waterLevelPct ?? st.envInputs.waterLevelPct ?? 25);
-          updateSelectionVisuals();
-          requestRender();
-        } else if (rotateSession.compId && rotateSession.workingComp) {
-          const wc = rotateSession.workingComp;
-          const entry = compHandlesMap.get(wc.id);
-          if (entry) {
-            wc.rotXDeg = nextRotX;
-            wc.rotationDeg = nextRotY;
-            wc.rotZDeg = nextRotZ;
-            wc.yMm = nextY;
-            wc.standVertical = nextStandVertical;
-            const { halfW, halfL } = getComponentFootprint(wc);
-            const resolved = resolveNonOverlappingPose({
-              movingId: wc.id,
-              targetX: wc.xMm,
-              targetZ: wc.zMm,
-              prevX: wc.xMm,
-              prevZ: wc.zMm,
-              halfW,
-              halfL,
-              boardPose: st.boardPose,
-              boardPresent: st.boardPresent,
-              components: st.components,
-              enclosureConfig: isPropComponent(wc.type) ? null : activeEnclosure,
-            });
-            wc.xMm = resolved.xMm;
-            wc.zMm = resolved.zMm;
-            activeDragComp = wc;
-            entry.comp = wc;
-            applyCompTransform(entry.handle.group, wc, 0);
-            const activeComps = getEffectiveComponents();
-            rebuildWiresOnly(st.boardPose, st.boardPresent, activeComps, st.extraWires);
-            syncPumpTankTargets(st.simState.waterLevelPct ?? st.envInputs.waterLevelPct ?? 25);
-            updateSelectionVisuals();
-            requestRender();
-          }
-        }
-        setHoverUi({ text: hudText, x: relX, y: relY }, 'grabbing');
-        clearHoverInspection();
+        pendingRotateMove = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey };
+        requestRender();
         return;
       }
 
       if (dragSession) {
-        dragPlane.constant = -circuitRoot.position.y;
-        if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
-          const rawX = Math.round(intersectPt.x + dragSession.offsetX);
-          const rawZ = Math.round(intersectPt.z + dragSession.offsetZ);
-          const activeEnclosure =
-            st.mode === 'enclosure' || st.showEnclosureInSim ? st.enclosureConfig : null;
-
-          if (dragSession.kind === 'board' && esp32Handles) {
-            const wp = dragSession.workingPose;
-            const { halfW, halfL } = getEsp32Footprint(wp);
-            const resolved = resolveNonOverlappingPose({
-              movingId: '__esp32__',
-              targetX: rawX,
-              targetZ: rawZ,
-              prevX: wp.xMm,
-              prevZ: wp.zMm,
-              halfW,
-              halfL,
-              boardPose: wp,
-              boardPresent: st.boardPresent,
-              components: st.components,
-              enclosureConfig: activeEnclosure,
-            });
-            if (resolved.xMm !== wp.xMm || resolved.zMm !== wp.zMm) {
-              wp.xMm = resolved.xMm;
-              wp.zMm = resolved.zMm;
-              activeDragBoardPose = wp;
-              applyBoardTransform(esp32Handles.group, wp);
-              rebuildWiresOnly(wp, st.boardPresent, st.components, st.extraWires);
-              updateSelectionVisuals();
-              requestRender();
-            }
-          } else if (dragSession.kind === 'comp') {
-            const wc = dragSession.workingComp;
-            const entry = compHandlesMap.get(dragSession.compId);
-            if (entry) {
-              const { halfW, halfL } = getComponentFootprint(wc);
-              const resolved = resolveNonOverlappingPose({
-                movingId: wc.id,
-                targetX: rawX,
-                targetZ: rawZ,
-                prevX: wc.xMm,
-                prevZ: wc.zMm,
-                halfW,
-                halfL,
-                boardPose: st.boardPose,
-                boardPresent: st.boardPresent,
-                components: st.components,
-                enclosureConfig: isPropComponent(wc.type) ? null : activeEnclosure,
-              });
-              if (resolved.xMm !== wc.xMm || resolved.zMm !== wc.zMm) {
-                wc.xMm = resolved.xMm;
-                wc.zMm = resolved.zMm;
-                activeDragComp = wc;
-                entry.comp = wc;
-                applyCompTransform(entry.handle.group, wc, 0);
-                const activeComps = getEffectiveComponents();
-                rebuildWiresOnly(st.boardPose, st.boardPresent, activeComps, st.extraWires);
-                syncPumpTankTargets(st.simState.waterLevelPct ?? st.envInputs.waterLevelPct ?? 25);
-                updateSelectionVisuals();
-                requestRender();
-              }
-            }
-          }
-        }
+        pendingDragMove = { clientX: e.clientX, clientY: e.clientY };
+        setHoverUi(null, 'grabbing');
+        clearHoverInspection();
+        requestRender();
         return;
       }
+
+      // Throttle idle hover raycasting (~28ms) so sweeping across dense circuits stays effortlessly smooth
+      const nowHover = performance.now();
+      if (!st.pendingWireFrom && nowHover - lastHoverRayTime < 28) {
+        return;
+      }
+      lastHoverRayTime = nowHover;
 
       // Hide callout cleanly if pointer leaves canvas or user is orbiting with mouse button held
       const insideCanvas =
@@ -3313,16 +3411,53 @@ export default function Workbench3D({
       }
 
       if (rotateSession) {
+        processPendingDragOrRotate();
+        pendingRotateMove = null;
         const rs = rotateSession;
         rotateSession = null;
         activeDragBoardPose = null;
         activeDragComp = null;
         controls.enabled = true;
         setHoverUi(null, null);
+        const stUp = liveStateRef.current;
+        const activeEncUp =
+          stUp.mode === 'enclosure' || stUp.showEnclosureInSim ? stUp.enclosureConfig : null;
         if (!wasClick) {
           if (rs.targetKind === 'board' && rs.workingPose) {
+            const fp = getEsp32Footprint(rs.workingPose);
+            const snapped = resolveNonOverlappingPose({
+              movingId: '__esp32__',
+              targetX: rs.workingPose.xMm,
+              targetZ: rs.workingPose.zMm,
+              prevX: stUp.boardPose.xMm,
+              prevZ: stUp.boardPose.zMm,
+              halfW: fp.halfW,
+              halfL: fp.halfL,
+              boardPose: rs.workingPose,
+              boardPresent: stUp.boardPresent,
+              components: stUp.components,
+              enclosureConfig: activeEncUp,
+            });
+            rs.workingPose.xMm = snapped.xMm;
+            rs.workingPose.zMm = snapped.zMm;
             callbacksRef.current.onMoveBoard({ ...rs.workingPose });
           } else if (rs.compId && rs.workingComp) {
+            const fp = getComponentFootprint(rs.workingComp);
+            const snapped = resolveNonOverlappingPose({
+              movingId: rs.compId,
+              targetX: rs.workingComp.xMm,
+              targetZ: rs.workingComp.zMm,
+              prevX: rs.workingComp.xMm,
+              prevZ: rs.workingComp.zMm,
+              halfW: fp.halfW,
+              halfL: fp.halfL,
+              boardPose: stUp.boardPose,
+              boardPresent: stUp.boardPresent,
+              components: stUp.components,
+              enclosureConfig: isPropComponent(rs.workingComp.type) ? null : activeEncUp,
+            });
+            rs.workingComp.xMm = snapped.xMm;
+            rs.workingComp.zMm = snapped.zMm;
             callbacksRef.current.onTransformComponent?.(rs.compId, {
               xMm: rs.workingComp.xMm,
               zMm: rs.workingComp.zMm,
@@ -3333,25 +3468,65 @@ export default function Workbench3D({
               standVertical: rs.workingComp.standVertical,
             });
           }
+          rebuildWiresOnly(stUp.boardPose, stUp.boardPresent, getEffectiveComponents(), stUp.extraWires);
         }
         requestRender();
       }
       if (dragSession) {
+        processPendingDragOrRotate();
+        pendingDragMove = null;
         const ds = dragSession;
         dragSession = null;
         activeDragBoardPose = null;
         activeDragComp = null;
         controls.enabled = true;
+        setHoverUi(null, null);
+        const stUp = liveStateRef.current;
+        const activeEncUp =
+          stUp.mode === 'enclosure' || stUp.showEnclosureInSim ? stUp.enclosureConfig : null;
         if (!wasClick) {
           if (ds.kind === 'board') {
+            const fp = getEsp32Footprint(ds.workingPose);
+            const snapped = resolveNonOverlappingPose({
+              movingId: '__esp32__',
+              targetX: ds.workingPose.xMm,
+              targetZ: ds.workingPose.zMm,
+              prevX: stUp.boardPose.xMm,
+              prevZ: stUp.boardPose.zMm,
+              halfW: fp.halfW,
+              halfL: fp.halfL,
+              boardPose: ds.workingPose,
+              boardPresent: stUp.boardPresent,
+              components: stUp.components,
+              enclosureConfig: activeEncUp,
+            });
+            ds.workingPose.xMm = snapped.xMm;
+            ds.workingPose.zMm = snapped.zMm;
             callbacksRef.current.onMoveBoard({ ...ds.workingPose });
           } else {
+            const fp = getComponentFootprint(ds.workingComp);
+            const snapped = resolveNonOverlappingPose({
+              movingId: ds.compId,
+              targetX: ds.workingComp.xMm,
+              targetZ: ds.workingComp.zMm,
+              prevX: ds.workingComp.xMm,
+              prevZ: ds.workingComp.zMm,
+              halfW: fp.halfW,
+              halfL: fp.halfL,
+              boardPose: stUp.boardPose,
+              boardPresent: stUp.boardPresent,
+              components: stUp.components,
+              enclosureConfig: isPropComponent(ds.workingComp.type) ? null : activeEncUp,
+            });
+            ds.workingComp.xMm = snapped.xMm;
+            ds.workingComp.zMm = snapped.zMm;
             callbacksRef.current.onMoveComponent(
               ds.compId,
               ds.workingComp.xMm,
               ds.workingComp.zMm,
             );
           }
+          rebuildWiresOnly(stUp.boardPose, stUp.boardPresent, getEffectiveComponents(), stUp.extraWires);
         }
         requestRender();
       }
@@ -3457,10 +3632,11 @@ export default function Workbench3D({
           callbacksRef.current.onToggleButton3D(activeButtonId, false);
           activeButtonId = null;
         }
-        hidePreviewWire();
+        updatePreviewWire(null, null);
         controls.enabled = true;
         applyTransforms(0);
-        rebuildWiresOnly();
+        const stBlur = liveStateRef.current;
+        rebuildWiresOnly(stBlur.boardPose, stBlur.boardPresent, getEffectiveComponents(), stBlur.extraWires);
         requestRender();
       }
     };

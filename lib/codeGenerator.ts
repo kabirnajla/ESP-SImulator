@@ -244,6 +244,10 @@ export function buildSmartInsertForEsp32Pin(
       comp.type === 'battery18650' ||
       comp.type === 'tp4056_charger' ||
       comp.type === 'buck_converter' ||
+      comp.type === 'boost_converter' ||
+      comp.type === 'dc_power_12v' ||
+      comp.type === 'level_shifter' ||
+      comp.type === 'capacitor_module' ||
       COMPONENT_CATALOG[comp.type]?.category === 'prop'
     ) {
       continue;
@@ -687,10 +691,46 @@ export function buildSmartInsertForComponent(
         summaryEn: `Read solar PV voltage from ${comp.label} (GPIO ${pin})`,
       };
     }
+    case 'dc_fan': {
+      const pin = g('in') ?? 26;
+      const v = `${idVar}_PIN`;
+      return {
+        globals: [`const int ${v} = ${pin};`],
+        setupLines: [`pinMode(${v}, OUTPUT);`],
+        loopLines: [
+          `digitalWrite(${v}, HIGH); // Cooling fan ON`,
+          'delay(1200);',
+          `digitalWrite(${v}, LOW);`,
+          'delay(600);',
+        ],
+        cursorSnippet: `digitalWrite(${pin}, HIGH);`,
+        summaryTh: `ควบคุมพัดลมระบายอากาศ ${comp.label} (GPIO ${pin})`,
+        summaryEn: `Drive cooling fan ${comp.label} (GPIO ${pin})`,
+      };
+    }
+    case 'mq2_gas': {
+      const pin = g('ao') ?? 32;
+      const v = `${idVar}_AO`;
+      return {
+        globals: [`const int ${v} = ${pin};`],
+        setupLines: ['Serial.begin(115200);'],
+        loopLines: [
+          `int gasRaw = analogRead(${v});`,
+          'Serial.print("MQ-2 Gas/Smoke ADC: "); Serial.println(gasRaw);',
+        ],
+        cursorSnippet: `analogRead(${pin})`,
+        summaryTh: `อ่านค่าแก๊สและควันจาก ${comp.label} (ADC GPIO ${pin})`,
+        summaryEn: `Read MQ-2 gas/smoke ADC from ${comp.label} (GPIO ${pin})`,
+      };
+    }
     case 'breadboard':
     case 'battery18650':
     case 'tp4056_charger':
     case 'buck_converter':
+    case 'boost_converter':
+    case 'dc_power_12v':
+    case 'level_shifter':
+    case 'capacitor_module':
     case 'prop_box':
     case 'prop_car':
     case 'prop_water_tank':
@@ -1120,6 +1160,25 @@ export function generateCircuitStarterSketch(
         globals.push(`const int ${v} = ${sense}; // ${comp.label}`);
         loopLines.push(`float ${vVar} = (analogRead(${v}) / 4095.0) * 6.0;`);
         loopLines.push(`Serial.print("Solar PV: "); Serial.print(${vVar}); Serial.println("V");`);
+        break;
+      }
+      case 'dc_fan': {
+        const pin = g('in');
+        if (pin === null) break;
+        const v = uniqueVar(`${idVar}_PIN`);
+        globals.push(`const int ${v} = ${pin}; // ${comp.label}`);
+        setupLines.push(`pinMode(${v}, OUTPUT);`);
+        loopLines.push(`digitalWrite(${v}, (tick % 4 < 2) ? HIGH : LOW);`);
+        break;
+      }
+      case 'mq2_gas': {
+        const ao = g('ao');
+        if (ao === null) break;
+        const v = uniqueVar(`${idVar}_AO`);
+        const valVar = uniqueVar('gasAdc');
+        globals.push(`const int ${v} = ${ao}; // ${comp.label}`);
+        loopLines.push(`int ${valVar} = analogRead(${v});`);
+        loopLines.push(`Serial.print("MQ-2 Gas: "); Serial.println(${valVar});`);
         break;
       }
     }

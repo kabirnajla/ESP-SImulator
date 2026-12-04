@@ -116,7 +116,7 @@ export class CadOutlinePass {
         texel: { value: new THREE.Vector2(1, 1) },
         thickness: { value: this.thickness },
         depthRange: { value: 1 },
-        depthThreshold: { value: 0.38 },
+        depthThreshold: { value: 0.55 },
         normalThreshold: { value: 0.24 },
         lineColor: { value: new THREE.Color(opts?.lineColor ?? '#151a2c') },
         lineOpacity: { value: opts?.opacity ?? 0.92 },

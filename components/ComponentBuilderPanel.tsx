@@ -241,6 +241,18 @@ function getPartVisualBadge(type: ComponentType): {
       return { icon: BatteryCharging, bg: 'bg-sky-50 border-sky-200', fg: 'text-sky-700' };
     case 'buck_converter':
       return { icon: Gauge, bg: 'bg-indigo-50 border-indigo-200', fg: 'text-indigo-700' };
+    case 'boost_converter':
+      return { icon: Zap, bg: 'bg-sky-50 border-sky-200', fg: 'text-sky-700' };
+    case 'dc_power_12v':
+      return { icon: Power, bg: 'bg-stone-100 border-stone-300', fg: 'text-stone-800' };
+    case 'level_shifter':
+      return { icon: Cpu, bg: 'bg-rose-50 border-rose-200', fg: 'text-rose-700' };
+    case 'capacitor_module':
+      return { icon: BatteryCharging, bg: 'bg-teal-50 border-teal-200', fg: 'text-teal-700' };
+    case 'dc_fan':
+      return { icon: Cog, bg: 'bg-cyan-50 border-cyan-200', fg: 'text-cyan-700' };
+    case 'mq2_gas':
+      return { icon: Activity, bg: 'bg-amber-50 border-amber-200', fg: 'text-amber-700' };
   }
 }
 

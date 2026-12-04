@@ -303,7 +303,7 @@ export default function EnclosureCadPanel({
                 <input
                   type="number"
                   min={minW}
-                  max={215}
+                  max={300}
                   value={config.innerWidthMm}
                   onChange={(e) => onChangeConfig({ innerWidthMm: Number(e.target.value) })}
                   className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] text-xs font-mono tabular-nums"
@@ -314,7 +314,7 @@ export default function EnclosureCadPanel({
                 <input
                   type="number"
                   min={minL}
-                  max={215}
+                  max={300}
                   value={config.innerLengthMm}
                   onChange={(e) => onChangeConfig({ innerLengthMm: Number(e.target.value) })}
                   className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] text-xs font-mono tabular-nums"
@@ -325,7 +325,7 @@ export default function EnclosureCadPanel({
                 <input
                   type="number"
                   min={minH}
-                  max={140}
+                  max={160}
                   value={config.innerHeightMm}
                   onChange={(e) => onChangeConfig({ innerHeightMm: Number(e.target.value) })}
                   className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] text-xs font-mono tabular-nums"

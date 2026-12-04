@@ -42,6 +42,12 @@ export type ComponentType =
   | 'solar_panel'
   | 'tp4056_charger'
   | 'buck_converter'
+  | 'boost_converter'
+  | 'dc_power_12v'
+  | 'level_shifter'
+  | 'capacitor_module'
+  | 'dc_fan'
+  | 'mq2_gas'
   | 'prop_box'
   | 'prop_car'
   | 'prop_water_tank';

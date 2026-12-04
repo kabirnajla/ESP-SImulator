@@ -3984,6 +3984,417 @@ export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHand
     addPinHeader('in_pos', new THREE.Vector3(-18.0, 1.6, -5.5));
     addPinHeader('gnd', new THREE.Vector3(-18.0, 1.6, 5.5));
     addPinHeader('out_pos', new THREE.Vector3(18.0, 1.6, -5.5));
+  } else if (comp.type === 'boost_converter') {
+    // MT3608 2A DC-DC Step-Up 3.7V -> 5V Boost Converter
+    const tex = createCanvasTex(512, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, { seedKey: 'boost_converter', traceCount: 16, viaCount: 12 });
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 28px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('MT3608 5V BOOST', w / 2, 42);
+      ctx.font = '600 20px "JetBrains Mono", monospace';
+      ctx.fillText('IN+  IN-           OUT+  OUT-', w / 2, h - 20);
+    });
+    const pcbMatTop = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.46 });
+    const pcbMatSide = new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.56 });
+    const pcbGeo = new THREE.BoxGeometry(36, 1.6, 17);
+    const pcb = new THREE.Mesh(pcbGeo, [pcbMatSide, pcbMatSide, pcbMatTop, pcbMatSide, pcbMatSide, pcbMatSide]);
+    pcb.position.y = 0.8;
+    pcb.castShadow = true;
+
+    const indMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.42 });
+    const icMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.4 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.38 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#eab308', metalness: 0.88, roughness: 0.2 });
+    const diodeMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.36 });
+    const silverMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.82, roughness: 0.25 });
+    const pwrLedMat = new THREE.MeshStandardMaterial({
+      color: '#22c55e',
+      emissive: '#16a34a',
+      emissiveIntensity: 1.35,
+      roughness: 0.2,
+    });
+
+    const inductor = makeBox(8.2, 4.8, 8.2, indMat, -6.5, 1.6, 0);
+    const mtIc = makeBox(3.4, 1.5, 3.0, icMat, 0.5, 1.6, -2.5);
+    const diode = makeBox(4.8, 2.2, 2.8, diodeMat, 6.2, 1.6, -2.5);
+    const diodeBand = makeBox(0.9, 2.25, 2.85, silverMat, 8.0, 1.6, -2.5);
+    const trim = makeBox(8.6, 9.2, 4.2, trimMat, 1.5, 1.6, 4.2);
+    const screwGeo = new THREE.CylinderGeometry(1.1, 1.1, 1.2, 12);
+    const screw = new THREE.Mesh(screwGeo, brassMat);
+    screw.position.set(4.6, 11.1, 4.2);
+    const pwrLed = makeBox(1.8, 0.8, 1.2, pwrLedMat, 10.2, 1.6, 3.8);
+
+    group.add(pcb, inductor, mtIc, diode, diodeBand, trim, screw, pwrLed);
+    disposables.push(
+      tex, pcbGeo, pcbMatTop, pcbMatSide, indMat, icMat, trimMat, brassMat, diodeMat, silverMat, pwrLedMat,
+      inductor.geometry, mtIc.geometry, diode.geometry, diodeBand.geometry, trim.geometry, screwGeo, pwrLed.geometry,
+    );
+
+    addPinHeader('in_pos', new THREE.Vector3(-15.0, 1.6, -5.0));
+    addPinHeader('in_neg', new THREE.Vector3(-15.0, 1.6, 5.0));
+    addPinHeader('out_pos', new THREE.Vector3(15.0, 1.6, -5.0));
+    addPinHeader('out_neg', new THREE.Vector3(15.0, 1.6, 5.0));
+  } else if (comp.type === 'dc_power_12v') {
+    // 12V 2A DC Power Supply Brick / 3S Pack with Barrel Jack & Rocker Switch
+    const topTex = createCanvasTex(512, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#3f3f46';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(10, 10, w - 20, h - 20);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(24, 24, 16, h - 48);
+      ctx.fillStyle = '#fafafa';
+      ctx.font = '700 42px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('12V 2A DC SUPPLY', 58, 96);
+      ctx.fillStyle = '#a1a1aa';
+      ctx.font = '600 24px "JetBrains Mono", monospace';
+      ctx.fillText('REGULATED 3S / ADAPTER', 58, 146);
+      ctx.fillStyle = '#fca5a5';
+      ctx.fillText('+12V  /  GND', 58, 204);
+    });
+    const bodySideMat = new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.58, metalness: 0.14 });
+    const bodyTopMat = new THREE.MeshStandardMaterial({ map: topTex, roughness: 0.45, metalness: 0.12 });
+    const bodyGeo = new THREE.BoxGeometry(38, 14.5, 25.5);
+    const body = new THREE.Mesh(bodyGeo, [bodySideMat, bodySideMat, bodyTopMat, bodySideMat, bodySideMat, bodySideMat]);
+    body.position.set(-2.5, 7.25, 0);
+    body.castShadow = true;
+
+    const termMat = new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.45 });
+    const jackMat = new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.35 });
+    const metalMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.85, roughness: 0.22 });
+    const switchMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.38 });
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: '#22c55e',
+      emissive: '#16a34a',
+      emissiveIntensity: 1.5,
+      roughness: 0.2,
+    });
+
+    const termBlk = makeBox(6.2, 7.6, 13.5, termMat, 18.8, 0.2, 0);
+    const barrelJack = makeBox(4.5, 8.0, 9.0, jackMat, -21.2, 2.2, 0);
+    const jackRingGeo = new THREE.CylinderGeometry(2.6, 2.6, 1.4, 16);
+    jackRingGeo.rotateZ(Math.PI / 2);
+    const jackRing = new THREE.Mesh(jackRingGeo, metalMat);
+    jackRing.position.set(-23.5, 6.2, 0);
+    const rocker = makeBox(6.2, 2.2, 4.6, switchMat, 8.2, 14.5, -6.2);
+    rocker.rotation.z = -0.18;
+    const pwrLed = makeBox(2.2, 1.1, 2.2, ledMat, 8.2, 14.5, 6.2);
+
+    group.add(body, termBlk, barrelJack, jackRing, rocker, pwrLed);
+    disposables.push(
+      topTex, bodySideMat, bodyTopMat, bodyGeo, termMat, jackMat, metalMat, switchMat, ledMat,
+      termBlk.geometry, barrelJack.geometry, jackRingGeo, rocker.geometry, pwrLed.geometry,
+    );
+
+    addPinHeader('vcc', new THREE.Vector3(19.0, 7.8, -4.2));
+    addPinHeader('gnd', new THREE.Vector3(19.0, 7.8, 4.2));
+  } else if (comp.type === 'level_shifter') {
+    // 4-Channel Bi-Directional 3.3V <-> 5V BSS138 Logic Level Shifter
+    const tex = createCanvasTex(256, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#991b1b';
+      ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, { seedKey: 'level_shifter', traceCount: 14, viaCount: 10 });
+      ctx.fillStyle = '#fef2f2';
+      ctx.font = '700 22px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('HV1  HV  HV2', w / 2, 34);
+      ctx.font = '700 20px "JetBrains Mono", monospace';
+      ctx.fillText('3.3V ↔ 5V', w / 2, h / 2 + 8);
+      ctx.fillText('LV1 LV GND LV2', w / 2, h - 18);
+    });
+    const pcbMatTop = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.46 });
+    const pcbMatSide = new THREE.MeshStandardMaterial({ color: '#7f1d1d', roughness: 0.56 });
+    const pcbGeo = new THREE.BoxGeometry(17, 1.6, 14);
+    const pcb = new THREE.Mesh(pcbGeo, [pcbMatSide, pcbMatSide, pcbMatTop, pcbMatSide, pcbMatSide, pcbMatSide]);
+    pcb.position.y = 0.8;
+    pcb.castShadow = true;
+
+    const sotMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.35 });
+    const resMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.4 });
+    const padMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.85, roughness: 0.25 });
+
+    const sotGeo = new THREE.BoxGeometry(2.4, 1.1, 1.6);
+    const resGeo = new THREE.BoxGeometry(1.4, 0.7, 0.9);
+    for (const sx of [-5.2, -1.8, 1.8, 5.2]) {
+      const fet = new THREE.Mesh(sotGeo, sotMat);
+      fet.position.set(sx, 2.15, 0);
+      const rHi = new THREE.Mesh(resGeo, resMat);
+      rHi.position.set(sx, 1.95, -2.4);
+      const rLo = new THREE.Mesh(resGeo, resMat);
+      rLo.position.set(sx, 1.95, 2.4);
+      group.add(fet, rHi, rLo);
+    }
+    const barHi = makeBox(14.5, 0.25, 0.8, padMat, 0, 1.6, -5.2);
+    const barLo = makeBox(14.5, 0.25, 0.8, padMat, 0, 1.6, 5.2);
+
+    group.add(pcb, barHi, barLo);
+    disposables.push(
+      tex, pcbGeo, pcbMatTop, pcbMatSide, sotMat, resMat, padMat,
+      sotGeo, resGeo, barHi.geometry, barLo.geometry,
+    );
+
+    addPinHeader('hv1', new THREE.Vector3(-5.4, 1.6, -5.2));
+    addPinHeader('hv', new THREE.Vector3(0.0, 1.6, -5.2));
+    addPinHeader('hv2', new THREE.Vector3(5.4, 1.6, -5.2));
+    addPinHeader('lv1', new THREE.Vector3(-5.4, 1.6, 5.2));
+    addPinHeader('lv', new THREE.Vector3(-1.8, 1.6, 5.2));
+    addPinHeader('gnd', new THREE.Vector3(1.8, 1.6, 5.2));
+    addPinHeader('lv2', new THREE.Vector3(5.4, 1.6, 5.2));
+  } else if (comp.type === 'capacitor_module') {
+    // 470uF Electrolytic Decoupling Capacitor + 1N5819 Schottky Flyback Diode Module
+    const tex = createCanvasTex(384, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#0f766e';
+      ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, { seedKey: 'capacitor_module', traceCount: 12, viaCount: 10 });
+      ctx.fillStyle = '#f0fdfa';
+      ctx.font = '700 26px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('470µF + 1N5819', w / 2, 40);
+      ctx.font = '600 20px "JetBrains Mono", monospace';
+      ctx.fillText('5V  GND       FILT+  -', w / 2, h - 20);
+    });
+    const pcbMatTop = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.46 });
+    const pcbMatSide = new THREE.MeshStandardMaterial({ color: '#115e59', roughness: 0.56 });
+    const pcbGeo = new THREE.BoxGeometry(24, 1.6, 16);
+    const pcb = new THREE.Mesh(pcbGeo, [pcbMatSide, pcbMatSide, pcbMatTop, pcbMatSide, pcbMatSide, pcbMatSide]);
+    pcb.position.y = 0.8;
+    pcb.castShadow = true;
+
+    const capSleeveMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.34, metalness: 0.18 });
+    const capTopMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.9, roughness: 0.22 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.3 });
+    const diodeMat = new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.35 });
+    const ceramicMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.4 });
+
+    const capGeo = new THREE.CylinderGeometry(4.4, 4.4, 11.4, 22);
+    const capBody = new THREE.Mesh(capGeo, capSleeveMat);
+    capBody.position.set(-2.5, 7.3, 0);
+    capBody.castShadow = true;
+    const capCrownGeo = new THREE.CylinderGeometry(4.1, 4.1, 0.5, 22);
+    const capCrown = new THREE.Mesh(capCrownGeo, capTopMat);
+    capCrown.position.set(-2.5, 13.1, 0);
+    const polarityBand = makeBox(1.1, 10.8, 0.7, stripeMat, -2.5, 1.8, 4.25);
+
+    const diodeGeo = new THREE.CylinderGeometry(1.35, 1.35, 6.2, 14);
+    diodeGeo.rotateX(Math.PI / 2);
+    const flybackDiode = new THREE.Mesh(diodeGeo, diodeMat);
+    flybackDiode.position.set(4.5, 3.2, 0);
+    const bandGeo = new THREE.CylinderGeometry(1.4, 1.4, 1.1, 14);
+    bandGeo.rotateX(Math.PI / 2);
+    const cathodeBand = new THREE.Mesh(bandGeo, capTopMat);
+    cathodeBand.position.set(4.5, 3.2, -1.9);
+
+    const ceramicCap = makeBox(2.8, 4.2, 1.6, ceramicMat, 4.5, 1.6, 5.2);
+
+    group.add(pcb, capBody, capCrown, polarityBand, flybackDiode, cathodeBand, ceramicCap);
+    disposables.push(
+      tex, pcbGeo, pcbMatTop, pcbMatSide, capSleeveMat, capTopMat, stripeMat, diodeMat, ceramicMat,
+      capGeo, capCrownGeo, polarityBand.geometry, diodeGeo, bandGeo, ceramicCap.geometry,
+    );
+
+    addPinHeader('vcc', new THREE.Vector3(-9.5, 1.6, -4.2));
+    addPinHeader('gnd', new THREE.Vector3(-9.5, 1.6, 4.2));
+    addPinHeader('load_pos', new THREE.Vector3(9.5, 1.6, -4.2));
+    addPinHeader('load_neg', new THREE.Vector3(9.5, 1.6, 4.2));
+  } else if (comp.type === 'dc_fan') {
+    // 40x40x12mm Brushless 5V DC Cooling Fan with 7-blade spinning impeller
+    const shroudMat = new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.48, metalness: 0.14 });
+    const hubMat = new THREE.MeshStandardMaterial({ color: '#27272a', roughness: 0.4, metalness: 0.22 });
+    const bladeMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.36, metalness: 0.25 });
+    const labelTex = createCanvasTex(128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, 52, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 22px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('5V FAN', w / 2, h / 2 - 4);
+      ctx.fillStyle = '#fb923c';
+      ctx.font = '600 16px "JetBrains Mono", monospace';
+      ctx.fillText('4010 DC', w / 2, h / 2 + 20);
+    });
+    const hubCapMat = new THREE.MeshStandardMaterial({ map: labelTex, roughness: 0.35 });
+
+    // Hollow rectangular shroud with circular 36mm bore (extruded cleanly on XZ plane)
+    const outerShape = new THREE.Shape();
+    const hs = 20;
+    const cr = 3.2;
+    outerShape.moveTo(-hs + cr, -hs);
+    outerShape.lineTo(hs - cr, -hs);
+    outerShape.quadraticCurveTo(hs, -hs, hs, -hs + cr);
+    outerShape.lineTo(hs, hs - cr);
+    outerShape.quadraticCurveTo(hs, hs, hs - cr, hs);
+    outerShape.lineTo(-hs + cr, hs);
+    outerShape.quadraticCurveTo(-hs, hs, -hs, hs - cr);
+    outerShape.lineTo(-hs, -hs + cr);
+    outerShape.quadraticCurveTo(-hs, -hs, -hs + cr, -hs);
+    const borePath = new THREE.Path();
+    borePath.absarc(0, 0, 17.6, 0, Math.PI * 2, true);
+    outerShape.holes.push(borePath);
+
+    const shroudGeo = new THREE.ExtrudeGeometry(outerShape, { depth: 11.4, bevelEnabled: false, curveSegments: 24 });
+    shroudGeo.rotateX(-Math.PI / 2);
+    const shroud = new THREE.Mesh(shroudGeo, shroudMat);
+    shroud.position.y = 0.2;
+    shroud.castShadow = true;
+
+    // 4 rear stator guard struts
+    const strutGeo = new THREE.BoxGeometry(36.4, 1.4, 1.8);
+    const strut1 = new THREE.Mesh(strutGeo, shroudMat);
+    strut1.position.set(0, 1.2, 0);
+    strut1.rotation.y = Math.PI / 4;
+    const strut2 = new THREE.Mesh(strutGeo, shroudMat);
+    strut2.position.set(0, 1.2, 0);
+    strut2.rotation.y = -Math.PI / 4;
+
+    // Spinning rotor assembly (central hub + 7 swept airfoil blades)
+    const rotorPivot = new THREE.Group();
+    rotorPivot.position.set(0, 6.2, 0);
+    const hubGeo = new THREE.CylinderGeometry(6.8, 6.8, 6.6, 20);
+    const hub = new THREE.Mesh(hubGeo, hubMat);
+    const hubCapGeo = new THREE.CylinderGeometry(6.4, 6.4, 0.4, 20);
+    const hubCap = new THREE.Mesh(hubCapGeo, hubCapMat);
+    hubCap.position.y = 3.45;
+    rotorPivot.add(hub, hubCap);
+
+    const bladeGeo = new THREE.BoxGeometry(10.4, 1.0, 4.6);
+    for (let i = 0; i < 7; i++) {
+      const ang = (i / 7) * Math.PI * 2;
+      const bladeHolder = new THREE.Group();
+      bladeHolder.rotation.y = ang;
+      const blade = new THREE.Mesh(bladeGeo, bladeMat);
+      blade.position.set(11.2, 0, 0);
+      blade.rotation.x = 0.44;
+      bladeHolder.add(blade);
+      rotorPivot.add(bladeHolder);
+    }
+
+    // 3-pin cable terminal tab on front edge
+    const termBlk = makeBox(11.0, 2.8, 4.4, hubMat, 0, 0, 18.2);
+
+    group.add(shroud, strut1, strut2, rotorPivot, termBlk);
+    disposables.push(
+      labelTex, shroudMat, hubMat, bladeMat, hubCapMat,
+      shroudGeo, strutGeo, hubGeo, hubCapGeo, bladeGeo, termBlk.geometry,
+    );
+
+    addCatalogMountingHoles(11.6);
+    addPinHeader('vcc', new THREE.Vector3(-3.2, 2.8, 18.2));
+    addPinHeader('in', new THREE.Vector3(0.0, 2.8, 18.2));
+    addPinHeader('gnd', new THREE.Vector3(3.2, 2.8, 18.2));
+
+    let fanDuty = 0;
+    updateVisual = ({ digitalVal, pwmDuty }) => {
+      const duty = pwmDuty !== undefined ? Math.max(0, Math.min(1, pwmDuty)) : digitalVal ? 1 : 0;
+      fanDuty = duty;
+    };
+    tickVisual = (dt) => {
+      if (fanDuty > 0.02) {
+        rotorPivot.rotation.y -= dt * (7.5 + fanDuty * 20.0);
+      }
+    };
+  } else if (comp.type === 'mq2_gas') {
+    // MQ-2 Combustible Gas & Smoke Detector Module with Stainless Mesh Dome
+    const tex = createCanvasTex(384, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#1e40af';
+      ctx.fillRect(0, 0, w, h);
+      paintModulePcbDetails(ctx, w, h, { seedKey: 'mq2_gas', traceCount: 16, viaCount: 12 });
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 28px "Barlow Semi Condensed", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('MQ-2 GAS', 24, 42);
+      ctx.font = '600 18px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText('VCC GND DO AO', w - 16, h - 18);
+    });
+    const pcbMatTop = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.46 });
+    const pcbMatSide = new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.56 });
+    const pcbGeo = new THREE.BoxGeometry(32, 1.6, 20);
+    const pcb = new THREE.Mesh(pcbGeo, [pcbMatSide, pcbMatSide, pcbMatTop, pcbMatSide, pcbMatSide, pcbMatSide]);
+    pcb.position.y = 0.8;
+    pcb.castShadow = true;
+
+    const bakeliteMat = new THREE.MeshStandardMaterial({ color: '#27272a', roughness: 0.52 });
+    const meshTex = createCanvasTex(128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < w; i += 10) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, h);
+        ctx.moveTo(0, i);
+        ctx.lineTo(w, i);
+        ctx.stroke();
+      }
+    });
+    const meshMat = new THREE.MeshStandardMaterial({ map: meshTex, metalness: 0.78, roughness: 0.34 });
+    const ringMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.88, roughness: 0.22 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: '#2563eb', roughness: 0.4 });
+    const icMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.4 });
+    const pwrLedMat = new THREE.MeshStandardMaterial({
+      color: '#22c55e',
+      emissive: '#16a34a',
+      emissiveIntensity: 1.2,
+      roughness: 0.2,
+    });
+    const alertLedMat = new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      emissive: '#dc2626',
+      emissiveIntensity: 0.1,
+      roughness: 0.2,
+    });
+
+    // Bakelite base + stainless wire-mesh sensor cylinder & domed top
+    const baseCylGeo = new THREE.CylinderGeometry(8.8, 9.0, 5.2, 24);
+    const baseCyl = new THREE.Mesh(baseCylGeo, bakeliteMat);
+    baseCyl.position.set(-5.2, 4.2, 0);
+    baseCyl.castShadow = true;
+    const collarGeo = new THREE.CylinderGeometry(8.2, 8.2, 1.6, 24);
+    const collar = new THREE.Mesh(collarGeo, ringMat);
+    collar.position.set(-5.2, 7.6, 0);
+    const meshCylGeo = new THREE.CylinderGeometry(7.6, 7.8, 10.6, 24);
+    const meshCyl = new THREE.Mesh(meshCylGeo, meshMat);
+    meshCyl.position.set(-5.2, 13.7, 0);
+    meshCyl.castShadow = true;
+    const domeGeo = new THREE.SphereGeometry(7.6, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+    const dome = new THREE.Mesh(domeGeo, meshMat);
+    dome.position.set(-5.2, 18.8, 0);
+
+    const trim = makeBox(6.8, 5.0, 6.8, trimMat, 7.2, 1.6, -4.5);
+    const lm393 = makeBox(4.8, 1.6, 4.0, icMat, 7.0, 1.6, 3.6);
+    const pwrLed = makeBox(1.6, 0.9, 1.2, pwrLedMat, 6.2, 1.6, 7.4);
+    const alertLed = makeBox(1.6, 0.9, 1.2, alertLedMat, 9.2, 1.6, 7.4);
+    const alertHalo = createHaloSprite('#ef4444', 10, 0);
+    alertHalo.position.set(9.2, 3.6, 7.4);
+
+    group.add(pcb, baseCyl, collar, meshCyl, dome, trim, lm393, pwrLed, alertLed, alertHalo);
+    disposables.push(
+      tex, meshTex, pcbGeo, pcbMatTop, pcbMatSide, bakeliteMat, meshMat, ringMat, trimMat, icMat,
+      pwrLedMat, alertLedMat, baseCylGeo, collarGeo, meshCylGeo, domeGeo,
+      trim.geometry, lm393.geometry, pwrLed.geometry, alertLed.geometry, alertHalo.material,
+    );
+
+    addPinHeader('vcc', new THREE.Vector3(13.8, 1.6, -4.5));
+    addPinHeader('gnd', new THREE.Vector3(13.8, 1.6, -1.5));
+    addPinHeader('do', new THREE.Vector3(13.8, 1.6, 1.5));
+    addPinHeader('ao', new THREE.Vector3(13.8, 1.6, 4.5));
+
+    updateVisual = ({ digitalVal }) => {
+      const active = Boolean(digitalVal);
+      alertLedMat.emissiveIntensity = active ? 2.4 : 0.1;
+      (alertHalo.material as THREE.SpriteMaterial).opacity = active ? 0.85 : 0;
+    };
   } else if (comp.type === 'prop_box') {
     // Test Obstacle Calibration Cube (composite CAD target block, grounded at y = 0)
     const cubeTex = createCanvasTex(256, 256, (ctx, cw, ch) => {
@@ -4334,10 +4745,52 @@ export interface JumperWireHandle {
   endPos: THREE.Vector3;
   setHighlighted: (active: boolean) => void;
   setSignalLevel: (level: number) => void;
+  updateEndpoints: (
+    startWorld: THREE.Vector3,
+    endWorld: THREE.Vector3,
+    startNormal?: THREE.Vector3,
+    endNormal?: THREE.Vector3,
+    obstacles?: WireObstacleBox[],
+    fastPreview?: boolean,
+  ) => void;
   dispose: () => void;
 }
 
 export const DUPONT_PLUG_H = 6.5;
+
+// Shared immutable DuPont connector geometries & materials so dragging/rewiring never allocates 14 GPU buffers per wire
+let sharedPlugAssets: {
+  housingGeo: THREE.BoxGeometry;
+  collarGeo: THREE.BoxGeometry;
+  skirtGeo: THREE.BoxGeometry;
+  pinTipGeo: THREE.BoxGeometry;
+  padLugGeo: THREE.BoxGeometry;
+  plugPickGeo: THREE.BoxGeometry;
+  housingMat: THREE.MeshStandardMaterial;
+  skirtMat: THREE.MeshStandardMaterial;
+  pinMat: THREE.MeshStandardMaterial;
+  lugMat: THREE.MeshStandardMaterial;
+  pickMat: THREE.MeshBasicMaterial;
+} | null = null;
+
+function getSharedPlugAssets() {
+  if (!sharedPlugAssets) {
+    sharedPlugAssets = {
+      housingGeo: new THREE.BoxGeometry(2.26, DUPONT_PLUG_H, 2.26),
+      collarGeo: new THREE.BoxGeometry(2.34, 1.35, 2.34),
+      skirtGeo: new THREE.BoxGeometry(2.36, 0.4, 2.36),
+      pinTipGeo: new THREE.BoxGeometry(0.55, 1.2, 0.55),
+      padLugGeo: new THREE.BoxGeometry(1.3, 0.55, 1.4),
+      plugPickGeo: new THREE.BoxGeometry(2.26, DUPONT_PLUG_H + 1.4, 2.26),
+      housingMat: new THREE.MeshStandardMaterial({ color: '#24272f', roughness: 0.5 }),
+      skirtMat: new THREE.MeshStandardMaterial({ color: '#14171f', roughness: 0.72 }),
+      pinMat: new THREE.MeshStandardMaterial({ color: '#d9d4ca', roughness: 0.3, metalness: 0.7 }),
+      lugMat: new THREE.MeshStandardMaterial({ color: '#e2bf6b', roughness: 0.25, metalness: 0.82 }),
+      pickMat: new THREE.MeshBasicMaterial({ visible: false }),
+    };
+  }
+  return sharedPlugAssets;
+}
 
 export function setQuaternionFromUnitVectorsSafe(
   targetQuat: THREE.Quaternion,
@@ -4376,7 +4829,7 @@ export function buildCircuitWireObstacles(
     const m = get3DRotatedBoxMetrics(
       ESP32_BOARD_DIMS.widthMm,
       ESP32_BOARD_DIMS.totalHeightMm,
-      ESP32_BOARD_DIMS.lengthMm,
+      ESP32_BOARD_DIMS.lengthMm + 1.8, // include USB-C overhang
       getEffectiveRotXDeg(boardPose),
       boardPose.rotationDeg,
       getEffectiveRotZDeg(boardPose),
@@ -4430,6 +4883,7 @@ export function buildWireCurve(
   startNormal?: THREE.Vector3,
   endNormal?: THREE.Vector3,
   obstacles?: WireObstacleBox[],
+  fastPreview = false,
 ): WireCurveWithHandles {
   const plugH = DUPONT_PLUG_H;
   const up = new THREE.Vector3(0, 1, 0);
@@ -4439,7 +4893,7 @@ export function buildWireCurve(
   const p0 = startWorld.clone().addScaledVector(nStart, plugH);
   const p3 = endWorld.clone().addScaledVector(nEnd, plugH);
   const dist = p0.distanceTo(p3);
-  const ext = Math.min(22, Math.max(6.5, dist * 0.3));
+  const ext = Math.min(12.5, Math.max(5.5, dist * 0.16));
 
   // Keep Bezier entry/exit tangents strictly collinear with rotated pin normals
   const p1 = p0.clone().addScaledVector(nStart, ext);
@@ -4452,62 +4906,92 @@ export function buildWireCurve(
     return baseCurve;
   }
 
-  const pad = 1.9;
-  const pointHitsBox = (pt: THREE.Vector3, ob: WireObstacleBox) =>
-    pt.x >= ob.minX - pad &&
-    pt.x <= ob.maxX + pad &&
-    pt.z >= ob.minZ - pad &&
-    pt.z <= ob.maxZ + pad &&
-    pt.y >= ob.minY - 0.6 &&
-    pt.y <= ob.maxY + pad;
+  const padXZ = 2.0;
+  const padTopY = 2.4;
+  const pointHitsBox = (pt: THREE.Vector3, ob: WireObstacleBox, extraMargin = 0) =>
+    pt.x >= ob.minX - (padXZ + extraMargin) &&
+    pt.x <= ob.maxX + (padXZ + extraMargin) &&
+    pt.z >= ob.minZ - (padXZ + extraMargin) &&
+    pt.z <= ob.maxZ + (padXZ + extraMargin) &&
+    pt.y >= ob.minY - 0.5 &&
+    pt.y <= ob.maxY + (padTopY + extraMargin);
 
-  const sampleCount = 12;
+  const pushPointOutOfBox = (pt: THREE.Vector3, ob: WireObstacleBox, liftBonus = 0) => {
+    const upTargetY = ob.maxY + 4.4 + liftBonus;
+    const upCost = Math.max(0, upTargetY - pt.y);
+    const sidePad = 4.2 + liftBonus * 0.5;
+    const dxMin = Math.abs(pt.x - (ob.minX - sidePad));
+    const dxMax = Math.abs(ob.maxX + sidePad - pt.x);
+    const dzMin = Math.abs(pt.z - (ob.minZ - sidePad));
+    const dzMax = Math.abs(ob.maxZ + sidePad - pt.z);
+    const minSide = Math.min(dxMin, dxMax, dzMin, dzMax);
+
+    // Prefer arching cleanly over standard PCBs/components (<= 44mm tall); detour laterally around very tall tanks/arms
+    if (ob.maxY <= 44 || upCost <= minSide * 1.45) {
+      pt.y = Math.max(pt.y, upTargetY);
+    } else if (minSide === dxMin) {
+      pt.x = ob.minX - sidePad;
+    } else if (minSide === dxMax) {
+      pt.x = ob.maxX + sidePad;
+    } else if (minSide === dzMin) {
+      pt.z = ob.minZ - sidePad;
+    } else {
+      pt.z = ob.maxZ + sidePad;
+    }
+    pt.y = Math.max(1.8, pt.y);
+  };
+
+  const sampleCount = fastPreview ? 10 : 22;
   const interior: THREE.Vector3[] = [];
   for (let i = 1; i < sampleCount; i++) {
     interior.push(baseCurve.getPoint(i / sampleCount));
   }
 
   let anyHit = false;
-  for (let pass = 0; pass < 3; pass++) {
+  const maxPasses = fastPreview ? 2 : 5;
+  for (let pass = 0; pass < maxPasses; pass++) {
     let passHit = false;
     for (const pt of interior) {
       // Allow wire tip to exit/enter its immediate pin collar zone cleanly
-      if (pt.distanceTo(p0) < 4.0 || pt.distanceTo(p3) < 4.0) continue;
+      if (pt.distanceTo(p0) < 3.6 || pt.distanceTo(p3) < 3.6) continue;
       for (const ob of obstacles) {
         if (!pointHitsBox(pt, ob)) continue;
         anyHit = true;
         passHit = true;
-
-        const upTargetY = ob.maxY + 4.4;
-        const upCost = Math.max(0, upTargetY - pt.y);
-        const dxMin = Math.abs(pt.x - (ob.minX - 4.0));
-        const dxMax = Math.abs((ob.maxX + 4.0) - pt.x);
-        const dzMin = Math.abs(pt.z - (ob.minZ - 4.0));
-        const dzMax = Math.abs((ob.maxZ + 4.0) - pt.z);
-        const minSide = Math.min(dxMin, dxMax, dzMin, dzMax);
-
-        if (ob.maxY <= 38 || upCost <= minSide * 1.4) {
-          pt.y = Math.max(pt.y, upTargetY);
-        } else if (minSide === dxMin) {
-          pt.x = ob.minX - 4.0;
-        } else if (minSide === dxMax) {
-          pt.x = ob.maxX + 4.0;
-        } else if (minSide === dzMin) {
-          pt.z = ob.minZ - 4.0;
-        } else {
-          pt.z = ob.maxZ + 4.0;
-        }
-        pt.y = Math.max(1.6, pt.y);
+        pushPointOutOfBox(pt, ob);
       }
     }
     if (!passHit) break;
   }
 
-  if (!anyHit) {
+  if (!anyHit && fastPreview) {
     return baseCurve;
   }
 
-  // Smooth elevated waypoints so the arched jumper curve clears obstacles gracefully without kinks
+  // Even if sparse interior samples missed a thin obstacle, verify baseCurve densely before returning it
+  if (!anyHit) {
+    let denseBaseHit = false;
+    for (let s = 2; s < 38; s++) {
+      const sp = baseCurve.getPoint(s / 40);
+      if (sp.distanceTo(p0) < 3.6 || sp.distanceTo(p3) < 3.6) continue;
+      for (const ob of obstacles) {
+        if (pointHitsBox(sp, ob, -0.4)) {
+          denseBaseHit = true;
+          const idx = Math.max(
+            0,
+            Math.min(interior.length - 1, Math.round((s / 40) * interior.length)),
+          );
+          pushPointOutOfBox(interior[idx], ob, 0.8);
+        }
+      }
+    }
+    if (!denseBaseHit) {
+      return baseCurve;
+    }
+    anyHit = true;
+  }
+
+  // Smooth elevated waypoints monotonically upward so the arch never dips back into an obstacle
   for (let s = 0; s < 2; s++) {
     for (let i = 1; i < interior.length - 1; i++) {
       interior[i].y = Math.max(
@@ -4517,19 +5001,64 @@ export function buildWireCurve(
     }
   }
 
-  const stubDist = Math.min(4.8, Math.max(2.6, dist * 0.14));
+  const stubDist = Math.min(4.6, Math.max(2.4, dist * 0.12));
   const p0Stub = p0.clone().addScaledVector(nStart, stubDist);
   const p3Stub = p3.clone().addScaledVector(nEnd, stubDist);
-  const routed = new THREE.CatmullRomCurve3(
-    [p0, p0Stub, ...interior, p3Stub, p3],
-    false,
-    'centripetal',
-    0.45,
-  ) as WireCurveWithHandles;
-  routed.v0 = p0;
-  routed.v1 = p1;
-  routed.v2 = p2;
-  routed.v3 = p3;
+
+  const buildSpline = () => {
+    const c = new THREE.CatmullRomCurve3(
+      [p0, p0Stub, ...interior, p3Stub, p3],
+      false,
+      'centripetal',
+      0.45,
+    ) as WireCurveWithHandles;
+    c.v0 = p0;
+    c.v1 = p1;
+    c.v2 = p2;
+    c.v3 = p3;
+    return c;
+  };
+
+  let routed = buildSpline();
+  if (fastPreview) {
+    return routed;
+  }
+
+  // Strict final spline verification sweep: eliminate ANY Catmull-Rom dip/overshoot into ANY obstacle AABB
+  const verifySteps = 48;
+  for (let refine = 0; refine < 4; refine++) {
+    let splineHit = false;
+    for (let s = 3; s <= verifySteps - 3; s++) {
+      const t = s / verifySteps;
+      const sp = routed.getPoint(t);
+      if (sp.distanceTo(p0) < 3.6 || sp.distanceTo(p3) < 3.6) continue;
+      for (const ob of obstacles) {
+        if (
+          sp.x >= ob.minX - 0.6 &&
+          sp.x <= ob.maxX + 0.6 &&
+          sp.z >= ob.minZ - 0.6 &&
+          sp.z <= ob.maxZ + 0.6 &&
+          sp.y >= ob.minY + 0.1 &&
+          sp.y <= ob.maxY + 1.2
+        ) {
+          splineHit = true;
+          const approxIdx = Math.max(
+            0,
+            Math.min(interior.length - 1, Math.round(t * (interior.length - 1))),
+          );
+          const lo = Math.max(0, approxIdx - 1);
+          const hi = Math.min(interior.length - 1, approxIdx + 1);
+          for (let k = lo; k <= hi; k++) {
+            pushPointOutOfBox(interior[k], ob, 1.2 + refine * 1.1);
+          }
+          break;
+        }
+      }
+    }
+    if (!splineHit) break;
+    routed = buildSpline();
+  }
+
   return routed;
 }
 
@@ -4546,17 +5075,21 @@ export function buildJumperWireMesh(
     startKind?: WireEndPinKind;
     endKind?: WireEndPinKind;
     obstacles?: WireObstacleBox[];
+    fastPreview?: boolean;
   },
 ): JumperWireHandle {
   const wireGroup = new THREE.Group();
   const plugH = DUPONT_PLUG_H;
   const upVec = new THREE.Vector3(0, 1, 0);
+  const assets = getSharedPlugAssets();
+  const fast = Boolean(options?.fastPreview);
+
   const nStart = (options?.startNormal ?? upVec).clone().normalize();
   const nEnd = (options?.endNormal ?? upVec).clone().normalize();
-  const curve = buildWireCurve(startWorld, endWorld, nStart, nEnd, options?.obstacles);
+  const curve = buildWireCurve(startWorld, endWorld, nStart, nEnd, options?.obstacles, fast);
 
-  const tubeGeo = new THREE.TubeGeometry(curve, 52, 0.56, 8, false);
-  const pickTubeGeo = new THREE.TubeGeometry(curve, 24, 1.55, 6, false);
+  let tubeGeo = new THREE.TubeGeometry(curve, fast ? 18 : 48, 0.56, fast ? 6 : 8, false);
+  let pickTubeGeo = fast ? null : new THREE.TubeGeometry(curve, 22, 1.55, 6, false);
   const baseColor = new THREE.Color(colorHex);
   const wireMat = new THREE.MeshStandardMaterial({
     color: baseColor,
@@ -4565,29 +5098,18 @@ export function buildJumperWireMesh(
     emissive: new THREE.Color(0x000000),
     emissiveIntensity: 0,
   });
-  const pickMat = new THREE.MeshBasicMaterial({ visible: false });
 
   const tube = new THREE.Mesh(tubeGeo, wireMat);
   tube.castShadow = true;
-  const pickTube = new THREE.Mesh(pickTubeGeo, pickMat);
+  const pickTube = pickTubeGeo ? new THREE.Mesh(pickTubeGeo, assets.pickMat) : null;
   if (meta) {
     tube.userData.wireRef = meta;
-    pickTube.userData.wireRef = meta;
+    if (pickTube) pickTube.userData.wireRef = meta;
   }
-  wireGroup.add(tube, pickTube);
+  wireGroup.add(tube);
+  if (pickTube) wireGroup.add(pickTube);
 
-  const housingMat = new THREE.MeshStandardMaterial({ color: '#24272f', roughness: 0.5 });
-  const skirtMat = new THREE.MeshStandardMaterial({ color: '#14171f', roughness: 0.72 });
-  const pinMat = new THREE.MeshStandardMaterial({ color: '#d9d4ca', roughness: 0.3, metalness: 0.7 });
-  const lugMat = new THREE.MeshStandardMaterial({ color: '#e2bf6b', roughness: 0.25, metalness: 0.82 });
-  const housingGeo = new THREE.BoxGeometry(2.26, plugH, 2.26);
-  const collarGeo = new THREE.BoxGeometry(2.34, 1.35, 2.34);
-  const skirtGeo = new THREE.BoxGeometry(2.36, 0.4, 2.36);
-  const pinTipGeo = new THREE.BoxGeometry(0.55, 1.2, 0.55);
-  const padLugGeo = new THREE.BoxGeometry(1.3, 0.55, 1.4);
-  // Keep plug pick bounds narrower than 2.54mm pitch so neighbor empty pins are never blocked
-  const plugPickGeo = new THREE.BoxGeometry(2.26, plugH + 1.4, 2.26);
-
+  const plugGroups: THREE.Group[] = [];
   const ends: Array<{ pt: THREE.Vector3; normal: THREE.Vector3; end: 'from' | 'to'; pinKind: WireEndPinKind }> = [
     { pt: startWorld, normal: nStart, end: 'from', pinKind: options?.startKind ?? 'male' },
     { pt: endWorld, normal: nEnd, end: 'to', pinKind: options?.endKind ?? 'male' },
@@ -4598,23 +5120,23 @@ export function buildJumperWireMesh(
     plug.position.copy(pt);
     setQuaternionFromUnitVectorsSafe(plug.quaternion, upVec, normal);
 
-    const hMesh = new THREE.Mesh(housingGeo, housingMat);
+    const hMesh = new THREE.Mesh(assets.housingGeo, assets.housingMat);
     hMesh.position.y = plugH / 2 + (pinKind === 'pad' ? 0.25 : 0);
     hMesh.castShadow = true;
 
-    const cMesh = new THREE.Mesh(collarGeo, wireMat);
+    const cMesh = new THREE.Mesh(assets.collarGeo, wireMat);
     cMesh.position.y = plugH - 0.55 + (pinKind === 'pad' ? 0.25 : 0);
 
     const contactMesh =
       pinKind === 'female'
-        ? new THREE.Mesh(pinTipGeo, pinMat)
+        ? new THREE.Mesh(assets.pinTipGeo, assets.pinMat)
         : pinKind === 'pad'
-          ? new THREE.Mesh(padLugGeo, lugMat)
-          : new THREE.Mesh(skirtGeo, skirtMat);
+          ? new THREE.Mesh(assets.padLugGeo, assets.lugMat)
+          : new THREE.Mesh(assets.skirtGeo, assets.skirtMat);
     contactMesh.position.y =
       pinKind === 'female' ? -0.5 : pinKind === 'pad' ? 0.22 : 0.2;
 
-    const hitMesh = new THREE.Mesh(plugPickGeo, pickMat);
+    const hitMesh = new THREE.Mesh(assets.plugPickGeo, assets.pickMat);
     hitMesh.position.y = plugH / 2;
 
     if (meta) {
@@ -4632,7 +5154,11 @@ export function buildJumperWireMesh(
 
     plug.add(hMesh, cMesh, contactMesh, hitMesh);
     wireGroup.add(plug);
+    plugGroups.push(plug);
   }
+
+  const startPosRef = startWorld.clone();
+  const endPosRef = endWorld.clone();
 
   let highlighted = false;
   let signalLevel = 0;
@@ -4652,8 +5178,8 @@ export function buildJumperWireMesh(
   return {
     mesh: wireGroup,
     meta,
-    startPos: startWorld.clone(),
-    endPos: endWorld.clone(),
+    startPos: startPosRef,
+    endPos: endPosRef,
     setHighlighted: (active: boolean) => {
       if (highlighted === active) return;
       highlighted = active;
@@ -4665,21 +5191,47 @@ export function buildJumperWireMesh(
       signalLevel = clamped;
       syncEmissive();
     },
+    updateEndpoints: (
+      nextStart: THREE.Vector3,
+      nextEnd: THREE.Vector3,
+      nextStartNormal?: THREE.Vector3,
+      nextEndNormal?: THREE.Vector3,
+      obstacles?: WireObstacleBox[],
+      fastPreview = true,
+    ) => {
+      const ns = (nextStartNormal ?? upVec).clone().normalize();
+      const ne = (nextEndNormal ?? upVec).clone().normalize();
+      startPosRef.copy(nextStart);
+      endPosRef.copy(nextEnd);
+
+      plugGroups[0].position.copy(nextStart);
+      setQuaternionFromUnitVectorsSafe(plugGroups[0].quaternion, upVec, ns);
+      plugGroups[1].position.copy(nextEnd);
+      setQuaternionFromUnitVectorsSafe(plugGroups[1].quaternion, upVec, ne);
+
+      const nextCurve = buildWireCurve(nextStart, nextEnd, ns, ne, obstacles, fastPreview);
+      const nextTubeGeo = new THREE.TubeGeometry(
+        nextCurve,
+        fastPreview ? 18 : 48,
+        0.56,
+        fastPreview ? 6 : 8,
+        false,
+      );
+      tubeGeo.dispose();
+      tubeGeo = nextTubeGeo;
+      tube.geometry = nextTubeGeo;
+
+      if (!fastPreview && pickTube) {
+        const nextPickGeo = new THREE.TubeGeometry(nextCurve, 22, 1.55, 6, false);
+        pickTubeGeo?.dispose();
+        pickTubeGeo = nextPickGeo;
+        pickTube.geometry = nextPickGeo;
+      }
+    },
     dispose: () => {
       tubeGeo.dispose();
-      pickTubeGeo.dispose();
-      housingGeo.dispose();
-      collarGeo.dispose();
-      skirtGeo.dispose();
-      pinTipGeo.dispose();
-      padLugGeo.dispose();
-      plugPickGeo.dispose();
+      pickTubeGeo?.dispose();
       wireMat.dispose();
-      pickMat.dispose();
-      housingMat.dispose();
-      skirtMat.dispose();
-      pinMat.dispose();
-      lugMat.dispose();
     },
   };
 }

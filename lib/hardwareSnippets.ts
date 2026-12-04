@@ -963,6 +963,97 @@ export function describeComponentCallout(
         accentColor: '#2563EB',
       };
     }
+    case 'boost_converter': {
+      return {
+        badge: 'POWER · MT3608 5V BOOST',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'โมดูลเพิ่มแรงดัน 3.7V → 5V 2A จาก TP4056/18650 เพื่อเลี้ยง ESP32 VIN และเซอร์โว'
+            : '2A Step-Up DC-DC boost converter (3.7V Li-Ion → regulated 5V rail)',
+        codeHint: '// Hardware 3.7V -> 5V step-up power stage (no GPIO required)',
+        accentColor: '#1D4ED8',
+      };
+    }
+    case 'dc_power_12v': {
+      return {
+        badge: 'POWER · 12V 2A DC PSU',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'แหล่งจ่ายไฟหลัก 12V DC ต่อเข้า Buck Converter LM2596 หรือบอร์ดขับมอเตอร์ L298N'
+            : '12V 2A regulated DC power source feeding Buck regulators & motor drivers',
+        codeHint: '// 12V DC supply brick (wire +12V to LM2596 IN+ or L298N 12V)',
+        accentColor: '#D97706',
+      };
+    }
+    case 'level_shifter': {
+      const lv1 = g('lv1');
+      return {
+        badge: 'LOGIC · BSS138 3.3V↔5V',
+        title,
+        subtitle:
+          lv1 !== null
+            ? `แปลงสัญญาณ 5V ↔ 3.3V ช่อง 1 เชื่อมกับ D${lv1} (ป้องกันขา ESP32)`
+            : lang === 'th'
+              ? 'แปลงระดับสัญญาณสองทิศทาง 5V ↔ 3.3V ป้องกันขา GPIO จากเซนเซอร์ 5V'
+              : 'Bi-directional 5V <-> 3.3V MOSFET level shifter protecting ESP32 GPIOs',
+        codeHint:
+          lv1 !== null
+            ? `// 5V sensor signal safely level-shifted to 3.3V GPIO ${lv1}`
+            : '// Wire 5V signal -> HV1, LV1 -> ESP32 GPIO, HV->VIN, LV->3V3',
+        accentColor: '#B91C1C',
+      };
+    }
+    case 'capacitor_module': {
+      return {
+        badge: 'PROTECT · 470µF + 1N5819',
+        title,
+        subtitle:
+          lang === 'th'
+            ? 'คาปาซิเตอร์กรองไฟกระชาก 470µF และไดโอดกันไฟย้อน ป้องกัน ESP32 รีเซ็ตขณะปั๊ม/มอเตอร์ทำงาน'
+            : '470µF decoupling capacitor + 1N5819 Schottky flyback diode for inductive loads',
+        codeHint: '// Hardware brownout & back-EMF suppression stage (no GPIO required)',
+        accentColor: '#0F766E',
+      };
+    }
+    case 'dc_fan': {
+      const pin = g('in');
+      return {
+        badge: 'ACTUATOR · 40MM DC FAN',
+        title,
+        subtitle:
+          pin !== null
+            ? `DRIVE -> D${pin} (GPIO ${pin}) · สั่งเปิด/ปิดหรือควบคุมความเร็วรอบ PWM`
+            : lang === 'th'
+              ? 'พัดลม Brushless 5V · ต่อผ่านรีเลย์ ทรานซิสเตอร์ 2N2222 หรือ MOSFET'
+              : '5V 40mm cooling fan · drive via Relay, 2N2222 NPN, or IRLZ44N MOSFET',
+        codeHint:
+          pin !== null
+            ? `digitalWrite(${pin}, HIGH); // เปิดพัดลมระบายความร้อน`
+            : '// Wire DRIVE to Relay NO, NPN/MOSFET OUT, or PWM pin',
+        accentColor: '#EA580C',
+      };
+    }
+    case 'mq2_gas': {
+      const ao = g('ao');
+      const doPin = g('do');
+      return {
+        badge: 'SENSOR · MQ-2 GAS/SMOKE',
+        title,
+        subtitle:
+          ao !== null
+            ? `AO -> D${ao} (ADC)${doPin !== null ? ` · DO -> D${doPin}` : ''}`
+            : lang === 'th'
+              ? 'เซนเซอร์ตรวจจับแก๊สไวไฟ/ควัน · ต่อ AO เข้าขา ADC (เช่น D32)'
+              : 'Combustible gas & smoke detector · wire AO to ADC pin (e.g. D32)',
+        codeHint:
+          ao !== null
+            ? `int gasVal = analogRead(${ao}); // อ่านค่าความเข้มข้นแก๊ส/ควัน`
+            : '// Wire AO to ESP32 ADC pin (D32-D39) to read smoke/LPG level',
+        accentColor: '#1D4ED8',
+      };
+    }
   }
 }
 
@@ -1512,6 +1603,77 @@ export function buildComponentQuickSnippet(
         isWired: true,
         varDecl: '// LM2596 5V 3A Step-Down Buck Converter',
         snippet: '// LM2596 supplies regulated 5V in hardware.',
+      };
+    }
+    case 'boost_converter': {
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: '3.7→5V',
+        isWired: true,
+        varDecl: '// MT3608 5V 2A Step-Up Boost Converter',
+        snippet: '// MT3608 boosts 3.7V Li-Ion output to regulated 5V in hardware.',
+      };
+    }
+    case 'dc_power_12v': {
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: '12V PSU',
+        isWired: true,
+        varDecl: '// 12V 2A Regulated DC Power Supply',
+        snippet: '// 12V DC supply powers Buck converter & motor driver rails in hardware.',
+      };
+    }
+    case 'level_shifter': {
+      const lv1 = g('lv1');
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: lv1 !== null ? `3.3V↔5V D${lv1}` : '3.3V↔5V',
+        isWired: lv1 !== null,
+        varDecl: '// BSS138 4-Ch Bi-Directional 3.3V <-> 5V Level Shifter',
+        snippet: '// Hardware BSS138 MOSFETs shift 5V sensor logic safely to 3.3V ESP32 GPIOs.',
+      };
+    }
+    case 'capacitor_module': {
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: '470µF+Diode',
+        isWired: true,
+        varDecl: '// 470uF Bulk Decoupling Cap + 1N5819 Flyback Diode',
+        snippet: '// Hardware power-rail decoupling & flyback surge suppression.',
+      };
+    }
+    case 'dc_fan': {
+      const p = g('in');
+      const pin = p ?? 26;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: p !== null ? `D${p}` : 'unwired',
+        isWired: p !== null,
+        varDecl: `const int FAN_PIN = ${pin};`,
+        snippet: `// ${comp.label} (GPIO ${pin})\nconst int FAN_PIN = ${pin};\n// In setup(): pinMode(FAN_PIN, OUTPUT);\n// In loop():  digitalWrite(FAN_PIN, HIGH); // or analogWrite(FAN_PIN, 180);`,
+      };
+    }
+    case 'mq2_gas': {
+      const ao = g('ao');
+      const pin = ao ?? 32;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: ao !== null ? `D${ao}` : 'unwired',
+        isWired: ao !== null,
+        varDecl: `const int MQ2_AO_PIN = ${pin};`,
+        snippet: `// ${comp.label} (ADC D${pin})\nconst int MQ2_AO_PIN = ${pin};\n// In loop(): int gasAdc = analogRead(MQ2_AO_PIN);`,
       };
     }
   }
