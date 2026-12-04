@@ -9,7 +9,7 @@ import {
   findPinByLabel,
 } from './esp32Pinout';
 import type { Esp32SubpartId } from './hardwareSnippets';
-import { buildMcuBoardVisual, isMcuBoardType } from './boardModels';
+import { BoardSubpartHandle, buildMcuBoardVisual, isMcuBoardType } from './boardModels';
 import { OledCommand, PlacedComponent, WireEndpointRef } from './types';
 
 // ---------------------------------------------------------------------------
@@ -987,6 +987,7 @@ export function buildEsp32BoardGroup(): Esp32BoardHandles {
 export interface ComponentVisualHandle {
   group: THREE.Group;
   pinOffsets: Record<string, THREE.Vector3>;
+  subparts?: Record<string, BoardSubpartHandle>;
   updateVisual: (params: {
     digitalVal?: number;
     pwmDuty?: number;

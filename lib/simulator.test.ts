@@ -17,6 +17,10 @@ import {
 } from './esp32Pinout';
 import { buildMcuBoardVisual, isMcuBoardType } from './boardModels';
 import {
+  buildSmartInsertForBoardSubpart,
+  describeBoardSubpartCallout,
+} from './boardSubpartCatalog';
+import {
   clampEnclosureConfigToHardware,
   compute3DSpatialSensorReadings,
   computeRequiredInnerHeightMm,
@@ -1129,6 +1133,59 @@ test('all 11 new Raspberry Pi / Arduino / ESP32-S3 / C3 / STM32 / micro:bit 3D b
     assert.ok(COMPONENT_CATALOG[t].descEn.length > 8, `Missing descEn on ${t}`);
   }
 });
+
+test('all 11 MCU/SBC boards expose ESP32-grade liftable subparts, bare-PCB guards, and TH/EN subpart callouts', () => {
+  const mcuTypes = (Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>).filter(
+    (k) => COMPONENT_CATALOG[k].category === 'mcu',
+  );
+  let totalSubparts = 0;
+
+  for (const type of mcuTypes) {
+    const placed: PlacedComponent = {
+      id: `detail-${type}`,
+      type,
+      label: COMPONENT_CATALOG[type].nameEn,
+      xMm: 0,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    };
+    const visual = buildMcuBoardVisual(placed);
+    const subKeys = Object.keys(visual.subparts);
+    totalSubparts += subKeys.length;
+    assert.ok(
+      subKeys.length >= 13,
+      `${type} should have >= 13 liftable ESP32-grade subparts, found ${subKeys.length}`,
+    );
+
+    // Ensure bare PCB mesh is tagged isBarePcb so hovering empty PCB never leaks false subparts
+    let hasBarePcbMesh = false;
+    visual.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && obj.userData?.isBarePcb === true) {
+        hasBarePcbMesh = true;
+      }
+    });
+    assert.equal(hasBarePcbMesh, true, `${type} must tag its PCB substrate with userData.isBarePcb = true`);
+
+    for (const key of subKeys) {
+      const sub = visual.subparts[key];
+      assert.equal(sub.group.userData.compSubpartKey, key);
+      const th = describeBoardSubpartCallout(type, key, 'th');
+      const en = describeBoardSubpartCallout(type, key, 'en');
+      assert.ok(th.title.length > 4 && th.subtitle.length > 10, `Missing TH copy for ${type}:${key}`);
+      assert.ok(en.title.length > 4 && en.subtitle.length > 10, `Missing EN copy for ${type}:${key}`);
+      assert.ok(!th.badge.startsWith('SUBPART ·'), `Unregistered generic fallback for ${type}:${key}`);
+      const ins = buildSmartInsertForBoardSubpart(type, key);
+      assert.ok(ins.cursorSnippet.length > 5);
+    }
+
+    visual.dispose();
+  }
+
+  assert.ok(totalSubparts >= 180, `Expected >= 180 total liftable subparts across 11 boards, got ${totalSubparts}`);
+});
+
 
 
 

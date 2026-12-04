@@ -17,6 +17,11 @@ import {
   JumperWireMeta,
   setModelMaxAnisotropy,
 } from '@/lib/esp32Model';
+import { isMcuBoardType } from '@/lib/boardModels';
+import {
+  buildSmartInsertForBoardSubpart,
+  describeBoardSubpartCallout,
+} from '@/lib/boardSubpartCatalog';
 import { CadOutlinePass } from '@/lib/cadOutlinePass';
 import {
   buildEnclosureGeometries,
@@ -632,8 +637,10 @@ export default function Workbench3D({
     let hoveredCompId: string | null = null;
     let hoveredIsEsp32 = false;
     let hoveredSubpartId: Esp32SubpartId | null = null;
+    let hoveredCompSubpart: { compId: string; subpartKey: string } | null = null;
     const hoverLifts = new Map<string, number>();
     const subpartLifts = new Map<string, number>();
+    const compSubpartLifts = new Map<string, number>();
     const pressedKeys = new Set<string>();
 
     let frameId = 0;
@@ -891,11 +898,19 @@ export default function Workbench3D({
         applyBoardTransform(esp32Handles.group, st.boardPose);
       }
 
-      // Smooth selective hover lift for ONLY the hovered external hardware component
+      // Smooth selective hover lift for external hardware components (MCU boards lift individual subparts instead!)
       let liftAnimating = false;
+      const boardSubpartsAllowed =
+        !isPrintBed &&
+        (st.interactionTool !== 'wire' || st.inspectSubparts) &&
+        !dragSession &&
+        !wireDragSession;
+
       for (const [id, { handle, comp }] of compHandlesMap.entries()) {
+        const isBoard = isMcuBoardType(comp.type);
         const shouldLift =
           !isPrintBed &&
+          !isBoard &&
           (hoveredCompId === id || st.highlightedCompId === id) &&
           !dragSession &&
           !wireDragSession;
@@ -908,6 +923,27 @@ export default function Workbench3D({
         applyCompTransform(handle.group, comp, nextLift);
         if (Math.abs(nextLift - targetLift) > 0.025) {
           liftAnimating = true;
+        }
+
+        // Smooth selective micro-lift for ALL individual sub-parts on every MCU / Raspberry Pi board
+        if (handle.subparts) {
+          for (const sub of Object.values(handle.subparts)) {
+            const liftKey = `${id}:${sub.key}`;
+            const isHoveredSub =
+              boardSubpartsAllowed &&
+              hoveredCompSubpart?.compId === id &&
+              hoveredCompSubpart?.subpartKey === sub.key;
+            const targetSubLift = isHoveredSub ? 2.8 : 0;
+            const curSubLift = compSubpartLifts.get(liftKey) ?? 0;
+            const nextSubLift = isSoftwareGl
+              ? targetSubLift
+              : THREE.MathUtils.damp(curSubLift, targetSubLift, 14, dt);
+            compSubpartLifts.set(liftKey, nextSubLift);
+            sub.group.position.y = sub.baseY + nextSubLift;
+            if (Math.abs(nextSubLift - targetSubLift) > 0.025) {
+              liftAnimating = true;
+            }
+          }
         }
       }
 
@@ -1634,10 +1670,15 @@ export default function Workbench3D({
     };
 
     const clearHoverInspection = () => {
-      const hadHover = hoveredCompId !== null || hoveredIsEsp32 || hoveredSubpartId !== null;
+      const hadHover =
+        hoveredCompId !== null ||
+        hoveredIsEsp32 ||
+        hoveredSubpartId !== null ||
+        hoveredCompSubpart !== null;
       hoveredCompId = null;
       hoveredIsEsp32 = false;
       hoveredSubpartId = null;
+      hoveredCompSubpart = null;
       if (hoverStateRef.current.calloutKey !== null) {
         hoverStateRef.current.calloutKey = null;
         setHoverCallout(null);
@@ -1842,6 +1883,37 @@ export default function Workbench3D({
           cur = cur.parent;
         }
         // Hit any non-subpart structural mesh (pin strip / bare board) -> stop cleanly
+        return null;
+      }
+      return null;
+    };
+
+    const pickCompSubpartAtPointer = (): { compId: string; subpartKey: string } | null => {
+      const st = liveStateRef.current;
+      if (st.interactionTool === 'wire' && !st.inspectSubparts) return null;
+      const boardGroups: THREE.Object3D[] = [];
+      for (const { handle } of compHandlesMap.values()) {
+        if (handle.subparts && Object.keys(handle.subparts).length > 0) {
+          boardGroups.push(handle.group);
+        }
+      }
+      if (boardGroups.length === 0) return null;
+      const hits = raycaster.intersectObjects(boardGroups, true);
+      for (const h of hits) {
+        if ((h.object as THREE.Sprite).isSprite) continue;
+        if (h.object.userData?.compPinKey) continue;
+        // Bare PCB hit stops cleanly -> zero false subpart popup leaks on any board!
+        if (h.object.userData?.isBarePcb) return null;
+        let cur: THREE.Object3D | null = h.object;
+        while (cur) {
+          if (cur.userData?.compSubpartKey && cur.userData?.compId) {
+            return {
+              compId: cur.userData.compId as string,
+              subpartKey: cur.userData.compSubpartKey as string,
+            };
+          }
+          cur = cur.parent;
+        }
         return null;
       }
       return null;
@@ -2245,10 +2317,15 @@ export default function Workbench3D({
         if (pinHit) {
           hoverRing.position.set(pinHit.localPos.x, pinHit.localPos.y + 2.2, pinHit.localPos.z);
           hoverRing.visible = true;
-          const hadLift = hoveredCompId !== null || hoveredIsEsp32 || hoveredSubpartId !== null;
+          const hadLift =
+            hoveredCompId !== null ||
+            hoveredIsEsp32 ||
+            hoveredSubpartId !== null ||
+            hoveredCompSubpart !== null;
           hoveredCompId = null;
           hoveredIsEsp32 = false;
           hoveredSubpartId = null;
+          hoveredCompSubpart = null;
 
           let info: HoverCalloutInfo | null = null;
           let key = '';
@@ -2295,10 +2372,15 @@ export default function Workbench3D({
         // 2. Wire hover
         const wireHit = pickWireAtPointer();
         if (wireHit) {
-          const hadLift = hoveredCompId !== null || hoveredIsEsp32 || hoveredSubpartId !== null;
+          const hadLift =
+            hoveredCompId !== null ||
+            hoveredIsEsp32 ||
+            hoveredSubpartId !== null ||
+            hoveredCompSubpart !== null;
           hoveredCompId = null;
           hoveredIsEsp32 = false;
           hoveredSubpartId = null;
+          hoveredCompSubpart = null;
           const eps = getWireMetaEndpoints(wireHit.wire);
           const wh = wireHandles.find((w) =>
             wireHit.wire.kind === 'pinMap'
@@ -2327,10 +2409,14 @@ export default function Workbench3D({
           const sub = esp32Handles.subparts[subpartHit];
           if (sub) {
             const changed =
-              hoveredSubpartId !== subpartHit || hoveredCompId !== null || hoveredIsEsp32;
+              hoveredSubpartId !== subpartHit ||
+              hoveredCompId !== null ||
+              hoveredIsEsp32 ||
+              hoveredCompSubpart !== null;
             hoveredSubpartId = subpartHit;
             hoveredCompId = null;
             hoveredIsEsp32 = false;
+            hoveredCompSubpart = null;
             scene.updateMatrixWorld(true);
             sub.group.getWorldPosition(_tmpVecC);
             _tmpVecC.y += sub.anchorHeight + 2.4;
@@ -2350,18 +2436,58 @@ export default function Workbench3D({
           }
         }
 
+        // 3b. Liftable sub-part inspection on ALL 11 MCU & Raspberry Pi boards!
+        const boardSubHit = pickCompSubpartAtPointer();
+        if (boardSubHit) {
+          const comp = st.components.find((c) => c.id === boardSubHit.compId);
+          const entry = compHandlesMap.get(boardSubHit.compId);
+          const sub = entry?.handle.subparts?.[boardSubHit.subpartKey];
+          if (comp && sub) {
+            const changed =
+              hoveredCompSubpart?.compId !== boardSubHit.compId ||
+              hoveredCompSubpart?.subpartKey !== boardSubHit.subpartKey ||
+              hoveredSubpartId !== null ||
+              hoveredCompId !== null ||
+              hoveredIsEsp32;
+            hoveredCompSubpart = boardSubHit;
+            hoveredSubpartId = null;
+            hoveredCompId = null;
+            hoveredIsEsp32 = false;
+            scene.updateMatrixWorld(true);
+            sub.group.getWorldPosition(_tmpVecC);
+            _tmpVecC.y += sub.anchorHeight + 2.4;
+            const info = describeBoardSubpartCallout(comp.type, boardSubHit.subpartKey, st.lang);
+            const projected = projectCallout(
+              `boardsub:${comp.id}:${boardSubHit.subpartKey}`,
+              _tmpVecC,
+              info,
+              rect.width,
+              rect.height,
+            );
+            hoverStateRef.current.calloutKey = projected?.key ?? null;
+            setHoverCallout(projected);
+            setHoverUi(null, 'pointer');
+            if (changed) requestRender();
+            return;
+          }
+        }
+
         // 4. Hardware component hover -> selective 3D lift + SVG leader-line callout
-        // (Bare ESP32 PCB hover intentionally shows NO annoying board popup — specs live in Board Specs button & Inspector)
+        // (Bare PCB hover on ESP32 and all 11 MCU/Pi boards intentionally stays quiet so inspecting subparts is effortless!)
         const hwHit = pickHardwareAtPointer();
         if (hwHit?.kind === 'comp') {
           const comp = st.components.find((c) => c.id === hwHit.id);
           const entry = compHandlesMap.get(hwHit.id);
-          if (comp && entry) {
+          if (comp && entry && !isMcuBoardType(comp.type)) {
             const changed =
-              hoveredCompId !== comp.id || hoveredIsEsp32 || hoveredSubpartId !== null;
+              hoveredCompId !== comp.id ||
+              hoveredIsEsp32 ||
+              hoveredSubpartId !== null ||
+              hoveredCompSubpart !== null;
             hoveredCompId = comp.id;
             hoveredIsEsp32 = false;
             hoveredSubpartId = null;
+            hoveredCompSubpart = null;
             const spec = COMPONENT_CATALOG[comp.type];
             const effH = comp.standVertical ? spec.footprintMm.length : spec.footprintMm.height;
             _tmpVecC.set(
@@ -2496,6 +2622,29 @@ export default function Workbench3D({
               canDelete: false,
             });
             return;
+          }
+
+          const boardSubHit = pickCompSubpartAtPointer();
+          if (boardSubHit) {
+            const comp = st.components.find((c) => c.id === boardSubHit.compId);
+            if (comp) {
+              const info = describeBoardSubpartCallout(comp.type, boardSubHit.subpartKey, st.lang);
+              const smartSpec = buildSmartInsertForBoardSubpart(comp.type, boardSubHit.subpartKey);
+              setHoverCallout(null);
+              setContextMenu({
+                x: menuX,
+                y: menuY,
+                badge: info.badge,
+                title: info.title,
+                subtitle: info.subtitle,
+                accentColor: info.accentColor,
+                smartSpec,
+                cursorSnippet: smartSpec.cursorSnippet,
+                selectionTarget: { kind: 'comp', id: comp.id },
+                canDelete: true,
+              });
+              return;
+            }
           }
 
           const hwHit = pickHardwareAtPointer();
