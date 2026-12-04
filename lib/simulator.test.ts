@@ -4,6 +4,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as THREE from 'three';
 import { createSimulatorRuntime, stepSimulation } from './simulatorEngine';
+import { verifySketchInBrowser } from './clientCompileCheck';
+import {
+  auditCircuitWiring,
+  buildCircuitNetlist,
+  checkComponentPower,
+  ESP32_INPUT_ONLY_GPIOS,
+  exportWokwiDiagramJson,
+  getComponentSimulationSupport,
+  getConnectedEsp32Gpio,
+  isButtonSubpart,
+  shouldHoverLiftComponent,
+} from './circuitNetlist';
 import {
   GLB_CATALOG,
   GLB_CATEGORY_COUNTS,
@@ -1451,7 +1463,7 @@ test('realistic pump hydraulics, Torricelli drain law, overflow flag, overhead m
     yMm: 0,
     rotationDeg: 0,
     rotXDeg: 180,
-    pinMap: { in: 'D26' },
+    pinMap: { vcc: 'VIN', in: 'D26', gnd: 'GND' },
   };
   const tank: PlacedComponent = {
     id: 'tank-phys',
@@ -2167,4 +2179,232 @@ test('6 newly added interactive MCU boards + cad_glb items build visuals, avoid 
   built.baseGeometry.dispose();
   built.lidGeometry.dispose();
   built.mountsGeometry.dispose();
+});
+
+test('canonical netlist enforces DHT22 NaN when unpowered/unwired, blocks ESP32 GPIO 34/35/36/39 output, checks pump/button power, exports Wokwi JSON, and disables button hover-lift', () => {
+  const dhtCode = `
+    #include <DHT.h>
+    DHT dht(27, DHT22);
+    void setup() { Serial.begin(115200); dht.begin(); }
+    void loop() {
+      float t = dht.readTemperature();
+      float h = dht.readHumidity();
+      if (isnan(t) || isnan(h)) {
+        Serial.println("DHT_ERR=" + String(t));
+      } else {
+        Serial.println("DHT_OK=" + String(t, 1) + "/" + String(h, 0));
+      }
+      delay(200);
+    }
+  `;
+
+  // 1a. DHT22 missing VCC must return NaN (isnan === true), NEVER 0°C / 0%
+  const dhtNoVcc: PlacedComponent = {
+    id: 'dht-no-vcc',
+    type: 'dht22',
+    label: 'DHT22 No VCC',
+    xMm: 30,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: { data: 'D27', gnd: 'GND' },
+  };
+  const rtNoVcc = createSimulatorRuntime(dhtCode, [dhtNoVcc], { ...defaultEnv, temperatureC: 29.4, humidityPct: 68 });
+  const sNoVcc = stepSimulation(rtNoVcc, 120);
+  assert.ok(
+    sNoVcc.serialLogs.some((l) => l.text === 'DHT_ERR=nan'),
+    `Expected DHT22 without VCC to print DHT_ERR=nan, got: ${sNoVcc.serialLogs.map((l) => l.text).join(', ')}`,
+  );
+  assert.ok((sNoVcc.hardwareWarnings?.length ?? 0) > 0, 'Expected hardware warning for unpowered DHT22');
+
+  // 1b. DHT22 missing GND must return NaN
+  const dhtNoGnd: PlacedComponent = {
+    ...dhtNoVcc,
+    id: 'dht-no-gnd',
+    pinMap: { vcc: '3V3', data: 'D27' },
+  };
+  const rtNoGnd = createSimulatorRuntime(dhtCode, [dhtNoGnd], defaultEnv);
+  const sNoGnd = stepSimulation(rtNoGnd, 120);
+  assert.ok(sNoGnd.serialLogs.some((l) => l.text === 'DHT_ERR=nan'), 'DHT22 without GND must return NaN');
+
+  // 1c. DHT22 missing DATA wire must return NaN
+  const dhtNoData: PlacedComponent = {
+    ...dhtNoVcc,
+    id: 'dht-no-data',
+    pinMap: { vcc: '3V3', gnd: 'GND' },
+  };
+  const rtNoData = createSimulatorRuntime(dhtCode, [dhtNoData], defaultEnv);
+  const sNoData = stepSimulation(rtNoData, 120);
+  assert.ok(sNoData.serialLogs.some((l) => l.text === 'DHT_ERR=nan'), 'DHT22 without DATA must return NaN');
+
+  // 1d. DHT22 wired to ESP32 input-only GPIO34 must return NaN
+  const dhtInputOnlyCode = dhtCode.replace('DHT dht(27, DHT22);', 'DHT dht(34, DHT22);');
+  const dhtOn34: PlacedComponent = {
+    ...dhtNoVcc,
+    id: 'dht-on-34',
+    pinMap: { vcc: '3V3', data: 'D34', gnd: 'GND' },
+  };
+  const rtOn34 = createSimulatorRuntime(dhtInputOnlyCode, [dhtOn34], defaultEnv);
+  const sOn34 = stepSimulation(rtOn34, 120);
+  assert.ok(sOn34.serialLogs.some((l) => l.text === 'DHT_ERR=nan'), 'DHT22 on input-only GPIO34 must return NaN');
+
+  // 1e. Properly wired DHT22 (VCC + GND + bidirectional D27) returns real temperature & humidity
+  const dhtOk: PlacedComponent = {
+    ...dhtNoVcc,
+    id: 'dht-ok',
+    pinMap: { vcc: '3V3', data: 'D27', gnd: 'GND' },
+  };
+  const rtOk = createSimulatorRuntime(dhtCode, [dhtOk], { ...defaultEnv, temperatureC: 29.4, humidityPct: 68 });
+  const sOk = stepSimulation(rtOk, 120);
+  assert.ok(
+    sOk.serialLogs.some((l) => l.text === 'DHT_OK=29.4/68'),
+    `Expected properly wired DHT22 to print DHT_OK=29.4/68, got: ${sOk.serialLogs.map((l) => l.text).join(', ')}`,
+  );
+
+  // 2. ESP32 input-only GPIOs (34, 35, 36, 39) MUST refuse OUTPUT/HIGH/PWM/INPUT_PULLUP
+  const badOutputCode = `
+    void setup() {
+      pinMode(34, OUTPUT);
+      pinMode(35, INPUT_PULLUP);
+      pinMode(36, OUTPUT);
+      pinMode(39, OUTPUT);
+      digitalWrite(34, HIGH);
+      analogWrite(36, 200);
+      ledcAttachPin(39, 0);
+      ledcWrite(0, 180);
+    }
+    void loop() { delay(100); }
+  `;
+  const rtBadIo = createSimulatorRuntime(badOutputCode, [], defaultEnv);
+  const sBadIo = stepSimulation(rtBadIo, 120);
+  for (const gpio of [34, 35, 36, 39]) {
+    assert.ok(ESP32_INPUT_ONLY_GPIOS.has(gpio));
+    assert.equal(sBadIo.pins[gpio].digital, 0, `ESP32 GPIO${gpio} must NEVER drive HIGH`);
+    assert.equal(sBadIo.pins[gpio].pwmDuty, 0, `ESP32 GPIO${gpio} must NEVER output PWM`);
+    assert.equal(sBadIo.pins[gpio].mode, 'INPUT', `ESP32 GPIO${gpio} must remain INPUT`);
+  }
+  assert.ok(
+    (sBadIo.hardwareWarnings?.length ?? 0) >= 4,
+    `Expected clear hardwareWarnings for GPIO 34/35/36/39 misuse, got ${sBadIo.hardwareWarnings?.length}`,
+  );
+
+  // 3. Unpowered water pump (missing VCC & GND) must NOT pump water
+  const unpoweredPump: PlacedComponent = {
+    id: 'pump-nopwr',
+    type: 'water_pump',
+    label: 'Unpowered Pump',
+    xMm: 18,
+    zMm: -27,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: { in: 'D26' },
+  };
+  const tank: PlacedComponent = {
+    id: 'tank-nopwr',
+    type: 'prop_water_tank',
+    label: 'Tank',
+    xMm: 18,
+    zMm: 12,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+  const rtNoPwrPump = createSimulatorRuntime(
+    'void setup(){ pinMode(26, OUTPUT); digitalWrite(26, HIGH); } void loop(){ delay(100); }',
+    [unpoweredPump, tank],
+    { ...defaultEnv, waterLevelPct: 25 },
+  );
+  const sNoPwrPump = stepSimulation(rtNoPwrPump, 800);
+  assert.equal(sNoPwrPump.waterLevelPct, 25, 'Unpowered water pump must not fill tank');
+
+  // 4. All starter presets pass canonical netlist audit with 0 wiring errors
+  for (const preset of STARTER_PRESETS) {
+    const net = buildCircuitNetlist(true, preset.components, preset.extraWires ?? []);
+    const audit = auditCircuitWiring(net);
+    assert.equal(
+      audit.length,
+      0,
+      `Preset ${preset.id} has unexpected wiring audit errors: ${audit.map((a) => a.messageEn).join('; ')}`,
+    );
+  }
+
+  // 5. Honest Simulation Support Matrix classification
+  assert.equal(getComponentSimulationSupport({ type: 'dht22' }).tier, 'live_sim');
+  assert.equal(getComponentSimulationSupport({ type: 'buck_converter' }).tier, 'power_passive');
+  assert.equal(getComponentSimulationSupport({ type: 'cad_glb', cadAssetId: 'r-0201-0603metric' }).tier, 'visual_cad_only');
+  assert.equal(getComponentSimulationSupport({ type: 'rpi_5' }).tier, 'visual_cad_only');
+
+  // 6. Wokwi diagram.json export produces valid JSON with parts & connections
+  const wokwiRaw = exportWokwiDiagramJson(true, [dhtOk], []);
+  const wokwiObj = JSON.parse(wokwiRaw);
+  assert.equal(wokwiObj.editor, 'wokwi');
+  assert.ok(wokwiObj.parts.some((p: any) => p.type === 'board-esp32-devkit-c-v4'));
+  assert.ok(wokwiObj.parts.some((p: any) => p.type === 'wokwi-dht22' && p.id === 'dht-ok'));
+  assert.ok(wokwiObj.connections.length >= 3);
+
+  // 7. Button hover-lift guard disables lifting for ALL buttons while preserving non-button parts
+  for (const btnSub of ['en_btn', 'boot_btn', 'btn_reset', 'btn_boot', 'btn_bootsel', 'btn_rst', 'btn_a', 'btn_b', 'pwr_btn']) {
+    assert.equal(isButtonSubpart(btnSub), true, `Button subpart "${btnSub}" must NOT hover-lift`);
+  }
+  for (const nonBtnSub of ['wroom', 'usb_port', 'cp2102', 'ams1117', 'pwr_led', 'gpio2_led']) {
+    assert.equal(isButtonSubpart(nonBtnSub), false, `Non-button subpart "${nonBtnSub}" should still lift`);
+  }
+  assert.equal(shouldHoverLiftComponent({ type: 'button' }), false, 'Standalone button must NOT hover-lift');
+  assert.equal(shouldHoverLiftComponent({ type: 'breadboard' }), false, 'Breadboard must NOT hover-lift');
+  assert.equal(shouldHoverLiftComponent({ type: 'rpi_5' }), false, 'MCU/SBC board must NOT hover-lift');
+  assert.equal(shouldHoverLiftComponent({ type: 'dht22' }), true, 'DHT22 sensor should hover-lift normally');
+
+  // 8. Canonical netlist checkComponentPower & getConnectedEsp32Gpio work identically
+  const netOk = buildCircuitNetlist(true, [dhtOk], []);
+  assert.equal(checkComponentPower(netOk, 'dht-ok').powered, true);
+  assert.equal(getConnectedEsp32Gpio(netOk, 'dht-ok', 'data'), 27);
+});
+
+test('verifySketchInBrowser validates braces, semicolons, setup/loop, ESP32 pins, and all starter presets cleanly', () => {
+  // 1. All 8 starter presets pass with 0 errors
+  for (const preset of STARTER_PRESETS) {
+    const res = verifySketchInBrowser(preset.code, 'esp32_devkit_v1');
+    const errs = res.diagnostics.filter((d) => d.severity === 'error');
+    assert.equal(res.compilerEngine, 'browser-checker');
+    assert.equal(
+      res.ok,
+      true,
+      `Preset ${preset.id} failed browser check: ${errs.map((e) => `L${e.line}:${e.message}`).join('; ')}`,
+    );
+  }
+
+  // 2. Unbalanced brace / parenthesis detected with accurate line numbers
+  const badBrace = verifySketchInBrowser('void setup() {\n  pinMode(2, OUTPUT);\nvoid loop() {\n}\n');
+  assert.equal(badBrace.ok, false);
+  assert.ok(badBrace.diagnostics.some((d) => d.severity === 'error' && /Unclosed '\{'/.test(d.message)));
+
+  const badParen = verifySketchInBrowser('void setup() {\n  pinMode(2, OUTPUT;\n}\nvoid loop() {}\n');
+  assert.equal(badParen.ok, false);
+  assert.ok(badParen.diagnostics.some((d) => d.severity === 'error' && d.line === 2));
+
+  // 3. Missing semicolon detected at exact line
+  const badSemi = verifySketchInBrowser('void setup() {\n  pinMode(2, OUTPUT)\n}\nvoid loop() {}\n');
+  assert.equal(badSemi.ok, false);
+  assert.ok(badSemi.diagnostics.some((d) => d.severity === 'error' && d.line === 2 && /Expected ';'/.test(d.message)));
+
+  // 4. Missing setup() / loop() flagged
+  const noEntry = verifySketchInBrowser('int x = 1;\n');
+  assert.equal(noEntry.ok, false);
+  assert.ok(noEntry.diagnostics.some((d) => /void setup\(\)/.test(d.message)));
+  assert.ok(noEntry.diagnostics.some((d) => /void loop\(\)/.test(d.message)));
+
+  // 5. Braces/semicolons inside comments and strings do not false-trigger
+  const withStrings = verifySketchInBrowser(
+    'void setup() {\n  // unmatched { ( [ no semicolon\n  Serial.println("unclosed { ( no semi");\n}\nvoid loop() {}\n',
+  );
+  assert.equal(withStrings.ok, true);
+
+  // 6. ESP32 GPIO34 input-only warning + unsupported header simulator warning
+  const warnSketch = verifySketchInBrowser(
+    '#include <CustomRadioLib.h>\nvoid setup() {\n  pinMode(34, OUTPUT);\n}\nvoid loop() {\n  digitalWrite(34, HIGH);\n}\n',
+    'esp32_devkit_v1',
+  );
+  assert.equal(warnSketch.ok, true);
+  assert.ok(warnSketch.diagnostics.some((d) => d.severity === 'warning' && /CustomRadioLib\.h/.test(d.message)));
+  assert.ok(warnSketch.diagnostics.some((d) => d.severity === 'warning' && /GPIO34 is INPUT-ONLY/.test(d.message)));
 });

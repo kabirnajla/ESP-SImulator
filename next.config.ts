@@ -2,6 +2,8 @@ import type { NextConfig } from 'next';
 import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 
 export default function nextConfig(phase: string): NextConfig {
+  const isStaticExport = process.env.STATIC_EXPORT === 'true';
+
   return {
     distDir: phase === PHASE_DEVELOPMENT_SERVER ? 'node_modules/.cache/next-dev' : '.next',
     reactStrictMode: true,
@@ -11,8 +13,9 @@ export default function nextConfig(phase: string): NextConfig {
     typescript: {
       ignoreBuildErrors: false,
     },
-    // Allow access to remote image placeholder.
+    // Allow access to remote image placeholder and static export compatibility.
     images: {
+      unoptimized: true,
       remotePatterns: [
         {
           protocol: 'https',
@@ -22,7 +25,7 @@ export default function nextConfig(phase: string): NextConfig {
         },
       ],
     },
-    output: 'standalone',
+    output: isStaticExport ? 'export' : 'standalone',
     transpilePackages: ['motion'],
     webpack: (config, { dev }) => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

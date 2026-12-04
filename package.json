@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "rm -rf node_modules/.cache/next-dev && next dev -p 3000 -H 0.0.0.0",
     "build": "NODE_ENV=production next build",
+    "build:static": "node scripts/build-static.mjs",
     "start": "next start",
     "lint": "eslint .",
     "clean": "next clean"

@@ -11,8 +11,15 @@ import {
   getEffectiveRotXDeg,
   getEffectiveRotZDeg,
   getRotatedUpNormal,
-  resolveEffectiveGpio,
 } from './layoutPhysics';
+import {
+  auditCircuitWiring,
+  buildCircuitNetlist,
+  checkComponentPower,
+  CircuitNetlist,
+  ESP32_INPUT_ONLY_GPIOS,
+  getConnectedEsp32Gpio,
+} from './circuitNetlist';
 
 // ---------------------------------------------------------------------------
 // Safe Pure-TypeScript Arduino / ESP32 C++ Subset Interpreter
@@ -701,7 +708,19 @@ export interface SimulatorRuntime {
   error: string | null;
   components: PlacedComponent[];
   extraWires: WireConnection[];
+  boardPresent: boolean;
+  netlist: CircuitNetlist;
+  hardwareWarnings: string[];
   envInputs: EnvironmentInputs;
+}
+
+function addRuntimeWarning(runtime: SimulatorRuntime, msg: string): void {
+  if (!runtime.hardwareWarnings.includes(msg)) {
+    runtime.hardwareWarnings.push(msg);
+    if (runtime.hardwareWarnings.length > 30) {
+      runtime.hardwareWarnings.shift();
+    }
+  }
 }
 
 const CONSTANTS: Record<string, number> = {
@@ -751,6 +770,7 @@ export function createInitialSimulationState(): SimulationState {
     pumpFlowLph: 0,
     tankOverflow: false,
     error: null,
+    hardwareWarnings: [],
   };
 }
 
@@ -759,9 +779,12 @@ export function createSimulatorRuntime(
   components: PlacedComponent[],
   envInputs: EnvironmentInputs,
   extraWires: WireConnection[] = [],
+  boardPresent = true,
 ): SimulatorRuntime {
   const tokens = tokenize(code);
   const ast = new Parser(tokens).parseProgram();
+  const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
+  const initialWarnings = auditCircuitWiring(netlist).map((w) => w.messageEn);
 
   const runtime: SimulatorRuntime = {
     ast,
@@ -806,13 +829,16 @@ export function createSimulatorRuntime(
     error: null,
     components,
     extraWires,
+    boardPresent,
+    netlist,
+    hardwareWarnings: initialWarnings,
     envInputs,
   };
 
   // Pre-seed Servo / NeoPixel bindings from placed components in case code skips constructor args
   for (const c of components) {
     if (c.type === 'neopixel') {
-      const gpio = resolveEffectiveGpio(c.id, 'din', components, extraWires);
+      const gpio = getConnectedEsp32Gpio(netlist, c.id, 'din');
       if (gpio !== null) {
         runtime.neopixelOutput[gpio] = Array(8).fill('#18181B');
       }
@@ -985,6 +1011,8 @@ function evalExpr(
 
 function formatPrintArg(v: any): string {
   if (typeof v === 'number') {
+    if (Number.isNaN(v)) return 'nan';
+    if (!Number.isFinite(v)) return v > 0 ? 'inf' : '-inf';
     if (!Number.isInteger(v)) return v.toFixed(1);
     return String(v);
   }
@@ -1046,11 +1074,14 @@ function evalCall(
       const sdComps = runtime.components.filter((c) => c.type === 'microsd');
       if (sdComps.length > 0) {
         const wired = sdComps.some(
-          (c) => resolveEffectiveGpio(c.id, 'cs', runtime.components, runtime.extraWires) === csPin,
+          (c) =>
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'cs') === csPin &&
+            checkComponentPower(runtime.netlist, c.id).powered,
         );
         runtime.sdMounted = wired;
         runtime.sdCsPin = wired ? csPin : null;
         if (wired) runtime.sdActiveUntilMs = runtime.elapsedMs + 500;
+        else addRuntimeWarning(runtime, `SD.begin(${csPin}) failed: check MicroSD VCC, GND, and CS wiring`);
         return wired;
       }
       runtime.sdMounted = true;
@@ -1119,6 +1150,15 @@ function evalCall(
     }
 
     if (runtime.lcdVarNames.has(obj)) {
+      const lcdComps = runtime.components.filter((c) => c.type === 'lcd1602');
+      const lcdPoweredAndWired =
+        lcdComps.length === 0 ||
+        lcdComps.some(
+          (c) =>
+            checkComponentPower(runtime.netlist, c.id).powered &&
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'sda') === 21 &&
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'scl') === 22,
+        );
       if (callee === 'init' || callee === 'begin' || callee === 'backlight') return 0;
       if (callee === 'clear') {
         runtime.lcdLines = ['', ''];
@@ -1132,6 +1172,11 @@ function evalCall(
         return 0;
       }
       if (callee === 'print' || callee === 'println') {
+        if (!lcdPoweredAndWired) {
+          runtime.lcdLines = ['', ''];
+          addRuntimeWarning(runtime, 'LCD1602 not powered or I2C (SDA=21, SCL=22) disconnected');
+          return 0;
+        }
         const txt = args.map(formatPrintArg).join('');
         const row = runtime.lcdCursorRow;
         const col = runtime.lcdCursorCol;
@@ -1145,12 +1190,43 @@ function evalCall(
     // Servo
     if (callee === 'attach') {
       const pin = Number(args[0] ?? 13);
+      if (ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        addRuntimeWarning(
+          runtime,
+          `Blocked Servo.attach(${pin}): GPIO${pin} is INPUT-ONLY on ESP32 (cannot output PWM)`,
+        );
+        return 0;
+      }
       runtime.servoPinByVar[obj] = pin;
       runtime.servoAngles[pin] = runtime.servoAngles[pin] ?? 90;
       return 0;
     }
     if (callee === 'write') {
       const pin = runtime.servoPinByVar[obj] ?? 13;
+      if (ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        addRuntimeWarning(
+          runtime,
+          `Blocked Servo.write() on GPIO${pin}: input-only pin cannot drive servo PWM`,
+        );
+        return 0;
+      }
+      const servoComps = runtime.components.filter(
+        (c) => c.type === 'servo' || c.type === 'robot_arm',
+      );
+      if (servoComps.length > 0) {
+        const poweredOnPin = servoComps.some((c) => {
+          if (!checkComponentPower(runtime.netlist, c.id).powered) return false;
+          if (c.type === 'servo') return getConnectedEsp32Gpio(runtime.netlist, c.id, 'sig') === pin;
+          return (
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'base') === pin ||
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'grip') === pin
+          );
+        });
+        if (!poweredOnPin) {
+          addRuntimeWarning(runtime, `Servo on GPIO${pin} has missing VCC, GND, or signal wire`);
+          return 0;
+        }
+      }
       const angle = Math.max(0, Math.min(180, Number(args[0] ?? 90)));
       runtime.servoAngles[pin] = angle;
       return 0;
@@ -1160,15 +1236,36 @@ function evalCall(
       return runtime.servoAngles[pin] ?? 90;
     }
 
-    // DHT22 / DHT11 (checks real DATA pin wiring when dht22 module is placed)
+    // DHT22 / DHT11 (enforces real VCC + GND + bidirectional DATA wire; returns NaN when faulted)
     if (callee === 'readTemperature' || callee === 'readHumidity') {
       const dhtComps = runtime.components.filter((c) => c.type === 'dht22');
       const expectedPin = runtime.dhtPinByVar[obj];
-      if (dhtComps.length > 0 && expectedPin !== undefined) {
-        const isWired = dhtComps.some(
-          (c) => resolveEffectiveGpio(c.id, 'data', runtime.components, runtime.extraWires) === expectedPin,
-        );
-        if (!isWired) return 0;
+      if (dhtComps.length > 0) {
+        let validDht = false;
+        let faultDetail = 'DHT22 disconnected (returns NaN)';
+        for (const c of dhtComps) {
+          const dataGpio = getConnectedEsp32Gpio(runtime.netlist, c.id, 'data');
+          const pinMatches = expectedPin === undefined ? dataGpio !== null : dataGpio === expectedPin;
+          if (!pinMatches || dataGpio === null) {
+            faultDetail = `${c.label}: DATA wire missing or not on GPIO${expectedPin ?? '?'} (returns NaN)`;
+            continue;
+          }
+          if (ESP32_INPUT_ONLY_GPIOS.has(dataGpio)) {
+            faultDetail = `${c.label}: DATA on input-only GPIO${dataGpio} cannot send start pulse (returns NaN)`;
+            continue;
+          }
+          const pwr = checkComponentPower(runtime.netlist, c.id);
+          if (!pwr.powered) {
+            faultDetail = `${c.label}: missing ${pwr.missingPins.join('/')} power wire (returns NaN)`;
+            continue;
+          }
+          validDht = true;
+          break;
+        }
+        if (!validDht) {
+          addRuntimeWarning(runtime, faultDetail);
+          return Number.NaN;
+        }
       }
       return callee === 'readTemperature'
         ? runtime.envInputs.temperatureC
@@ -1177,17 +1274,20 @@ function evalCall(
 
     // Adafruit_INA219 I2C Current / Voltage / Power Sensor
     if (objVal && typeof objVal === 'object' && objVal.__type === 'Adafruit_INA219') {
+      const inaComps = runtime.components.filter((c) => c.type === 'ina219');
+      const inaReady =
+        inaComps.length === 0 ||
+        inaComps.some(
+          (c) =>
+            checkComponentPower(runtime.netlist, c.id).powered &&
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'sda') === 21 &&
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'scl') === 22,
+        );
       if (callee === 'begin') {
-        const inaComps = runtime.components.filter((c) => c.type === 'ina219');
-        if (inaComps.length > 0) {
-          return inaComps.some(
-            (c) =>
-              resolveEffectiveGpio(c.id, 'sda', runtime.components, runtime.extraWires) === 21 &&
-              resolveEffectiveGpio(c.id, 'scl', runtime.components, runtime.extraWires) === 22,
-          );
-        }
-        return true;
+        if (!inaReady) addRuntimeWarning(runtime, 'INA219 begin() failed: check VCC, GND, SDA(21), SCL(22)');
+        return inaReady;
       }
+      if (!inaReady) return 0;
       if (callee === 'getBusVoltage_V') {
         const hasSolar = runtime.components.some((c) => c.type === 'solar_panel');
         if (hasSolar) {
@@ -1199,8 +1299,8 @@ function evalCall(
         const baseMa = 65;
         const pumpMa = runtime.pumpActive ? Math.round(runtime.pumpVelocity * 320) : 0;
         const fanMa = runtime.components.some((c) => {
-          if (c.type !== 'dc_fan') return false;
-          const g = resolveEffectiveGpio(c.id, 'in', runtime.components, runtime.extraWires);
+          if (c.type !== 'dc_fan' || !checkComponentPower(runtime.netlist, c.id).powered) return false;
+          const g = getConnectedEsp32Gpio(runtime.netlist, c.id, 'in');
           return g !== null && ((runtime.pins[g]?.digital ?? 0) > 0 || (runtime.pins[g]?.pwmDuty ?? 0) > 0);
         })
           ? 180
@@ -1212,8 +1312,8 @@ function evalCall(
         const hasSolar = runtime.components.some((c) => c.type === 'solar_panel');
         const busV = hasSolar ? 3.6 + (runtime.envInputs.lightLux / 1000) * 2.4 : runtime.pumpActive ? 4.85 : 5.02;
         const fanMa = runtime.components.some((c) => {
-          if (c.type !== 'dc_fan') return false;
-          const g = resolveEffectiveGpio(c.id, 'in', runtime.components, runtime.extraWires);
+          if (c.type !== 'dc_fan' || !checkComponentPower(runtime.netlist, c.id).powered) return false;
+          const g = getConnectedEsp32Gpio(runtime.netlist, c.id, 'in');
           return g !== null && ((runtime.pins[g]?.digital ?? 0) > 0 || (runtime.pins[g]?.pwmDuty ?? 0) > 0);
         })
           ? 180
@@ -1287,6 +1387,20 @@ function evalCall(
       return 0;
     }
     if (callee === 'display') {
+      const oledComps = runtime.components.filter((c) => c.type === 'oled');
+      const oledReady =
+        oledComps.length === 0 ||
+        oledComps.some(
+          (c) =>
+            checkComponentPower(runtime.netlist, c.id).powered &&
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'sda') === 21 &&
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'scl') === 22,
+        );
+      if (!oledReady) {
+        runtime.oledDisplay = [];
+        addRuntimeWarning(runtime, 'OLED SSD1306 not powered or I2C (SDA=21, SCL=22) disconnected');
+        return 0;
+      }
       runtime.oledDisplay = [...runtime.oledPending];
       return 0;
     }
@@ -1324,6 +1438,27 @@ function evalCall(
     }
     if (callee === 'show') {
       const pin = runtime.neopixelPinByVar[obj] ?? 26;
+      if (ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        addRuntimeWarning(
+          runtime,
+          `Blocked NeoPixel.show() on GPIO${pin}: input-only pin cannot drive DIN`,
+        );
+        return 0;
+      }
+      const neoComps = runtime.components.filter((c) => c.type === 'neopixel');
+      const neoReady =
+        neoComps.length === 0 ||
+        neoComps.some(
+          (c) =>
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'din') === pin &&
+            checkComponentPower(runtime.netlist, c.id).powered,
+        );
+      if (!neoReady) {
+        const len = runtime.neopixelCountByVar[obj] ?? 8;
+        runtime.neopixelOutput[pin] = Array(len).fill('#18181B');
+        addRuntimeWarning(runtime, `NeoPixel on GPIO${pin} missing VCC/GND or DIN wire`);
+        return 0;
+      }
       if (runtime.neopixelBuffers[pin]) {
         runtime.neopixelOutput[pin] = [...runtime.neopixelBuffers[pin]];
       }
@@ -1338,6 +1473,25 @@ function evalCall(
     case 'pinMode': {
       const pin = Number(args[0]);
       const modeVal = Number(args[1]);
+      if (ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        if (runtime.pins[pin]) {
+          runtime.pins[pin].mode = 'INPUT';
+          runtime.pins[pin].digital = 0;
+          runtime.pins[pin].pwmDuty = 0;
+        }
+        if (modeVal === 1) {
+          addRuntimeWarning(
+            runtime,
+            `GPIO${pin} is INPUT-ONLY on ESP32 (34/35/36/39 cannot be configured as OUTPUT)`,
+          );
+        } else if (modeVal === 2) {
+          addRuntimeWarning(
+            runtime,
+            `GPIO${pin} has no internal pull-up resistor on ESP32 (input-only pin)`,
+          );
+        }
+        return 0;
+      }
       if (runtime.pins[pin]) {
         runtime.pins[pin].mode =
           modeVal === 1 ? 'OUTPUT' : modeVal === 2 ? 'INPUT_PULLUP' : 'INPUT';
@@ -1348,13 +1502,27 @@ function evalCall(
     case 'digitalWrite': {
       const pin = Number(args[0]);
       const val = Number(args[1]) ? 1 : 0;
+      if (ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        if (runtime.pins[pin]) {
+          runtime.pins[pin].digital = 0;
+          runtime.pins[pin].pwmDuty = 0;
+        }
+        addRuntimeWarning(
+          runtime,
+          `Blocked digitalWrite(${pin}, ${val ? 'HIGH' : 'LOW'}): GPIO${pin} is INPUT-ONLY on ESP32 (34/35/36/39 cannot drive HIGH/LOW)`,
+        );
+        return 0;
+      }
       if (runtime.pins[pin]) {
         runtime.pins[pin].digital = val;
         runtime.pins[pin].pwmDuty = val ? 255 : 0;
       }
       // Active piezo buzzer driven via digitalWrite(pin, HIGH/LOW)
       const wiredBuzzer = runtime.components.some(
-        (c) => c.type === 'buzzer' && resolveEffectiveGpio(c.id, 'sig', runtime.components, runtime.extraWires) === pin,
+        (c) =>
+          c.type === 'buzzer' &&
+          getConnectedEsp32Gpio(runtime.netlist, c.id, 'sig') === pin &&
+          checkComponentPower(runtime.netlist, c.id).powered,
       );
       if (wiredBuzzer) {
         if (val) {
@@ -1374,46 +1542,53 @@ function evalCall(
       const pState = runtime.pins[pin];
       for (const comp of runtime.components) {
         if (comp.type === 'button') {
-          const sigGpio = resolveEffectiveGpio(comp.id, 'sig', runtime.components, runtime.extraWires);
+          const sigGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'sig');
           if (sigGpio === pin) {
-            const pressed = Boolean(runtime.envInputs.buttonStates[comp.id]);
+            const hasGnd = checkComponentPower(runtime.netlist, comp.id).powered;
+            const pressed = Boolean(runtime.envInputs.buttonStates[comp.id]) && hasGnd;
             if (pState?.mode === 'INPUT_PULLUP') return pressed ? 0 : 1;
             return pressed ? 1 : 0;
           }
         }
         if (comp.type === 'pir') {
-          const outGpio = resolveEffectiveGpio(comp.id, 'out', runtime.components, runtime.extraWires);
+          const outGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'out');
           if (outGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return runtime.envInputs.motionDetected ? 1 : 0;
           }
         }
         if (comp.type === 'radar') {
-          const outGpio = resolveEffectiveGpio(comp.id, 'out', runtime.components, runtime.extraWires);
+          const outGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'out');
           if (outGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return runtime.envInputs.radarDetected ? 1 : 0;
           }
         }
         if (comp.type === 'ldr') {
-          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return runtime.envInputs.lightLux < 300 ? 1 : 0;
           }
         }
         if (comp.type === 'water_level_sensor') {
-          const doGpio = resolveEffectiveGpio(comp.id, 'do', runtime.components, runtime.extraWires);
+          const doGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'do');
           if (doGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return runtime.waterLevelPct >= 70 ? 1 : 0;
           }
         }
         if (comp.type === 'soil_moisture') {
-          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return runtime.envInputs.humidityPct < 45 ? 1 : 0;
           }
         }
         if (comp.type === 'mq2_gas') {
-          const doGpio = resolveEffectiveGpio(comp.id, 'do', runtime.components, runtime.extraWires);
+          const doGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'do');
           if (doGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return runtime.envInputs.temperatureC >= 36 ? 1 : 0;
           }
         }
@@ -1424,33 +1599,37 @@ function evalCall(
       const pin = Number(args[0]);
       for (const comp of runtime.components) {
         if (comp.type === 'potentiometer') {
-          const sigGpio = resolveEffectiveGpio(comp.id, 'sig', runtime.components, runtime.extraWires);
+          const sigGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'sig');
           if (sigGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return Math.round(runtime.envInputs.potValues[comp.id] ?? 2048);
           }
         }
         if (comp.type === 'ldr') {
-          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return Math.round(Math.max(0, Math.min(4095, (runtime.envInputs.lightLux / 1000) * 4095)));
           }
         }
         if (comp.type === 'water_level_sensor') {
-          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             return Math.round(Math.max(0, Math.min(4095, (runtime.waterLevelPct / 100) * 4095)));
           }
         }
         if (comp.type === 'soil_moisture') {
-          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             // Capacitive sensor outputs higher voltage/ADC when dry, lower when wet
             const dryFactor = (100 - Math.max(0, Math.min(100, runtime.envInputs.humidityPct))) / 100;
             return Math.round(1150 + dryFactor * 2650);
           }
         }
         if (comp.type === 'solar_panel') {
-          const senseGpio = resolveEffectiveGpio(comp.id, 'sense', runtime.components, runtime.extraWires);
+          const senseGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'sense');
           if (senseGpio === pin) {
             const up = getRotatedUpNormal(
               getEffectiveRotXDeg(comp),
@@ -1463,8 +1642,9 @@ function evalCall(
           }
         }
         if (comp.type === 'mq2_gas') {
-          const aoGpio = resolveEffectiveGpio(comp.id, 'ao', runtime.components, runtime.extraWires);
+          const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
+            if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
             // Higher ambient heat / smoke slider raises MQ-2 gas ADC reading realistically
             const heatNorm = Math.max(0, Math.min(1, (runtime.envInputs.temperatureC - 18) / 30));
             return Math.round(420 + heatNorm * 3100);
@@ -1476,6 +1656,13 @@ function evalCall(
     case 'analogWrite': {
       const pin = Number(args[0]);
       const duty = Math.max(0, Math.min(255, Math.round(Number(args[1] ?? 0))));
+      if (ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        addRuntimeWarning(
+          runtime,
+          `Blocked analogWrite(${pin}, ${duty}): GPIO${pin} is INPUT-ONLY on ESP32 (cannot output PWM)`,
+        );
+        return 0;
+      }
       if (runtime.pins[pin]) {
         runtime.pins[pin].mode = 'PWM';
         runtime.pins[pin].pwmDuty = duty;
@@ -1488,6 +1675,13 @@ function evalCall(
     case 'ledcAttachPin': {
       const pin = Number(args[0]);
       const ch = Number(args[1]);
+      if (ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        addRuntimeWarning(
+          runtime,
+          `Blocked ledcAttachPin(${pin}, ${ch}): GPIO${pin} is INPUT-ONLY on ESP32`,
+        );
+        return 0;
+      }
       runtime.ledcChannels[ch] = pin;
       return 0;
     }
@@ -1495,6 +1689,13 @@ function evalCall(
       const ch = Number(args[0]);
       const duty = Math.max(0, Math.min(255, Math.round(Number(args[1] ?? 0))));
       const pin = runtime.ledcChannels[ch];
+      if (pin !== undefined && ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        addRuntimeWarning(
+          runtime,
+          `Blocked ledcWrite() on GPIO${pin}: input-only pin cannot output PWM`,
+        );
+        return 0;
+      }
       if (pin !== undefined && runtime.pins[pin]) {
         runtime.pins[pin].mode = 'PWM';
         runtime.pins[pin].pwmDuty = duty;
@@ -1506,6 +1707,10 @@ function evalCall(
       const ch = Number(args[0]);
       const freq = Math.max(0, Number(args[1] ?? 0));
       const pin = runtime.ledcChannels[ch];
+      if (pin !== undefined && ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        addRuntimeWarning(runtime, `Blocked ledcWriteTone() on input-only GPIO${pin}`);
+        return 0;
+      }
       if (pin !== undefined && runtime.pins[pin]) {
         runtime.pins[pin].toneFreq = freq;
       }
@@ -1513,7 +1718,11 @@ function evalCall(
       const buzzerWired =
         buzzers.length === 0 ||
         (pin !== undefined &&
-          buzzers.some((c) => resolveEffectiveGpio(c.id, 'sig', runtime.components, runtime.extraWires) === pin));
+          buzzers.some(
+            (c) =>
+              getConnectedEsp32Gpio(runtime.netlist, c.id, 'sig') === pin &&
+              checkComponentPower(runtime.netlist, c.id).powered,
+          ));
       if (buzzerWired) {
         runtime.buzzerFreq = freq;
         runtime.buzzerUntilMs = freq > 0 ? runtime.elapsedMs + 5000 : 0;
@@ -1524,11 +1733,19 @@ function evalCall(
       const pin = Number(args[0]);
       const freq = Math.max(0, Number(args[1] ?? 440));
       const dur = args[2] !== undefined ? Number(args[2]) : 5000;
+      if (ESP32_INPUT_ONLY_GPIOS.has(pin)) {
+        addRuntimeWarning(runtime, `Blocked tone(${pin}, ${freq}): GPIO${pin} is INPUT-ONLY on ESP32`);
+        return 0;
+      }
       if (runtime.pins[pin]) runtime.pins[pin].toneFreq = freq;
       const buzzers = runtime.components.filter((c) => c.type === 'buzzer');
       const buzzerWired =
         buzzers.length === 0 ||
-        buzzers.some((c) => resolveEffectiveGpio(c.id, 'sig', runtime.components, runtime.extraWires) === pin);
+        buzzers.some(
+          (c) =>
+            getConnectedEsp32Gpio(runtime.netlist, c.id, 'sig') === pin &&
+            checkComponentPower(runtime.netlist, c.id).powered,
+        );
       if (buzzerWired) {
         runtime.buzzerFreq = freq;
         runtime.buzzerUntilMs = runtime.elapsedMs + dur;
@@ -1547,9 +1764,16 @@ function evalCall(
       const echoPin = Number(args[0]);
       const hcsrComps = runtime.components.filter((c) => c.type === 'hcsr04');
       if (hcsrComps.length > 0 && Number.isFinite(echoPin)) {
-        const isWired = hcsrComps.some(
-          (c) => resolveEffectiveGpio(c.id, 'echo', runtime.components, runtime.extraWires) === echoPin,
-        );
+        const isWired = hcsrComps.some((c) => {
+          const echoG = getConnectedEsp32Gpio(runtime.netlist, c.id, 'echo');
+          const trigG = getConnectedEsp32Gpio(runtime.netlist, c.id, 'trig');
+          return (
+            echoG === echoPin &&
+            trigG !== null &&
+            !ESP32_INPUT_ONLY_GPIOS.has(trigG) &&
+            checkComponentPower(runtime.netlist, c.id).powered
+          );
+        });
         if (!isWired) return 0;
       }
       return Math.round(runtime.envInputs.distanceCm * 58.2);
@@ -1580,6 +1804,10 @@ function evalCall(
       return Math.max(Number(args[0]), Number(args[1]));
     case 'abs':
       return Math.abs(Number(args[0]));
+    case 'isnan':
+      return Number.isNaN(Number(args[0])) ? 1 : 0;
+    case 'isfinite':
+      return Number.isFinite(Number(args[0])) ? 1 : 0;
     case 'sin':
       return Math.sin(Number(args[0]));
     case 'cos':
@@ -1594,8 +1822,14 @@ function evalCall(
       const maxV = Number(args[1]);
       return Math.floor(minV + Math.random() * (maxV - minV));
     }
-    case 'String':
+    case 'String': {
+      if (args.length >= 2 && typeof args[0] === 'number') {
+        if (Number.isNaN(args[0])) return 'nan';
+        if (!Number.isFinite(args[0])) return args[0] > 0 ? 'inf' : '-inf';
+        return args[0].toFixed(Math.max(0, Math.min(6, Math.round(Number(args[1])))));
+      }
       return formatPrintArg(args[0] ?? '');
+    }
     default: {
       // User-defined helper function
       const fn = runtime.ast.functions.get(callee);
@@ -1692,8 +1926,9 @@ export function stepSimulation(
 
   for (const comp of runtime.components) {
     if (comp.type !== 'water_pump') continue;
-    const gpio = resolveEffectiveGpio(comp.id, 'in', runtime.components, runtime.extraWires);
-    if (gpio !== null && runtime.pins[gpio]) {
+    if (!checkComponentPower(runtime.netlist, comp.id).powered) continue;
+    const gpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'in');
+    if (gpio !== null && !ESP32_INPUT_ONLY_GPIOS.has(gpio) && runtime.pins[gpio]) {
       const p = runtime.pins[gpio];
       const flow = p.mode === 'PWM' ? p.pwmDuty / 255 : p.digital;
       if (flow > maxPumpFlow) maxPumpFlow = flow;
@@ -1956,5 +2191,6 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
     pumpFlowLph: runtime.pumpFlowLph,
     tankOverflow: runtime.tankOverflow,
     error: runtime.error,
+    hardwareWarnings: [...runtime.hardwareWarnings],
   };
 }

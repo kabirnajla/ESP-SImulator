@@ -56,6 +56,7 @@ import {
   getGlbAssetById,
 } from '@/lib/glbCatalog';
 import type { UiCopy } from '@/lib/i18n/index';
+import { getComponentSimulationSupport } from '@/lib/circuitNetlist';
 import { getEffectiveRotXDeg, getEffectiveRotZDeg } from '@/lib/layoutPhysics';
 import { renderCatalogThumbnails } from '@/lib/thumbnailRenderer';
 import {
@@ -173,15 +174,12 @@ const CATEGORIES: Array<{
 
 type UnifiedCategoryId =
   | 'all'
-  | 'mcu_rf'
-  | 'sensor_display'
-  | 'actuator_relay'
-  | 'ic_pkg'
-  | 'led_io_audio'
-  | 'passive_rc'
-  | 'connector_usb'
-  | 'power_board'
-  | 'prop';
+  | 'basic'
+  | 'input'
+  | 'output'
+  | 'sensor'
+  | 'board_power'
+  | 'cad_prop';
 
 const UNIFIED_CATEGORIES: Array<{
   id: UnifiedCategoryId;
@@ -192,112 +190,99 @@ const UNIFIED_CATEGORIES: Array<{
 }> = [
   { id: 'all', th: 'ทั้งหมด', en: 'All', sectionTh: 'ทั้งหมด', sectionEn: 'All Hardware' },
   {
-    id: 'mcu_rf',
-    th: 'บอร์ด MCU / Pi / RF',
-    en: 'MCU / Pi / RF',
-    sectionTh: 'บอร์ดไมโครคอนโทรลเลอร์, Raspberry Pi & โมดูล RF (จำลอง + KiCad 3D)',
-    sectionEn: 'Microcontroller Boards, Raspberry Pi & RF Modules',
+    id: 'basic',
+    th: 'พื้นฐาน',
+    en: 'Basic',
+    sectionTh: 'พื้นฐาน: Breadboard, ตัวต้านทาน/คาปาซิเตอร์, หัวเข็ม USB & โมดูลขับสัญญาณ',
+    sectionEn: 'Basic: Breadboard, R/C Passives, Drivers, Transistors & Headers',
   },
   {
-    id: 'sensor_display',
-    th: 'เซนเซอร์ & จอ',
-    en: 'Sensors & Displays',
-    sectionTh: 'เซนเซอร์ & หน้าจอ OLED / LCD',
-    sectionEn: 'Sensors & OLED / LCD Displays',
+    id: 'input',
+    th: 'อินพุต',
+    en: 'Input',
+    sectionTh: 'อินพุต: ปุ่มกด สวิตช์ & ตัวหมุนปรับค่า (Potentiometer)',
+    sectionEn: 'Input: Push Buttons, Switches & Potentiometers',
   },
   {
-    id: 'actuator_relay',
-    th: 'มอเตอร์/รีเลย์/ปั๊ม',
-    en: 'Motors & Relays',
-    sectionTh: 'มอเตอร์ ปั๊มน้ำ แขนกล & รีเลย์',
-    sectionEn: 'Servos, Pumps, Arms & Relays',
+    id: 'output',
+    th: 'เอาต์พุต',
+    en: 'Output',
+    sectionTh: 'เอาต์พุต: LED, RGB, จอ OLED/LCD, ลำโพง, เซอร์โว, ปั๊มน้ำ, พัดลม & รีเลย์',
+    sectionEn: 'Output: LEDs, Displays, Buzzers, Servos, Pumps, Fans & Relays',
   },
   {
-    id: 'ic_pkg',
-    th: 'ชิป IC',
-    en: 'IC Packages',
-    sectionTh: 'ชิป IC แพ็กเกจ DIP / SOIC / LQFP / QFN / SOT / TO-220 (KiCad 3D)',
-    sectionEn: 'DIP, SOIC, LQFP, QFN, SOT & TO-220 IC Packages',
+    id: 'sensor',
+    th: 'เซนเซอร์',
+    en: 'Sensors',
+    sectionTh: 'เซนเซอร์: DHT22, อัลตราโซนิก, เรดาร์, PIR, แสง, น้ำ, ดิน, แก๊ส & INA219',
+    sectionEn: 'Sensors: DHT22, Ultrasonic, Radar, PIR, Light, Soil, Gas & Power',
   },
   {
-    id: 'led_io_audio',
-    th: 'LED / ปุ่ม / เสียง',
-    en: 'LED / Switches / Audio',
-    sectionTh: 'หลอด LED, ปุ่มกด Tactile & ลำโพง Buzzer',
-    sectionEn: 'LEDs, Tactile Switches & Buzzers',
+    id: 'board_power',
+    th: 'บอร์ด & ไฟเลี้ยง',
+    en: 'Boards & Power',
+    sectionTh: 'บอร์ด MCU / Raspberry Pi, MicroSD & ระบบไฟเลี้ยง/แบตเตอรี่/โซลาร์',
+    sectionEn: 'MCU / Pi Boards, MicroSD & Power / Battery / Solar Modules',
   },
   {
-    id: 'passive_rc',
-    th: 'ตัวต้านทาน & C',
-    en: 'Resistors & Caps',
-    sectionTh: 'ตัวต้านทาน (R) & ตัวเก็บประจุ (C) แบบ SMD / THT (KiCad 3D)',
-    sectionEn: 'SMD & THT Resistors and Capacitors',
-  },
-  {
-    id: 'connector_usb',
-    th: 'USB & หัวเข็ม',
-    en: 'USB & Headers',
-    sectionTh: 'พอร์ต USB-C / Micro-USB, Pin Header & Pin Socket (KiCad 3D)',
-    sectionEn: 'USB Connectors, Pin Headers & Sockets',
-  },
-  {
-    id: 'power_board',
-    th: 'พลังงาน/บอร์ดต่อสาย',
-    en: 'Power & Breadboard',
-    sectionTh: 'พลังงาน แบตเตอรี่ โซลาร์เซลล์ & Breadboard',
-    sectionEn: 'Power, Solar, Batteries & Breadboards',
-  },
-  {
-    id: 'prop',
-    th: 'วัตถุจำลอง',
-    en: 'Test Props',
-    sectionTh: 'วัตถุ 3D สำหรับทดสอบหน้าเซนเซอร์และปั๊มน้ำ',
-    sectionEn: '3D Test Props for Sensors & Pumps',
+    id: 'cad_prop',
+    th: '3D CAD & วัตถุ',
+    en: '3D CAD & Props',
+    sectionTh: 'วัตถุจำลองทดสอบ 3D & แพ็กเกจชิป IC (KiCad 3D CAD)',
+    sectionEn: '3D Test Props & KiCad IC Mechanical Packages',
   },
 ];
 
-function mapSimCatToUnified(cat: ComponentCatalogItem['category']): UnifiedCategoryId {
+function mapSimTypeToUnified(type: ComponentType): UnifiedCategoryId {
+  if (
+    type === 'breadboard' ||
+    type === 'mosfet_driver' ||
+    type === 'npn_transistor' ||
+    type === 'motor_driver' ||
+    type === 'level_shifter' ||
+    type === 'capacitor_module'
+  ) {
+    return 'basic';
+  }
+  const cat = COMPONENT_CATALOG[type].category;
   switch (cat) {
-    case 'mcu':
-      return 'mcu_rf';
-    case 'sensor':
-    case 'display':
-      return 'sensor_display';
-    case 'actuator':
-      return 'actuator_relay';
-    case 'output':
     case 'input':
-      return 'led_io_audio';
+      return 'input';
+    case 'output':
+    case 'display':
+    case 'actuator':
+      return 'output';
+    case 'sensor':
+      return 'sensor';
+    case 'mcu':
     case 'power':
     case 'board':
-      return 'power_board';
+      return 'board_power';
     case 'prop':
-      return 'prop';
+      return 'cad_prop';
   }
 }
 
 function mapGlbCatToUnified(cat: GlbCategory): UnifiedCategoryId {
   switch (cat) {
-    case 'maker':
-    case 'rf':
-      return 'mcu_rf';
-    case 'display':
-      return 'sensor_display';
-    case 'relay':
-      return 'actuator_relay';
-    case 'ic':
-      return 'ic_pkg';
-    case 'led':
-    case 'switch':
-    case 'buzzer':
-      return 'led_io_audio';
     case 'resistor':
     case 'capacitor':
-      return 'passive_rc';
     case 'usb':
     case 'header':
     case 'socket':
-      return 'connector_usb';
+      return 'basic';
+    case 'switch':
+      return 'input';
+    case 'led':
+    case 'buzzer':
+    case 'display':
+    case 'relay':
+      return 'output';
+    case 'maker':
+    case 'rf':
+      return 'board_power';
+    case 'ic':
+      return 'cad_prop';
   }
 }
 
@@ -550,7 +535,7 @@ export default function ComponentBuilderPanel({
   const unifiedCategoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: totalCatalogCount };
     for (const type of allCatalogTypes) {
-      const u = mapSimCatToUnified(COMPONENT_CATALOG[type].category);
+      const u = mapSimTypeToUnified(type);
       counts[u] = (counts[u] ?? 0) + 1;
     }
     for (const asset of GLB_CATALOG) {
@@ -570,7 +555,7 @@ export default function ComponentBuilderPanel({
       if (
         catalogSource === 'all' &&
         unifiedCatFilter !== 'all' &&
-        mapSimCatToUnified(spec.category) !== unifiedCatFilter
+        mapSimTypeToUnified(type) !== unifiedCatFilter
       ) {
         return false;
       }
@@ -641,7 +626,7 @@ export default function ComponentBuilderPanel({
     return UNIFIED_CATEGORIES.filter((c) => c.id !== 'all')
       .map((c) => {
         const simItems = filteredCatalog
-          .filter((type) => mapSimCatToUnified(COMPONENT_CATALOG[type].category) === c.id)
+          .filter((type) => mapSimTypeToUnified(type) === c.id)
           .map((type): UnifiedCardEntry => ({ kind: 'sim', type }));
         const glbItems = filteredGlbCatalog
           .filter((asset) => mapGlbCatToUnified(asset.category) === c.id)
@@ -1040,6 +1025,7 @@ export default function ComponentBuilderPanel({
                           const thumb = thumbnails[entry.type];
                           const visual = getPartVisualBadge(entry.type);
                           const PartIcon = visual.icon;
+                          const support = getComponentSimulationSupport({ type: entry.type });
                           return (
                             <button
                               key={`sim-${entry.type}`}
@@ -1063,8 +1049,29 @@ export default function ComponentBuilderPanel({
                                 </div>
                               )}
                               <div className="min-w-0 flex-1">
-                                <div className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors truncate">
-                                  {lang === 'th' ? spec.nameTh : spec.nameEn}
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors truncate">
+                                    {lang === 'th' ? spec.nameTh : spec.nameEn}
+                                  </span>
+                                  <span
+                                    className={`text-[9px] font-semibold px-1.5 py-0.2 rounded shrink-0 ${
+                                      support.tier === 'live_sim'
+                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                        : support.tier === 'power_passive'
+                                          ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                          : 'bg-stone-100 text-stone-500 border border-stone-200'
+                                    }`}
+                                  >
+                                    {support.tier === 'live_sim'
+                                      ? lang === 'th'
+                                        ? 'จำลองได้'
+                                        : 'Sim'
+                                      : support.tier === 'power_passive'
+                                        ? lang === 'th'
+                                          ? 'รางไฟ'
+                                          : 'Net'
+                                        : '3D CAD'}
+                                  </span>
                                 </div>
                                 <div className="text-[11px] text-stone-600 leading-snug line-clamp-1 mt-0.5">
                                   {lang === 'th' ? spec.descTh : spec.descEn}

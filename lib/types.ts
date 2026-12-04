@@ -297,7 +297,37 @@ export interface SimulationState {
   pumpActive?: boolean;
   pumpFlowLph?: number;
   tankOverflow?: boolean;
+  hardwareWarnings?: string[];
   error: string | null;
+}
+
+export type CompileBoardId =
+  | 'esp32_devkit_v1'
+  | 'esp32_s3'
+  | 'esp32_c3'
+  | 'arduino_uno'
+  | 'arduino_mega'
+  | 'arduino_nano'
+  | 'rpi_pico_w'
+  | 'stm32_bluepill';
+
+export interface CompileDiagnostic {
+  severity: 'error' | 'warning';
+  line: number | null;
+  col: number | null;
+  message: string;
+  source: 'compiler' | 'board_check';
+}
+
+export interface CompileResult {
+  ok: boolean;
+  compilerEngine: 'arduino-cli' | 'g++' | 'browser-checker';
+  board: CompileBoardId;
+  boardLabel: string;
+  fqbn: string;
+  durationMs: number;
+  diagnostics: CompileDiagnostic[];
+  rawLog: string;
 }
 
 export interface StarterPreset {

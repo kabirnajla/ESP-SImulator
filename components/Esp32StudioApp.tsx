@@ -499,7 +499,13 @@ export default function Esp32StudioApp() {
 
   const handleRunSimulation = useCallback(() => {
     try {
-      const rt = createSimulatorRuntime(code, components, envInputsRef.current, extraWires);
+      const rt = createSimulatorRuntime(
+        code,
+        components,
+        envInputsRef.current,
+        extraWires,
+        boardPresent,
+      );
       runtimeRef.current = rt;
       const initialStep = stepSimulation(rt, 16, envInputsRef.current);
       setSimState(initialStep);
@@ -515,7 +521,7 @@ export default function Esp32StudioApp() {
       });
       setIsRunning(false);
     }
-  }, [code, components, extraWires]);
+  }, [code, components, extraWires, boardPresent]);
 
   const handleStopSimulation = useCallback(() => {
     setIsRunning(false);
@@ -1624,6 +1630,7 @@ export default function Esp32StudioApp() {
                 <CodeSimulatorPanel
                   lang={lang}
                   t={t}
+                  boardPresent={boardPresent}
                   code={code}
                   onChangeCode={setCode}
                   isRunning={isRunning}

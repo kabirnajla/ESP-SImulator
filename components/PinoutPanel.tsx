@@ -1,7 +1,13 @@
 'use client';
 
-import React from 'react';
+import React, { useMemo } from 'react';
+import { ShieldAlert } from 'lucide-react';
 import { ESP32_PINS, findPinByLabel } from '@/lib/esp32Pinout';
+import {
+  auditCircuitWiring,
+  buildCircuitNetlist,
+  ESP32_INPUT_ONLY_GPIOS,
+} from '@/lib/circuitNetlist';
 import {
   Language,
   PlacedComponent,
@@ -97,13 +103,40 @@ export default function PinoutPanel({
     return { x: mcuX + mcuW, y, color: pinMeta?.defaultColor || '#EA580C' };
   };
 
+  const netlist = useMemo(
+    () => buildCircuitNetlist(boardPresent, components, extraWires),
+    [boardPresent, components, extraWires],
+  );
+  const wiringWarnings = useMemo(() => auditCircuitWiring(netlist), [netlist]);
+
   return (
     <div className="flex flex-col h-full gap-4 overflow-y-auto pr-0.5">
       <div className="text-xs text-stone-600 leading-relaxed">
         {lang === 'th'
-          ? 'ผังวงจรเวกเตอร์ SVG คมชัดทุกระดับการซูม (คลิกสายไฟหรืออุปกรณ์เพื่อโฟกัส) — ESP32 ใช้แรงดันลอจิก 3.3V ทุกขา GPIO'
-          : 'Vector SVG wiring schematic & pinout callouts (click any wire or node to focus in 3D) — all ESP32 GPIOs use 3.3V logic.'}
+          ? 'ผังวงจรเวกเตอร์ SVG อ่านจาก Netlist ชุดเดียวกับภาพ 3D และตัวจำลอง — ESP32 ใช้ลอจิก 3.3V และขา VP/VN/D34/D35 เป็น Input-Only (ขับ OUTPUT ไม่ได้)'
+          : 'Vector SVG schematic backed by the same canonical netlist as 3D & simulator — ESP32 uses 3.3V logic and VP/VN/D34/D35 are Input-Only.'}
       </div>
+
+      {wiringWarnings.length > 0 && (
+        <div
+          data-testid="pinout-audit-warnings"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950 space-y-1"
+        >
+          <div className="flex items-center gap-1.5 font-semibold text-amber-900 text-[11px]">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span>
+              {lang === 'th'
+                ? `ตรวจพบปัญหาการต่อสายใน Netlist (${wiringWarnings.length})`
+                : `Netlist Wiring Issues (${wiringWarnings.length})`}
+            </span>
+          </div>
+          <ul className="list-disc pl-4 space-y-0.5 font-mono text-[10.5px] text-amber-900">
+            {wiringWarnings.map((w) => (
+              <li key={w.id}>{lang === 'th' ? w.messageTh : w.messageEn}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Crisp Vector SVG Circuit Schematic & Leader Lines */}
       <div className="rounded-xl border border-[#E5E0D5] bg-white p-2.5">
@@ -405,11 +438,15 @@ export default function PinoutPanel({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono font-semibold text-stone-900">{pin.label}</span>
-                        {pin.gpio !== null && (
+                        {pin.gpio !== null && ESP32_INPUT_ONLY_GPIOS.has(pin.gpio) ? (
+                          <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                            IN-ONLY
+                          </span>
+                        ) : pin.gpio !== null ? (
                           <span className="text-[10px] text-stone-400 font-mono">
                             {pin.adc || pin.notes || `IO${pin.gpio}`}
                           </span>
-                        )}
+                        ) : null}
                       </div>
                       {conn && (
                         <div className="text-[10px] text-[#EA580C] truncate">{conn.join(', ')}</div>
@@ -427,7 +464,11 @@ export default function PinoutPanel({
                       </span>
                     ) : (
                       <span className="font-mono text-[10px] text-stone-400 shrink-0">
-                        {pin.role.toUpperCase()}
+                        {pin.role === 'power'
+                          ? pin.label === '3V3'
+                            ? '3.3V OUT'
+                            : '5V IN/OUT'
+                          : pin.role.toUpperCase()}
                       </span>
                     )}
                   </div>

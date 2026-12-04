@@ -17,11 +17,28 @@ import {
   Sparkles,
   Droplets,
   Radar,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  ShieldAlert,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Cpu,
 } from 'lucide-react';
 import type { UiCopy } from '@/lib/i18n/index';
 import { buildComponentQuickSnippet } from '@/lib/hardwareSnippets';
-import { isPropComponent, SpatialSensorReading } from '@/lib/layoutPhysics';
 import {
+  auditCircuitWiring,
+  buildCircuitNetlist,
+  exportWokwiDiagramJson,
+  getComponentSimulationSupport,
+} from '@/lib/circuitNetlist';
+import { isPropComponent, SpatialSensorReading } from '@/lib/layoutPhysics';
+import { verifySketchInBrowser } from '@/lib/clientCompileCheck';
+import {
+  CompileBoardId,
+  CompileResult,
   EnvironmentInputs,
   Language,
   PlacedComponent,
@@ -29,9 +46,21 @@ import {
   WireConnection,
 } from '@/lib/types';
 
+const COMPILE_BOARD_OPTIONS: Array<{ id: CompileBoardId; label: string }> = [
+  { id: 'esp32_devkit_v1', label: 'ESP32 DevKit V1' },
+  { id: 'esp32_s3', label: 'ESP32-S3' },
+  { id: 'esp32_c3', label: 'ESP32-C3' },
+  { id: 'arduino_uno', label: 'Arduino Uno' },
+  { id: 'arduino_mega', label: 'Arduino Mega' },
+  { id: 'arduino_nano', label: 'Arduino Nano' },
+  { id: 'rpi_pico_w', label: 'RPi Pico W' },
+  { id: 'stm32_bluepill', label: 'STM32 Blue Pill' },
+];
+
 interface CodeSimulatorPanelProps {
   lang: Language;
   t: UiCopy;
+  boardPresent?: boolean;
   code: string;
   onChangeCode: (next: string) => void;
   isRunning: boolean;
@@ -55,6 +84,7 @@ interface CodeSimulatorPanelProps {
 export default function CodeSimulatorPanel({
   lang,
   t,
+  boardPresent = true,
   code,
   onChangeCode,
   isRunning,
@@ -76,10 +106,125 @@ export default function CodeSimulatorPanel({
 }: CodeSimulatorPanelProps) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [insertedId, setInsertedId] = useState<string | null>(null);
+  const [compileBoard, setCompileBoard] = useState<CompileBoardId>('esp32_devkit_v1');
+  const [isCompiling, setIsCompiling] = useState(false);
+  const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
+  const [compileFetchError, setCompileFetchError] = useState<string | null>(null);
+  const [showRawCompileLog, setShowRawCompileLog] = useState(false);
+  const [showSupportMatrix, setShowSupportMatrix] = useState(false);
+  const [exportedWokwi, setExportedWokwi] = useState(false);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const lineCount = useMemo(() => Math.max(1, code.split('\n').length), [code]);
+
+  const netlist = useMemo(
+    () => buildCircuitNetlist(boardPresent, components, extraWires),
+    [boardPresent, components, extraWires],
+  );
+  const wiringAudit = useMemo(() => auditCircuitWiring(netlist), [netlist]);
+
+  const combinedHardwareWarnings = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const w of wiringAudit) {
+      const msg = lang === 'th' ? w.messageTh : w.messageEn;
+      if (!seen.has(msg)) {
+        seen.add(msg);
+        list.push(msg);
+      }
+    }
+    for (const rw of simState.hardwareWarnings ?? []) {
+      if (!seen.has(rw)) {
+        seen.add(rw);
+        list.push(rw);
+      }
+    }
+    return list;
+  }, [wiringAudit, simState.hardwareWarnings, lang]);
+
+  const supportRows = useMemo(
+    () =>
+      components.map((c) => ({
+        comp: c,
+        support: getComponentSimulationSupport(c),
+      })),
+    [components],
+  );
+
+  const handleVerifyCompile = async () => {
+    setIsCompiling(true);
+    setCompileFetchError(null);
+    setShowRawCompileLog(false);
+
+    const runBrowserFallback = () => {
+      const localResult = verifySketchInBrowser(code, compileBoard);
+      setCompileResult(localResult);
+      setCompileFetchError(null);
+    };
+
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true') {
+      runBrowserFallback();
+      setIsCompiling(false);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, board: compileBoard }),
+      });
+      if (!res.ok) {
+        // Static hosts (e.g. Cloudflare Pages) or unavailable backend return 404/405/5xx -> fall back cleanly
+        runBrowserFallback();
+        return;
+      }
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        runBrowserFallback();
+        return;
+      }
+      const data = await res.json();
+      if (!data || typeof data.ok !== 'boolean') {
+        runBrowserFallback();
+        return;
+      }
+      setCompileResult(data as CompileResult);
+    } catch {
+      runBrowserFallback();
+    } finally {
+      setIsCompiling(false);
+    }
+  };
+
+  const jumpToEditorLine = (lineNumber: number) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const lines = code.split('\n');
+    const clampedLine = Math.max(1, Math.min(lines.length, lineNumber));
+    let offset = 0;
+    for (let i = 0; i < clampedLine - 1; i++) {
+      offset += lines[i].length + 1;
+    }
+    el.focus();
+    el.setSelectionRange(offset, offset + (lines[clampedLine - 1]?.length ?? 0));
+    const approxLineHeight = 19.2;
+    el.scrollTop = Math.max(0, (clampedLine - 3) * approxLineHeight);
+  };
+
+  const handleExportWokwi = () => {
+    const json = exportWokwiDiagramJson(boardPresent, components, extraWires);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'diagram.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportedWokwi(true);
+    window.setTimeout(() => setExportedWokwi(false), 1800);
+  };
 
   const quickSnippets = useMemo(
     () =>
@@ -166,42 +311,178 @@ export default function CodeSimulatorPanel({
 
   return (
     <div className="flex flex-col h-full gap-3">
-      {/* Toolbar */}
-      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#E5E0D5]">
-        <div className="flex items-center gap-2">
-          {!isRunning ? (
+      {/* Separated Toolbar: (1) Verify / Compile C++ vs (2) Run Simulation */}
+      <div className="flex flex-col gap-2 pb-2.5 border-b border-[#E5E0D5] shrink-0">
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
-              onClick={onRun}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              data-testid="verify-compile-btn"
+              disabled={isCompiling}
+              onClick={() => void handleVerifyCompile()}
+              title={
+                lang === 'th'
+                  ? 'ตรวจคอมไพล์ C++ จริงด้วย g++ C++17 สำหรับบอร์ดที่เลือก (แยกจากตัวรันจำลอง)'
+                  : 'Run real C++17 syntax & board hardware verification via g++ (separate from simulation)'
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-800 bg-stone-900 hover:bg-stone-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Play className="w-4 h-4 fill-current" />
-              <span>{t.runSim}</span>
+              {isCompiling ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+              )}
+              <span>{lang === 'th' ? 'ตรวจคอมไพล์' : 'Verify C++'}</span>
             </button>
-          ) : (
+
+            {!isRunning ? (
+              <button
+                type="button"
+                data-testid="run-sim-btn"
+                onClick={onRun}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>{t.runSim}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="stop-sim-btn"
+                onClick={onStop}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>{t.stopSim}</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={onStop}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={onReset}
+              aria-label={t.resetSim}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Square className="w-3.5 h-3.5 fill-current" />
-              <span>{t.stopSim}</span>
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{t.resetSim}</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onReset}
-            aria-label={t.resetSim}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>{t.resetSim}</span>
-          </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label={lang === 'th' ? 'รุ่นบอร์ดเป้าหมายสำหรับตรวจคอมไพล์' : 'Compile Target Board'}
+              data-testid="compile-board-select"
+              value={compileBoard}
+              onChange={(e) => setCompileBoard(e.target.value as CompileBoardId)}
+              className="px-2 py-1 rounded-md border border-[#D6D0C4] bg-white text-[11px] font-mono text-stone-700 focus:outline-none focus:border-[#EA580C] cursor-pointer"
+            >
+              {COMPILE_BOARD_OPTIONS.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+            <span className="text-[11px] font-mono tabular-nums text-stone-500">
+              {isRunning ? `RUN ${(simState.elapsedMs / 1000).toFixed(1)}s` : 'IDLE'}
+            </span>
+          </div>
         </div>
 
-        <div className="text-xs font-mono tabular-nums text-stone-500">
-          {isRunning ? `RUN · ${(simState.elapsedMs / 1000).toFixed(1)}s` : 'IDLE · 0.0s'}
-        </div>
+        {/* Real C++ Compiler Diagnostics Banner */}
+        {(compileResult || compileFetchError) && (
+          <div
+            data-testid="compile-result-panel"
+            className={`rounded-lg border px-2.5 py-2 text-xs space-y-1.5 ${
+              compileFetchError || (compileResult && !compileResult.ok)
+                ? 'border-red-200 bg-red-50 text-red-900'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold min-w-0">
+                {compileFetchError || (compileResult && !compileResult.ok) ? (
+                  <XCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                )}
+                <span className="truncate">
+                  {compileFetchError
+                    ? compileFetchError
+                    : compileResult?.ok
+                      ? compileResult.compilerEngine === 'browser-checker'
+                        ? lang === 'th'
+                          ? `ตรวจไวยากรณ์ผ่าน (โหมดเบราว์เซอร์ · ${compileResult.boardLabel})`
+                          : `Syntax OK (Browser · ${compileResult.boardLabel})`
+                        : lang === 'th'
+                          ? `คอมไพล์ผ่าน (${compileResult.boardLabel})`
+                          : `Compile OK (${compileResult.boardLabel})`
+                      : compileResult?.compilerEngine === 'browser-checker'
+                        ? lang === 'th'
+                          ? `พบข้อผิดพลาดไวยากรณ์ (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} จุด · โหมดเบราว์เซอร์)`
+                          : `Syntax Check Failed (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} error(s) · Browser)`
+                        : lang === 'th'
+                          ? `คอมไพล์ไม่ผ่าน (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} ข้อผิดพลาด)`
+                          : `Compile Failed (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} error(s))`}
+                </span>
+              </div>
+              {compileResult && (
+                <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] opacity-80">
+                  <span>{compileResult.durationMs}ms</span>
+                  {compileResult.rawLog && (
+                    <button
+                      type="button"
+                      onClick={() => setShowRawCompileLog((v) => !v)}
+                      className="underline cursor-pointer"
+                    >
+                      {showRawCompileLog ? 'Hide log' : 'Raw log'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompileResult(null);
+                      setCompileFetchError(null);
+                    }}
+                    className="hover:opacity-100 cursor-pointer"
+                    aria-label="Close compile diagnostics"
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {compileResult && compileResult.diagnostics.length > 0 && (
+              <div className="space-y-1 max-h-24 overflow-y-auto">
+                {compileResult.diagnostics.map((d, idx) => (
+                  <button
+                    key={`${d.line ?? 0}-${d.col ?? 0}-${idx}`}
+                    type="button"
+                    onClick={() => jumpToEditorLine(d.line ?? 1)}
+                    className={`w-full text-left font-mono text-[10.5px] px-1.5 py-1 rounded flex items-start gap-1.5 cursor-pointer transition-colors ${
+                      d.severity === 'error'
+                        ? 'bg-red-100/80 hover:bg-red-100 text-red-900'
+                        : 'bg-amber-100/80 hover:bg-amber-100 text-amber-950'
+                    }`}
+                  >
+                    <span className="font-bold shrink-0">
+                      L{d.line ?? 1}:{d.col ?? 1}
+                    </span>
+                    <span className="break-words">
+                      [{d.source === 'board_check' ? 'HW' : d.severity.toUpperCase()}] {d.message}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {showRawCompileLog && compileResult?.rawLog && (
+              <pre className="p-2 rounded bg-stone-900 text-stone-200 font-mono text-[10px] overflow-x-auto max-h-24">
+                {compileResult.rawLog}
+              </pre>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Compact Auto-Sketch + Connected Hardware Quick-Snippet Bar */}
@@ -278,6 +559,30 @@ export default function CodeSimulatorPanel({
         >
           <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
           <div className="font-mono break-words">{simState.error}</div>
+        </div>
+      )}
+
+      {/* Canonical Netlist & ESP32 Hardware Electrical Warnings */}
+      {combinedHardwareWarnings.length > 0 && (
+        <div
+          data-testid="hardware-warnings-panel"
+          className="rounded-lg border border-amber-300 bg-amber-50/90 px-2.5 py-2 text-xs text-amber-950 space-y-1 shrink-0"
+        >
+          <div className="flex items-center gap-1.5 font-semibold text-[11px] text-amber-900">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span>
+              {lang === 'th'
+                ? `แจ้งเตือนสายไฟ / ข้อจำกัดขาฮาร์ดแวร์ (${combinedHardwareWarnings.length})`
+                : `Wiring & Hardware Constraints (${combinedHardwareWarnings.length})`}
+            </span>
+          </div>
+          <ul className="space-y-0.5 max-h-20 overflow-y-auto font-mono text-[10.5px] text-amber-900 list-disc pl-4">
+            {combinedHardwareWarnings.map((msg, i) => (
+              <li key={i} className="break-words">
+                {msg}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -752,6 +1057,88 @@ export default function CodeSimulatorPanel({
             ))
           )}
         </div>
+      </div>
+
+      {/* Honest Peripheral Simulation Matrix + Wokwi diagram.json Export */}
+      <div
+        data-testid="support-matrix-panel"
+        className="rounded-xl border border-[#E5E0D5] bg-white overflow-hidden shrink-0"
+      >
+        <div className="flex items-center justify-between px-3 py-1.5 bg-[#F5F2EA] gap-2">
+          <button
+            type="button"
+            onClick={() => setShowSupportMatrix((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-stone-700 hover:text-stone-900 cursor-pointer min-w-0"
+          >
+            <Cpu className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+            <span className="truncate">
+              {lang === 'th'
+                ? `ขอบเขตการจำลอง (${supportRows.length} ชิ้น)`
+                : `Simulation Scope (${supportRows.length} parts)`}
+            </span>
+            {showSupportMatrix ? (
+              <ChevronUp className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="export-wokwi-btn"
+            onClick={handleExportWokwi}
+            title={
+              lang === 'th'
+                ? 'ส่งออกไฟล์ diagram.json สำหรับทดสอบเทียบใน Wokwi'
+                : 'Export diagram.json to verify this circuit in Wokwi'
+            }
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#D6D0C4] bg-white hover:border-[#EA580C] text-[10.5px] font-semibold text-stone-700 hover:text-[#C2410C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {exportedWokwi ? (
+              <Check className="w-3 h-3 text-emerald-600" />
+            ) : (
+              <Download className="w-3 h-3" />
+            )}
+            <span>{exportedWokwi ? 'diagram.json ✓' : 'Wokwi JSON'}</span>
+          </button>
+        </div>
+
+        {showSupportMatrix && (
+          <div className="p-2.5 border-t border-[#E5E0D5] space-y-1.5 max-h-36 overflow-y-auto text-[11px]">
+            <div className="text-[10.5px] text-stone-500 leading-snug">
+              {lang === 'th'
+                ? 'ตัวรันจำลองใช้ Netlist สายไฟชุดเดียวกับ 3D และผังวงจร · ตรวจ C++ จริงผ่านปุ่ม "ตรวจคอมไพล์" หรือส่งออก Wokwi diagram.json เพื่อเทียบเฟิร์มแวร์จริง'
+                : 'Live simulator shares the exact netlist with 3D & schematic · Use "Verify C++" for real g++ checks or export Wokwi diagram.json.'}
+            </div>
+            {supportRows.length === 0 ? (
+              <div className="text-[10.5px] text-stone-400 italic">
+                {lang === 'th'
+                  ? 'ยังไม่ได้วางอุปกรณ์เสริม (ESP32 DevKit V1 พร้อมจำลองขา GPIO)'
+                  : 'No external components placed yet (ESP32 DevKit V1 GPIOs active).'}
+              </div>
+            ) : (
+              supportRows.map(({ comp, support }) => (
+                <div
+                  key={comp.id}
+                  className="flex items-center justify-between gap-2 py-0.5 border-b border-[#F3EFE6] last:border-0"
+                >
+                  <span className="font-medium text-stone-800 truncate">{comp.label}</span>
+                  <span
+                    title={lang === 'th' ? support.reasonTh : support.reasonEn}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold whitespace-nowrap shrink-0 ${
+                      support.tier === 'live_sim'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : support.tier === 'power_passive'
+                          ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                          : 'bg-stone-100 text-stone-600 border border-stone-200'
+                    }`}
+                  >
+                    {lang === 'th' ? support.badgeTh : support.badgeEn}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

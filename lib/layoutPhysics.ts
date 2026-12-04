@@ -1,10 +1,9 @@
 import {
   COMPONENT_CATALOG,
   ESP32_BOARD_DIMS,
-  extractGpioNumber,
-  findBreadboardSocket,
   getComponentFootprintMm,
 } from './esp32Pinout';
+import { buildCircuitNetlist, getConnectedEsp32Gpio } from './circuitNetlist';
 import {
   BoardPose,
   ComponentType,
@@ -1102,103 +1101,10 @@ export function resolveEffectiveGpio(
   pinKey: string,
   components: PlacedComponent[],
   extraWires: WireConnection[] = [],
+  boardPresent = true,
 ): number | null {
-  const comp = components.find((c) => c.id === compId);
-  if (!comp) return null;
-
-  const direct = extractGpioNumber(comp.pinMap[pinKey]);
-  if (direct !== null) return direct;
-
-  if (extraWires.length === 0) return null;
-
-  // BFS across extraWires + breadboard shared electrical tie-strips
-  const epKey = (ep: WireEndpointRef) =>
-    ep.kind === 'esp32' ? `esp:${ep.pinLabel}` : `comp:${ep.compId}:${ep.pinKey}`;
-
-  const busMap = new Map<string, WireEndpointRef[]>();
-  for (const c of components) {
-    if (c.type !== 'breadboard') continue;
-    for (const p of COMPONENT_CATALOG.breadboard.pins) {
-      if (!p.busGroup) continue;
-      const bId = `${c.id}:${p.busGroup}`;
-      const arr = busMap.get(bId) ?? [];
-      arr.push({ kind: 'comp', compId: c.id, pinKey: p.key });
-      busMap.set(bId, arr);
-    }
-  }
-
-  const queue: WireEndpointRef[] = [{ kind: 'comp', compId, pinKey }];
-  const visited = new Set<string>([epKey(queue[0])]);
-
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    if (cur.kind === 'esp32') {
-      const g = extractGpioNumber(cur.pinLabel);
-      if (g !== null) return g;
-      continue;
-    }
-
-    const curComp = components.find((c) => c.id === cur.compId);
-    if (curComp) {
-      const mapped = extractGpioNumber(curComp.pinMap[cur.pinKey]);
-      if (mapped !== null) return mapped;
-
-      if (curComp.type === 'breadboard') {
-        const sockDef = findBreadboardSocket(cur.pinKey);
-        if (sockDef?.busGroup) {
-          for (const sibling of busMap.get(`${curComp.id}:${sockDef.busGroup}`) ?? []) {
-            const k = epKey(sibling);
-            if (!visited.has(k)) {
-              visited.add(k);
-              queue.push(sibling);
-            }
-          }
-        }
-      }
-
-      // Active transistor / driver / H-bridge / relay / level-shifter signal pass-through
-      const driverPassPins: string[] = [];
-      if (curComp.type === 'mosfet_driver' && cur.pinKey === 'out') {
-        driverPassPins.push('sig');
-      } else if (curComp.type === 'npn_transistor' && cur.pinKey === 'collector') {
-        driverPassPins.push('base');
-      } else if (curComp.type === 'motor_driver' && cur.pinKey === 'out_a') {
-        driverPassPins.push('in1', 'ena');
-      } else if (curComp.type === 'motor_driver' && cur.pinKey === 'out_b') {
-        driverPassPins.push('in3', 'enb');
-      } else if (curComp.type === 'relay' && (cur.pinKey === 'no' || cur.pinKey === 'nc')) {
-        driverPassPins.push('in');
-      } else if (curComp.type === 'level_shifter') {
-        if (cur.pinKey === 'hv1') driverPassPins.push('lv1');
-        else if (cur.pinKey === 'lv1') driverPassPins.push('hv1');
-        else if (cur.pinKey === 'hv2') driverPassPins.push('lv2');
-        else if (cur.pinKey === 'lv2') driverPassPins.push('hv2');
-      }
-      for (const dp of driverPassPins) {
-        const ep: WireEndpointRef = { kind: 'comp', compId: curComp.id, pinKey: dp };
-        const k = epKey(ep);
-        if (!visited.has(k)) {
-          visited.add(k);
-          queue.push(ep);
-        }
-      }
-    }
-
-    for (const w of extraWires) {
-      let next: WireEndpointRef | null = null;
-      if (areWireEndpointsEqual(w.from, cur)) next = w.to;
-      else if (areWireEndpointsEqual(w.to, cur)) next = w.from;
-      if (next) {
-        const k = epKey(next);
-        if (!visited.has(k)) {
-          visited.add(k);
-          queue.push(next);
-        }
-      }
-    }
-  }
-
-  return null;
+  const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
+  return getConnectedEsp32Gpio(netlist, compId, pinKey);
 }
 
 // ---------------------------------------------------------------------------
