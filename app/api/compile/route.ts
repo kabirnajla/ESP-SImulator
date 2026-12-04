@@ -17,6 +17,8 @@ interface BoardTargetInfo {
   label: string;
   fqbn: string;
   defineMacro: string;
+  arch: 'esp32' | 'avr' | 'rp2040' | 'stm32';
+  hasWifi: boolean;
   esp32InputOnlyCheck: boolean;
 }
 
@@ -26,6 +28,8 @@ const BOARD_TARGETS: Record<CompileBoardId, BoardTargetInfo> = {
     label: 'ESP32 DevKit V1 (DOIT)',
     fqbn: 'esp32:esp32:esp32doit-devkit-v1',
     defineMacro: 'ARDUINO_ESP32_DEV',
+    arch: 'esp32',
+    hasWifi: true,
     esp32InputOnlyCheck: true,
   },
   esp32_s3: {
@@ -33,6 +37,8 @@ const BOARD_TARGETS: Record<CompileBoardId, BoardTargetInfo> = {
     label: 'ESP32-S3 DevKitC',
     fqbn: 'esp32:esp32:esp32s3',
     defineMacro: 'ARDUINO_ESP32S3_DEV',
+    arch: 'esp32',
+    hasWifi: true,
     esp32InputOnlyCheck: false,
   },
   esp32_c3: {
@@ -40,6 +46,8 @@ const BOARD_TARGETS: Record<CompileBoardId, BoardTargetInfo> = {
     label: 'ESP32-C3 SuperMini',
     fqbn: 'esp32:esp32:esp32c3',
     defineMacro: 'ARDUINO_ESP32C3_DEV',
+    arch: 'esp32',
+    hasWifi: true,
     esp32InputOnlyCheck: false,
   },
   arduino_uno: {
@@ -47,6 +55,8 @@ const BOARD_TARGETS: Record<CompileBoardId, BoardTargetInfo> = {
     label: 'Arduino Uno R3 (ATmega328P)',
     fqbn: 'arduino:avr:uno',
     defineMacro: 'ARDUINO_AVR_UNO',
+    arch: 'avr',
+    hasWifi: false,
     esp32InputOnlyCheck: false,
   },
   arduino_mega: {
@@ -54,6 +64,8 @@ const BOARD_TARGETS: Record<CompileBoardId, BoardTargetInfo> = {
     label: 'Arduino Mega 2560',
     fqbn: 'arduino:avr:mega',
     defineMacro: 'ARDUINO_AVR_MEGA2560',
+    arch: 'avr',
+    hasWifi: false,
     esp32InputOnlyCheck: false,
   },
   arduino_nano: {
@@ -61,6 +73,8 @@ const BOARD_TARGETS: Record<CompileBoardId, BoardTargetInfo> = {
     label: 'Arduino Nano',
     fqbn: 'arduino:avr:nano',
     defineMacro: 'ARDUINO_AVR_NANO',
+    arch: 'avr',
+    hasWifi: false,
     esp32InputOnlyCheck: false,
   },
   rpi_pico_w: {
@@ -68,6 +82,8 @@ const BOARD_TARGETS: Record<CompileBoardId, BoardTargetInfo> = {
     label: 'Raspberry Pi Pico W (RP2040)',
     fqbn: 'rp2040:rp2040:rpipicow',
     defineMacro: 'ARDUINO_RASPBERRY_PI_PICO_W',
+    arch: 'rp2040',
+    hasWifi: true,
     esp32InputOnlyCheck: false,
   },
   stm32_bluepill: {
@@ -75,6 +91,8 @@ const BOARD_TARGETS: Record<CompileBoardId, BoardTargetInfo> = {
     label: 'STM32F103 Blue Pill',
     fqbn: 'STMicroelectronics:stm32:GenF1',
     defineMacro: 'ARDUINO_BLUEPILL_F103C8',
+    arch: 'stm32',
+    hasWifi: false,
     esp32InputOnlyCheck: false,
   },
 };
@@ -94,6 +112,8 @@ const ALLOWED_HEADERS = new Set([
   'Adafruit_NeoPixel.h',
   'Adafruit_INA219.h',
   'WiFi.h',
+  'esp_now.h',
+  'esp_wifi.h',
   'math.h',
   'cmath',
   'stdint.h',
@@ -480,15 +500,39 @@ public:
   'WiFi.h': `#pragma once
 #include "Arduino.h"
 #define WL_CONNECTED 3
+#define WL_DISCONNECTED 6
 #define WIFI_STA 1
+#define WIFI_AP 2
 class WiFiClass {
 public:
   void mode(int m) { (void)m; }
   void begin(const char* ssid, const char* pass = nullptr) { (void)ssid; (void)pass; }
   int status() { return WL_CONNECTED; }
   String localIP() { return String("192.168.1.42"); }
+  String macAddress() { return String("24:0A:C4:00:00:01"); }
 };
 extern WiFiClass WiFi;
+`,
+  'esp_wifi.h': `#pragma once
+#include "Arduino.h"
+`,
+  'esp_now.h': `#pragma once
+#include "Arduino.h"
+#define ESP_OK 0
+#define ESP_FAIL -1
+typedef int esp_err_t;
+typedef struct esp_now_peer_info {
+  uint8_t peer_addr[6];
+  uint8_t channel;
+  bool encrypt;
+} esp_now_peer_info_t;
+inline esp_err_t esp_now_init() { return ESP_OK; }
+inline esp_err_t esp_now_add_peer(const uint8_t* mac, int ch = 1) { (void)mac; (void)ch; return ESP_OK; }
+inline esp_err_t esp_now_add_peer(const esp_now_peer_info_t* peer) { (void)peer; return ESP_OK; }
+template <typename T>
+inline esp_err_t esp_now_send(const uint8_t* mac, const T& data, size_t len = 0) { (void)mac; (void)data; (void)len; return ESP_OK; }
+template <typename Cb>
+inline esp_err_t esp_now_register_recv_cb(Cb cb) { (void)cb; return ESP_OK; }
 `,
 };
 
@@ -580,6 +624,58 @@ function runBoardHardwareChecks(code: string, target: BoardTargetInfo): CompileD
       message: `Missing 'void loop()' entry point required for ${target.label}.`,
     });
   }
+
+  // Enforce real board architecture & Wi-Fi hardware compatibility
+  lines.forEach((raw, idx) => {
+    const stripped = raw.replace(/\/\/.*$/, '');
+    const lineNum = idx + 1;
+    const incM = stripped.match(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/);
+    if (incM) {
+      const hdr = incM[1].trim();
+      if ((hdr === 'esp_now.h' || hdr === 'esp_wifi.h' || hdr === 'ESP32Servo.h') && target.arch !== 'esp32') {
+        diagnostics.push({
+          line: lineNum,
+          col: 1,
+          severity: 'error',
+          source: 'board_check',
+          message: `'#include <${hdr}>' requires an ESP32 target and is NOT supported on ${target.label}.`,
+        });
+      }
+      if (hdr === 'WiFi.h' && !target.hasWifi) {
+        diagnostics.push({
+          line: lineNum,
+          col: 1,
+          severity: 'error',
+          source: 'board_check',
+          message: `'#include <WiFi.h>' requires a Wi-Fi-capable board and is NOT supported on ${target.label}.`,
+        });
+      }
+    }
+    if (target.arch !== 'esp32') {
+      const espApiM = stripped.match(/\b(esp_now_init|esp_now_add_peer|esp_now_send|esp_now_register_recv_cb|ledcSetup|ledcAttachPin|ledcWrite|ledcWriteTone)\s*\(/);
+      if (espApiM) {
+        diagnostics.push({
+          line: lineNum,
+          col: (espApiM.index ?? 0) + 1,
+          severity: 'error',
+          source: 'board_check',
+          message: `ESP32-only API '${espApiM[1]}()' is NOT available on ${target.label}.`,
+        });
+      }
+    }
+    if (!target.hasWifi) {
+      const wifiM = stripped.match(/\bWiFi\s*\./);
+      if (wifiM) {
+        diagnostics.push({
+          line: lineNum,
+          col: (wifiM.index ?? 0) + 1,
+          severity: 'error',
+          source: 'board_check',
+          message: `WiFi hardware API is NOT available on ${target.label} (board has no Wi-Fi radio).`,
+        });
+      }
+    }
+  });
 
   if (!target.esp32InputOnlyCheck) return diagnostics;
 

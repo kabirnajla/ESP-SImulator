@@ -1130,3 +1130,86 @@ export function getComponentDisplayName(
   return lang === 'th' ? item.nameTh : item.nameEn;
 }
 
+const ESP32_OUTPUT_SAFE_POOL = [4, 5, 13, 14, 15, 16, 17, 18, 19, 23, 25, 26, 27, 32, 33, 2];
+const ESP32_ADC_ANALOG_POOL = [34, 35, 36, 39, 32, 33, 25, 26, 27, 14, 13, 4, 15];
+
+function gpioToEsp32Label(gpio: number): string {
+  const pin = ESP32_PINS.find((p) => p.gpio === gpio);
+  return pin ? pin.label : `D${gpio}`;
+}
+
+function isAnalogSensorPin(compType: ComponentType, pinKey: string): boolean {
+  if (pinKey === 'ao' || pinKey === 'sense') return true;
+  if (compType === 'potentiometer' && pinKey === 'sig') return true;
+  return false;
+}
+
+/**
+ * Computes a collision-free ESP32 pinMap for a newly placed component so adding
+ * multiple LEDs, servos, or sensors automatically picks unused GPIOs while
+ * respecting ESP32 input-only restrictions and sharing power/I2C rails.
+ */
+export function autoAssignComponentPinMap(
+  type: ComponentType,
+  existingComponents: PlacedComponent[],
+  extraWires: Array<{ from: { kind: string; pinLabel?: string }; to: { kind: string; pinLabel?: string } }> = [],
+): Record<string, string> {
+  const spec = COMPONENT_CATALOG[type];
+  if (!spec) return {};
+
+  const usedGpios = new Set<number>();
+  for (const c of existingComponents) {
+    for (const espPin of Object.values(c.pinMap)) {
+      const g = extractGpioNumber(espPin);
+      if (g !== null) usedGpios.add(g);
+    }
+  }
+  for (const w of extraWires) {
+    if (w.from.kind === 'esp32' && w.from.pinLabel) {
+      const g = extractGpioNumber(w.from.pinLabel);
+      if (g !== null) usedGpios.add(g);
+    }
+    if (w.to.kind === 'esp32' && w.to.pinLabel) {
+      const g = extractGpioNumber(w.to.pinLabel);
+      if (g !== null) usedGpios.add(g);
+    }
+  }
+
+  const pinMap: Record<string, string> = {};
+  for (const pin of spec.pins) {
+    if (pin.defaultGpio === undefined) continue;
+    const rawDefault = String(pin.defaultGpio);
+
+    // Power rails and I2C buses share safely
+    if (
+      pin.kind === 'power3v3' ||
+      pin.kind === 'power5v' ||
+      pin.kind === 'gnd' ||
+      pin.kind === 'i2c_sda' ||
+      pin.kind === 'i2c_scl'
+    ) {
+      pinMap[pin.key] = rawDefault;
+      continue;
+    }
+
+    const defaultNum = extractGpioNumber(rawDefault);
+    if (defaultNum !== null && !usedGpios.has(defaultNum)) {
+      pinMap[pin.key] = rawDefault;
+      usedGpios.add(defaultNum);
+      continue;
+    }
+
+    const pool = isAnalogSensorPin(type, pin.key) ? ESP32_ADC_ANALOG_POOL : ESP32_OUTPUT_SAFE_POOL;
+    const freeGpio = pool.find((g) => !usedGpios.has(g));
+    if (freeGpio !== undefined) {
+      pinMap[pin.key] = gpioToEsp32Label(freeGpio);
+      usedGpios.add(freeGpio);
+    } else {
+      pinMap[pin.key] = rawDefault;
+    }
+  }
+
+  return pinMap;
+}
+
+

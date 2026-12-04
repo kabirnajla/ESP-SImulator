@@ -4,6 +4,8 @@ interface ClientBoardTarget {
   id: CompileBoardId;
   label: string;
   fqbn: string;
+  arch: 'esp32' | 'avr' | 'rp2040' | 'stm32';
+  hasWifi: boolean;
   esp32InputOnlyCheck: boolean;
 }
 
@@ -12,48 +14,64 @@ const CLIENT_BOARD_TARGETS: Record<CompileBoardId, ClientBoardTarget> = {
     id: 'esp32_devkit_v1',
     label: 'ESP32 DevKit V1 (DOIT)',
     fqbn: 'esp32:esp32:esp32doit-devkit-v1',
+    arch: 'esp32',
+    hasWifi: true,
     esp32InputOnlyCheck: true,
   },
   esp32_s3: {
     id: 'esp32_s3',
     label: 'ESP32-S3 DevKitC',
     fqbn: 'esp32:esp32:esp32s3',
+    arch: 'esp32',
+    hasWifi: true,
     esp32InputOnlyCheck: false,
   },
   esp32_c3: {
     id: 'esp32_c3',
     label: 'ESP32-C3 SuperMini',
     fqbn: 'esp32:esp32:esp32c3',
+    arch: 'esp32',
+    hasWifi: true,
     esp32InputOnlyCheck: false,
   },
   arduino_uno: {
     id: 'arduino_uno',
     label: 'Arduino Uno (ATmega328P)',
     fqbn: 'arduino:avr:uno',
+    arch: 'avr',
+    hasWifi: false,
     esp32InputOnlyCheck: false,
   },
   arduino_mega: {
     id: 'arduino_mega',
     label: 'Arduino Mega 2560',
     fqbn: 'arduino:avr:mega',
+    arch: 'avr',
+    hasWifi: false,
     esp32InputOnlyCheck: false,
   },
   arduino_nano: {
     id: 'arduino_nano',
     label: 'Arduino Nano',
     fqbn: 'arduino:avr:nano',
+    arch: 'avr',
+    hasWifi: false,
     esp32InputOnlyCheck: false,
   },
   rpi_pico_w: {
     id: 'rpi_pico_w',
     label: 'Raspberry Pi Pico W (RP2040)',
     fqbn: 'rp2040:rp2040:rpipicow',
+    arch: 'rp2040',
+    hasWifi: true,
     esp32InputOnlyCheck: false,
   },
   stm32_bluepill: {
     id: 'stm32_bluepill',
     label: 'STM32F103C8 Blue Pill',
     fqbn: 'STMicroelectronics:stm32:GenF1',
+    arch: 'stm32',
+    hasWifi: false,
     esp32InputOnlyCheck: false,
   },
 };
@@ -72,6 +90,8 @@ const SIMULATOR_SUPPORTED_HEADERS = new Set([
   'Adafruit_NeoPixel.h',
   'Adafruit_INA219.h',
   'WiFi.h',
+  'esp_now.h',
+  'esp_wifi.h',
   'math.h',
   'cmath',
   'stdint.h',
@@ -420,13 +440,30 @@ function checkBoardAndSimulatorCompatibility(
   const rawLines = code.split(/\r?\n/);
   const maskedLines = masked.split(/\r?\n/);
 
-  // 2. Check #include compatibility with browser simulator
+  // 2. Check #include compatibility with target architecture AND browser simulator
+  const ESP32_ONLY_HEADERS = new Set(['esp_now.h', 'esp_wifi.h', 'ESP32Servo.h']);
   rawLines.forEach((raw, idx) => {
     const trimmed = raw.trim();
     const incMatch = trimmed.match(/^#\s*include\s*([<"])([^>"]+)[>"]/);
     if (incMatch) {
       const header = incMatch[2].trim();
-      if (!SIMULATOR_SUPPORTED_HEADERS.has(header)) {
+      if (target.arch !== 'esp32' && ESP32_ONLY_HEADERS.has(header)) {
+        diagnostics.push({
+          severity: 'error',
+          line: idx + 1,
+          col: 1,
+          source: 'board_check',
+          message: `Fatal error: ${header}: No such file or directory for target ${target.label} (${target.fqbn}) — ESP32-only SDK header.`,
+        });
+      } else if (!target.hasWifi && header === 'WiFi.h') {
+        diagnostics.push({
+          severity: 'error',
+          line: idx + 1,
+          col: 1,
+          source: 'board_check',
+          message: `Fatal error: WiFi.h requires a Wi-Fi MCU target — ${target.label} (${target.fqbn}) has no integrated Wi-Fi radio.`,
+        });
+      } else if (!SIMULATOR_SUPPORTED_HEADERS.has(header)) {
         diagnostics.push({
           severity: 'warning',
           line: idx + 1,
@@ -437,6 +474,37 @@ function checkBoardAndSimulatorCompatibility(
       }
     }
   });
+
+  // 2b. Reject ESP32-only peripheral APIs (LEDC PWM, ESP-NOW) or WiFi API on non-compatible board targets
+  if (target.arch !== 'esp32') {
+    const espApiRe = /\b(esp_now_init|esp_now_send|esp_now_add_peer|esp_now_register_recv_cb|esp_wifi_set_channel|ledcSetup|ledcAttachPin|ledcWrite|ledcWriteTone)\s*\(/g;
+    maskedLines.forEach((stripped, idx) => {
+      let m: RegExpExecArray | null;
+      while ((m = espApiRe.exec(stripped)) !== null) {
+        diagnostics.push({
+          severity: 'error',
+          line: idx + 1,
+          col: m.index + 1,
+          source: 'board_check',
+          message: `'${m[1]}' was not declared in this scope for ${target.label} (${target.fqbn}) — ESP32-specific API.`,
+        });
+      }
+    });
+  }
+  if (!target.hasWifi) {
+    maskedLines.forEach((stripped, idx) => {
+      const wifiIdx = stripped.search(/\bWiFi\s*\./);
+      if (wifiIdx >= 0) {
+        diagnostics.push({
+          severity: 'error',
+          line: idx + 1,
+          col: wifiIdx + 1,
+          source: 'board_check',
+          message: `'WiFi' does not exist on ${target.label} (${target.fqbn}) — target lacks Wi-Fi hardware.`,
+        });
+      }
+    });
+  }
 
   // 3. Collect simple pin constants (#define / const int) for ESP32 hardware pin checks
   if (target.esp32InputOnlyCheck) {
@@ -547,7 +615,7 @@ export function verifySketchInBrowser(
       ? diagnostics
           .map((d) => `sketch.ino:${d.line ?? 1}:${d.col ?? 1}: ${d.severity}: ${d.message}`)
           .join('\n')
-      : `[browser-checker] OK (${target.fqbn}) — braces, semicolons, setup()/loop(), and simulator compatibility verified.`;
+      : `[browser-checker] Syntax check OK (${target.fqbn}) — braces, semicolons, setup()/loop(), and target API rules verified (not compiled/linked to firmware binary).`;
 
   return {
     ok: !hasErrors,

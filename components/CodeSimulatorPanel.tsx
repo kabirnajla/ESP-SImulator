@@ -25,7 +25,10 @@ import {
   ChevronUp,
   Download,
   Cpu,
+  Wifi,
+  Radio,
 } from 'lucide-react';
+import { COMPONENT_CATALOG } from '@/lib/esp32Pinout';
 import type { UiCopy } from '@/lib/i18n/index';
 import { buildComponentQuickSnippet } from '@/lib/hardwareSnippets';
 import {
@@ -63,6 +66,11 @@ interface CodeSimulatorPanelProps {
   boardPresent?: boolean;
   code: string;
   onChangeCode: (next: string) => void;
+  boardCodes?: Record<string, string>;
+  onChangeBoardCode?: (boardId: string, nextCode: string) => void;
+  sdPersist?: boolean;
+  onToggleSdPersist?: () => void;
+  onClearSdFiles?: () => void;
   isRunning: boolean;
   onRun: () => void;
   onStop: () => void;
@@ -87,6 +95,11 @@ export default function CodeSimulatorPanel({
   boardPresent = true,
   code,
   onChangeCode,
+  boardCodes = {},
+  onChangeBoardCode,
+  sdPersist = true,
+  onToggleSdPersist,
+  onClearSdFiles,
   isRunning,
   onRun,
   onStop,
@@ -106,6 +119,8 @@ export default function CodeSimulatorPanel({
 }: CodeSimulatorPanelProps) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [insertedId, setInsertedId] = useState<string | null>(null);
+  const [activeEditorBoardId, setActiveEditorBoardId] = useState<string>('main');
+  const [activeSerialBoardId, setActiveSerialBoardId] = useState<string>('main');
   const [compileBoard, setCompileBoard] = useState<CompileBoardId>('esp32_devkit_v1');
   const [isCompiling, setIsCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
@@ -116,7 +131,33 @@ export default function CodeSimulatorPanel({
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const lineCount = useMemo(() => Math.max(1, code.split('\n').length), [code]);
+  const mcuBoards = useMemo(
+    () =>
+      components
+        .filter((c) => COMPONENT_CATALOG[c.type]?.category === 'mcu')
+        .map((c, idx) => ({
+          comp: c,
+          mac: `24:0A:C4:00:00:${(idx + 2).toString(16).toUpperCase().padStart(2, '0')}`,
+          runnable: getComponentSimulationSupport(c).tier === 'live_sim',
+        })),
+    [components],
+  );
+  const runnableMcuBoards = useMemo(() => mcuBoards.filter((b) => b.runnable), [mcuBoards]);
+  const effectiveEditorBoardId =
+    activeEditorBoardId === 'main' || runnableMcuBoards.some((b) => b.comp.id === activeEditorBoardId)
+      ? activeEditorBoardId
+      : 'main';
+  const activeCode =
+    effectiveEditorBoardId === 'main' ? code : (boardCodes[effectiveEditorBoardId] ?? '');
+  const handleActiveCodeChange = (nextVal: string) => {
+    if (effectiveEditorBoardId === 'main') {
+      onChangeCode(nextVal);
+    } else {
+      onChangeBoardCode?.(effectiveEditorBoardId, nextVal);
+    }
+  };
+
+  const lineCount = useMemo(() => Math.max(1, activeCode.split('\n').length), [activeCode]);
 
   const netlist = useMemo(
     () => buildCircuitNetlist(boardPresent, components, extraWires),
@@ -158,7 +199,7 @@ export default function CodeSimulatorPanel({
     setShowRawCompileLog(false);
 
     const runBrowserFallback = () => {
-      const localResult = verifySketchInBrowser(code, compileBoard);
+      const localResult = verifySketchInBrowser(activeCode, compileBoard);
       setCompileResult(localResult);
       setCompileFetchError(null);
     };
@@ -173,7 +214,7 @@ export default function CodeSimulatorPanel({
       const res = await fetch('/api/compile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, board: compileBoard }),
+        body: JSON.stringify({ code: activeCode, board: compileBoard }),
       });
       if (!res.ok) {
         // Static hosts (e.g. Cloudflare Pages) or unavailable backend return 404/405/5xx -> fall back cleanly
@@ -201,7 +242,7 @@ export default function CodeSimulatorPanel({
   const jumpToEditorLine = (lineNumber: number) => {
     const el = textareaRef.current;
     if (!el) return;
-    const lines = code.split('\n');
+    const lines = activeCode.split('\n');
     const clampedLine = Math.max(1, Math.min(lines.length, lineNumber));
     let offset = 0;
     for (let i = 0; i < clampedLine - 1; i++) {
@@ -229,20 +270,31 @@ export default function CodeSimulatorPanel({
   const quickSnippets = useMemo(
     () =>
       components
-        .filter(
-          (c) =>
-            c.type !== 'breadboard' &&
-            c.type !== 'battery18650' &&
-            c.type !== 'tp4056_charger' &&
-            c.type !== 'buck_converter' &&
-            !isPropComponent(c.type),
-        )
+        .filter((c) => {
+          if (
+            c.type === 'breadboard' ||
+            c.type === 'battery18650' ||
+            c.type === 'tp4056_charger' ||
+            c.type === 'buck_converter' ||
+            c.type === 'boost_converter' ||
+            c.type === 'dc_power_12v' ||
+            c.type === 'capacitor_module' ||
+            c.type === 'cad_glb' ||
+            COMPONENT_CATALOG[c.type]?.category === 'mcu' ||
+            isPropComponent(c.type)
+          ) {
+            return false;
+          }
+          const sup = getComponentSimulationSupport(c);
+          return sup.tier !== 'visual_cad_only';
+        })
         .map((c) => buildComponentQuickSnippet(c, components, extraWires)),
     [components, extraWires],
   );
 
   const hasDht = components.some((c) => c.type === 'dht22');
   const hasSoilMoisture = components.some((c) => c.type === 'soil_moisture');
+  const hasMq2 = components.some((c) => c.type === 'mq2_gas');
   const hasUltrasonic = components.some((c) => c.type === 'hcsr04');
   const hasLdr = components.some((c) => c.type === 'ldr');
   const hasSolarPanel = components.some((c) => c.type === 'solar_panel');
@@ -254,11 +306,16 @@ export default function CodeSimulatorPanel({
   const hasLcd = components.some((c) => c.type === 'lcd1602');
   const hasMicroSd = components.some((c) => c.type === 'microsd');
   const hasBuzzer = components.some((c) => c.type === 'buzzer');
+  const usesWifiOrEspNow =
+    /\b(WiFi|esp_now_)\b/.test(activeCode) ||
+    /\b(WiFi|esp_now_)\b/.test(code) ||
+    runnableMcuBoards.length > 0;
   const pots = components.filter((c) => c.type === 'potentiometer');
   const buttons = components.filter((c) => c.type === 'button');
   const hasInteractiveInputs =
     hasDht ||
     hasSoilMoisture ||
+    hasMq2 ||
     hasUltrasonic ||
     hasLdr ||
     hasSolarPanel ||
@@ -267,6 +324,7 @@ export default function CodeSimulatorPanel({
     hasWaterTank ||
     hasWaterPump ||
     hasWaterLevel ||
+    usesWifiOrEspNow ||
     pots.length > 0 ||
     buttons.length > 0;
 
@@ -275,10 +333,15 @@ export default function CodeSimulatorPanel({
   );
 
   const sdEntries = Object.entries(simState.sdFiles ?? {});
+  const serialBoards = Object.entries(simState.boardStates ?? {});
+  const displayedSerialLogs =
+    activeSerialBoardId === 'main' || !simState.boardStates?.[activeSerialBoardId]
+      ? simState.serialLogs
+      : simState.boardStates[activeSerialBoardId].serialLogs;
 
   const handleCopyCode = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(code);
+      void navigator.clipboard.writeText(activeCode);
     }
     setCopiedCode(true);
     window.setTimeout(() => setCopiedCode(false), 1500);
@@ -411,18 +474,18 @@ export default function CodeSimulatorPanel({
                     : compileResult?.ok
                       ? compileResult.compilerEngine === 'browser-checker'
                         ? lang === 'th'
-                          ? `ตรวจไวยากรณ์ผ่าน (โหมดเบราว์เซอร์ · ${compileResult.boardLabel})`
-                          : `Syntax OK (Browser · ${compileResult.boardLabel})`
+                          ? `ตรวจไวยากรณ์ผ่าน (เบราว์เซอร์ · ยังไม่ build · ${compileResult.boardLabel})`
+                          : `Syntax OK (Browser only · Not built · ${compileResult.boardLabel})`
                         : lang === 'th'
-                          ? `คอมไพล์ผ่าน (${compileResult.boardLabel})`
-                          : `Compile OK (${compileResult.boardLabel})`
+                          ? `ตรวจไวยากรณ์ C++ ผ่าน (g++ -fsyntax-only · ยังไม่ link .bin · ${compileResult.boardLabel})`
+                          : `C++ Syntax OK (g++ -fsyntax-only · Not linked · ${compileResult.boardLabel})`
                       : compileResult?.compilerEngine === 'browser-checker'
                         ? lang === 'th'
-                          ? `พบข้อผิดพลาดไวยากรณ์ (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} จุด · โหมดเบราว์เซอร์)`
-                          : `Syntax Check Failed (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} error(s) · Browser)`
+                          ? `ไม่ผ่านตรวจไวยากรณ์/บอร์ด (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} จุด · ยังไม่ build)`
+                          : `Syntax / Target Check Failed (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} error(s) · Not built)`
                         : lang === 'th'
-                          ? `คอมไพล์ไม่ผ่าน (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} ข้อผิดพลาด)`
-                          : `Compile Failed (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} error(s))`}
+                          ? `ไม่ผ่านตรวจโค้ด/บอร์ด (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} ข้อผิดพลาด · g++ syntax check)`
+                          : `Check Failed (${compileResult?.diagnostics.filter((d) => d.severity === 'error').length ?? 1} error(s) · g++ syntax check)`}
                 </span>
               </div>
               {compileResult && (
@@ -586,11 +649,56 @@ export default function CodeSimulatorPanel({
         </div>
       )}
 
-      {/* Arduino / ESP32 C++ Editor with Synced Line Numbers */}
+      {/* Arduino / ESP32 C++ Editor with Multi-Board Switcher & Synced Line Numbers */}
       <div className="flex flex-col flex-1 min-h-[190px] rounded-xl border border-[#DED8CA] bg-[#1E1E1E] overflow-hidden">
+        {runnableMcuBoards.length > 0 && (
+          <div
+            data-testid="multi-board-editor-tabs"
+            className="flex items-center gap-1 px-2.5 py-1.5 bg-[#19191A] border-b border-[#2E2E30] overflow-x-auto"
+          >
+            <button
+              type="button"
+              onClick={() => setActiveEditorBoardId('main')}
+              className={`px-2 py-0.5 rounded text-[10.5px] font-mono whitespace-nowrap cursor-pointer ${
+                effectiveEditorBoardId === 'main'
+                  ? 'bg-[#EA580C] text-white font-semibold'
+                  : 'bg-[#2A2A2D] text-stone-300 hover:bg-[#353538]'
+              }`}
+            >
+              ESP32 Main (24:0A:C4:00:00:01)
+            </button>
+            {runnableMcuBoards.map((b) => (
+              <button
+                key={b.comp.id}
+                type="button"
+                data-testid={`board-editor-tab-${b.comp.id}`}
+                onClick={() => {
+                  setActiveEditorBoardId(b.comp.id);
+                  if (!boardCodes[b.comp.id]) {
+                    onChangeBoardCode?.(
+                      b.comp.id,
+                      `#include <esp_now.h>\n#include <WiFi.h>\n\nvoid OnDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {\n  Serial.println("RX [" + String(mac) + "]: " + String(incomingData));\n  esp_now_send(mac, "ACK:" + String(incomingData));\n}\n\nvoid setup() {\n  Serial.begin(115200);\n  WiFi.mode(WIFI_STA);\n  esp_now_init();\n  esp_now_register_recv_cb(OnDataRecv);\n  Serial.println("${b.comp.label} MAC=${b.mac} Ready");\n}\n\nvoid loop() {\n  delay(400);\n}\n`,
+                    );
+                  }
+                }}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-mono whitespace-nowrap cursor-pointer ${
+                  effectiveEditorBoardId === b.comp.id
+                    ? 'bg-[#EA580C] text-white font-semibold'
+                    : 'bg-[#2A2A2D] text-stone-300 hover:bg-[#353538]'
+                }`}
+              >
+                {b.comp.label} ({b.mac})
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex items-center justify-between px-3 py-1.5 bg-[#252526] border-b border-[#333333] text-xs text-stone-300 gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="font-mono text-[11.5px] shrink-0">sketch_esp32.ino</span>
+            <span className="font-mono text-[11.5px] shrink-0">
+              {effectiveEditorBoardId === 'main'
+                ? 'sketch_esp32.ino'
+                : `${effectiveEditorBoardId.slice(0, 14)}.ino`}
+            </span>
             {codeFeedback && (
               <span
                 data-testid="code-feedback-badge"
@@ -635,9 +743,9 @@ export default function CodeSimulatorPanel({
           <textarea
             ref={textareaRef}
             aria-label="ESP32 Arduino C++ Code Editor"
-            value={code}
+            value={activeCode}
             onChange={(e) => {
-              onChangeCode(e.target.value);
+              handleActiveCodeChange(e.target.value);
               syncCursorPosition();
             }}
             onSelect={syncCursorPosition}
@@ -664,14 +772,49 @@ export default function CodeSimulatorPanel({
 
           {hasMicroSd && (
             <div className="rounded-lg border border-[#D6D0C4] bg-white px-3 py-1.5 text-xs">
-              <div className="flex items-center justify-between text-[11px] font-semibold text-stone-700 mb-1">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-700 mb-1 flex-wrap">
                 <span className="inline-flex items-center gap-1.5">
                   <HardDrive className="w-3.5 h-3.5 text-blue-600" />
                   <span>MicroSD Virtual Files ({sdEntries.length})</span>
                 </span>
-                <span className="font-mono text-[10px] text-stone-400">
-                  {simState.sdActive ? 'SPI R/W' : 'IDLE'}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="sd-persist-toggle"
+                    onClick={onToggleSdPersist}
+                    title={
+                      lang === 'th'
+                        ? 'สลับโหมดเก็บไฟล์บน MicroSD ข้ามการหยุด/เริ่มรัน หรือล้างทุกครั้งที่เริ่มใหม่'
+                        : 'Toggle persistent MicroSD card across runs vs temporary per-run session'
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
+                      sdPersist
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                        : 'border-amber-300 bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    {sdPersist
+                      ? lang === 'th'
+                        ? 'การ์ดถาวร (จำไฟล์ข้ามรอบ)'
+                        : 'Persist Card'
+                      : lang === 'th'
+                        ? 'ไฟล์ชั่วคราว (ล้างเมื่อเริ่มรัน)'
+                        : 'Temp (Reset on Run)'}
+                  </button>
+                  {sdEntries.length > 0 && onClearSdFiles && (
+                    <button
+                      type="button"
+                      data-testid="sd-clear-btn"
+                      onClick={onClearSdFiles}
+                      className="px-1.5 py-0.5 rounded border border-stone-200 bg-stone-50 hover:bg-red-50 hover:text-red-700 text-[10px] font-semibold text-stone-600 cursor-pointer"
+                    >
+                      {lang === 'th' ? 'ล้างการ์ด' : 'Format'}
+                    </button>
+                  )}
+                  <span className="font-mono text-[10px] text-stone-400">
+                    {simState.sdActive ? 'SPI R/W' : 'IDLE'}
+                  </span>
+                </div>
               </div>
               {sdEntries.length === 0 ? (
                 <div className="font-mono text-[11px] text-stone-400">
@@ -953,7 +1096,7 @@ export default function CodeSimulatorPanel({
             <label className="block space-y-1">
               <div className="flex justify-between items-center gap-2 text-xs">
                 <span className="text-stone-600">
-                  {t.distance}
+                  {t.distance} (2–400 cm)
                   {spatialSensorInfo?.ultrasonicTargetLabel && (
                     <span className="ml-1.5 text-[10px] font-mono text-[#EA580C]">
                       (3D: {spatialSensorInfo.ultrasonicTargetLabel})
@@ -966,8 +1109,9 @@ export default function CodeSimulatorPanel({
               </div>
               <input
                 type="range"
+                data-testid="hcsr04-distance-slider"
                 min={2}
-                max={200}
+                max={400}
                 value={envInputs.distanceCm}
                 onChange={(e) =>
                   onUpdateEnvInputs((p) => ({ ...p, distanceCm: Number(e.target.value) }))
@@ -977,22 +1121,50 @@ export default function CodeSimulatorPanel({
             </label>
           )}
 
-          {hasSoilMoisture && !hasDht && (
+          {hasSoilMoisture && (
             <label className="block space-y-1">
               <div className="flex justify-between text-xs">
-                <span className="text-stone-600">{lang === 'th' ? 'ความชื้นในดิน' : 'Soil Moisture'}</span>
+                <span className="text-stone-600">
+                  {lang === 'th' ? 'ความชื้นในดิน (Capacitive Probe)' : 'Soil Moisture (Capacitive)'}
+                </span>
                 <span className="font-mono tabular-nums font-semibold">
-                  {envInputs.humidityPct}%
+                  {envInputs.soilMoisturePct ?? 42}%
                 </span>
               </div>
               <input
                 type="range"
-                min={5}
-                max={99}
+                data-testid="soil-moisture-slider"
+                min={0}
+                max={100}
                 step={1}
-                value={envInputs.humidityPct}
+                value={envInputs.soilMoisturePct ?? 42}
                 onChange={(e) =>
-                  onUpdateEnvInputs((p) => ({ ...p, humidityPct: Number(e.target.value) }))
+                  onUpdateEnvInputs((p) => ({ ...p, soilMoisturePct: Number(e.target.value) }))
+                }
+                className="w-full accent-[#EA580C]"
+              />
+            </label>
+          )}
+
+          {hasMq2 && (
+            <label className="block space-y-1">
+              <div className="flex justify-between text-xs">
+                <span className="text-stone-600">
+                  {lang === 'th' ? 'ระดับแก๊ส/ควัน MQ-2 (ppm)' : 'MQ-2 Gas / Smoke (ppm)'}
+                </span>
+                <span className="font-mono tabular-nums font-semibold">
+                  {envInputs.gasPpm ?? 180} ppm
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="mq2-gas-slider"
+                min={0}
+                max={1000}
+                step={10}
+                value={envInputs.gasPpm ?? 180}
+                onChange={(e) =>
+                  onUpdateEnvInputs((p) => ({ ...p, gasPpm: Number(e.target.value) }))
                 }
                 className="w-full accent-[#EA580C]"
               />
@@ -1020,15 +1192,111 @@ export default function CodeSimulatorPanel({
               />
             </label>
           )}
+
+          {usesWifiOrEspNow && (
+            <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-2 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-950">
+                  <Wifi className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>{lang === 'th' ? 'เครือข่ายจำลอง Wi-Fi / ESP-NOW' : 'Virtual Wi-Fi / ESP-NOW'}</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${
+                      simState.wifiConnected
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-stone-200 text-stone-700'
+                    }`}
+                  >
+                    {simState.wifiConnected ? simState.wifiIp || 'CONNECTED' : 'DISCONNECTED'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateEnvInputs((p) => ({ ...p, wifiApOnline: !(p.wifiApOnline !== false) }))
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
+                      envInputs.wifiApOnline !== false
+                        ? 'border-indigo-300 bg-white text-indigo-800'
+                        : 'border-red-300 bg-red-50 text-red-700'
+                    }`}
+                  >
+                    {envInputs.wifiApOnline !== false ? 'AP: ON' : 'AP: OFF'}
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  aria-label="Virtual Wi-Fi SSID"
+                  value={envInputs.wifiSsid ?? 'ESP32_Lab_WiFi'}
+                  onChange={(e) =>
+                    onUpdateEnvInputs((p) => ({ ...p, wifiSsid: e.target.value }))
+                  }
+                  placeholder="AP SSID"
+                  className="px-2 py-1 rounded border border-indigo-200 bg-white font-mono text-[10.5px] text-stone-800"
+                />
+                <input
+                  type="text"
+                  aria-label="Virtual Wi-Fi Password"
+                  value={envInputs.wifiPass ?? '12345678'}
+                  onChange={(e) =>
+                    onUpdateEnvInputs((p) => ({ ...p, wifiPass: e.target.value }))
+                  }
+                  placeholder="AP Pass"
+                  className="px-2 py-1 rounded border border-indigo-200 bg-white font-mono text-[10.5px] text-stone-800"
+                />
+              </div>
+              {(simState.espNowPackets?.length ?? 0) > 0 && (
+                <div className="flex items-center gap-1.5 font-mono text-[10px] text-indigo-900">
+                  <Radio className="w-3 h-3 text-indigo-600 shrink-0" />
+                  <span className="truncate">
+                    ESP-NOW Packets: {simState.espNowPackets?.length} (last:{' '}
+                    {simState.espNowPackets![simState.espNowPackets!.length - 1].payload})
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Serial Monitor */}
+      {/* Serial Monitor (Per-Board Tabs when Multi-Board Active) */}
       <div className="rounded-xl border border-[#E5E0D5] bg-white overflow-hidden shrink-0">
-        <div className="flex items-center justify-between px-3 py-1.5 bg-[#F5F2EA] border-b border-[#E5E0D5]">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+        <div className="flex items-center justify-between px-3 py-1.5 bg-[#F5F2EA] border-b border-[#E5E0D5] gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700 flex-wrap">
             <Terminal className="w-3.5 h-3.5 text-stone-500" />
             <span>{t.serialMonitor}</span>
+            {serialBoards.length > 0 && (
+              <div className="flex items-center gap-1 ml-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveSerialBoardId('main')}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
+                    activeSerialBoardId === 'main'
+                      ? 'bg-stone-800 text-white'
+                      : 'bg-white border border-[#D6D0C4] text-stone-600'
+                  }`}
+                >
+                  Main ({simState.serialLogs.length})
+                </button>
+                {serialBoards.map(([id, bState]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    data-testid={`serial-tab-${id}`}
+                    onClick={() => setActiveSerialBoardId(id)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
+                      activeSerialBoardId === id
+                        ? 'bg-stone-800 text-white'
+                        : 'bg-white border border-[#D6D0C4] text-stone-600'
+                    }`}
+                  >
+                    {bState.boardLabel.split(' ')[0]} ({bState.serialLogs.length})
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -1044,10 +1312,10 @@ export default function CodeSimulatorPanel({
           data-testid="serial-monitor-output"
           className="h-24 overflow-y-auto p-2.5 font-mono text-[11.5px] bg-[#FAF8F3] space-y-1"
         >
-          {simState.serialLogs.length === 0 ? (
+          {displayedSerialLogs.length === 0 ? (
             <div className="text-stone-400 italic">Waiting for Serial.println()...</div>
           ) : (
-            simState.serialLogs.map((log) => (
+            displayedSerialLogs.map((log) => (
               <div key={log.id} className="flex gap-2 text-stone-800">
                 <span className="text-stone-400 tabular-nums shrink-0">
                   [{(log.timeMs / 1000).toFixed(2)}s]

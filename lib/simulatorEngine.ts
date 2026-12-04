@@ -18,8 +18,11 @@ import {
   checkComponentPower,
   CircuitNetlist,
   ESP32_INPUT_ONLY_GPIOS,
+  evaluateRelaySwitchedPower,
   getConnectedEsp32Gpio,
+  isIna219ShuntClosed,
 } from './circuitNetlist';
+import { COMPONENT_CATALOG } from './esp32Pinout';
 
 // ---------------------------------------------------------------------------
 // Safe Pure-TypeScript Arduino / ESP32 C++ Subset Interpreter
@@ -182,7 +185,7 @@ type ExprNode =
 
 type StmtNode =
   | { kind: 'block'; body: StmtNode[] }
-  | { kind: 'varDecl'; name: string; init?: ExprNode; arrayInit?: ExprNode[] }
+  | { kind: 'varDecl'; name: string; varType?: string; init?: ExprNode; arrayInit?: ExprNode[] }
   | { kind: 'expr'; expr: ExprNode }
   | { kind: 'if'; test: ExprNode; cons: StmtNode; alt?: StmtNode }
   | { kind: 'for'; init?: StmtNode; test?: ExprNode; update?: ExprNode; body: StmtNode }
@@ -203,11 +206,15 @@ interface ProgramAST {
   functions: Map<string, FunctionDef>;
 }
 
+const INT_VAR_TYPES = new Set([
+  'int', 'long', 'short', 'byte', 'uint8_t', 'uint16_t', 'uint32_t', 'int32_t', 'size_t',
+]);
+
 const TYPE_KEYWORDS = new Set([
   'void', 'int', 'long', 'short', 'byte', 'float', 'double', 'bool', 'boolean',
-  'char', 'String', 'unsigned', 'uint8_t', 'uint16_t', 'uint32_t', 'int32_t',
+  'char', 'String', 'unsigned', 'uint8_t', 'uint16_t', 'uint32_t', 'int32_t', 'size_t',
   'Servo', 'DHT', 'Adafruit_SSD1306', 'Adafruit_NeoPixel', 'LiquidCrystal_I2C',
-  'Adafruit_INA219', 'File',
+  'Adafruit_INA219', 'File', 'esp_now_peer_info_t',
 ]);
 
 class Parser {
@@ -373,6 +380,7 @@ class Parser {
       return {
         kind: 'varDecl',
         name,
+        varType: typeName,
         init: { kind: 'call', callee: `__ctor_${typeName}`, args: ctorArgs },
       };
     }
@@ -390,7 +398,7 @@ class Parser {
         this.expect('}');
       }
       if (consumeSemi) this.match(';');
-      return { kind: 'varDecl', name, arrayInit };
+      return { kind: 'varDecl', name, varType: typeName, arrayInit };
     }
     let init: ExprNode | undefined;
     if (this.match('=')) {
@@ -398,18 +406,18 @@ class Parser {
     }
     // Support comma-separated declarations like int a = 1, b = 2;
     if (this.match(',')) {
-      const first: StmtNode = { kind: 'varDecl', name, init };
+      const first: StmtNode = { kind: 'varDecl', name, varType: typeName, init };
       const rest: StmtNode[] = [first];
       do {
         const extraName = this.next().val;
         const extraInit = this.match('=') ? this.parseExpr() : undefined;
-        rest.push({ kind: 'varDecl', name: extraName, init: extraInit });
+        rest.push({ kind: 'varDecl', name: extraName, varType: typeName, init: extraInit });
       } while (this.match(','));
       if (consumeSemi) this.match(';');
       return { kind: 'block', body: rest };
     }
     if (consumeSemi) this.match(';');
-    return { kind: 'varDecl', name, init };
+    return { kind: 'varDecl', name, varType: typeName, init };
   }
 
   private parseIf(): StmtNode {
@@ -573,9 +581,13 @@ class Parser {
     // C-style cast e.g. (int)val
     if (t.val === '(' && TYPE_KEYWORDS.has(this.peek(1).val) && this.peek(2).val === ')') {
       this.next();
+      const castType = this.next().val;
       this.next();
-      this.next();
-      return this.parseUnary();
+      const inner = this.parseUnary();
+      if (INT_VAR_TYPES.has(castType)) {
+        return { kind: 'call', callee: '__cast_int', args: [inner] };
+      }
+      return inner;
     }
     return this.parsePostfix();
   }
@@ -665,9 +677,20 @@ interface ExecFrame {
   forPhase?: 'init' | 'test' | 'body' | 'update';
 }
 
+export interface EspNowQueuedPacket {
+  fromBoardId: string;
+  fromMac: string;
+  toMac: string;
+  channel: number;
+  payload: string;
+  timeMs: number;
+  delivered: boolean;
+}
+
 export interface SimulatorRuntime {
   ast: ProgramAST;
   globals: Map<string, any>;
+  intVarNames: Set<string>;
   pins: Record<number, PinRuntimeState>;
   ledcChannels: Record<number, number>; // channel -> gpio
   servoPinByVar: Record<string, number>;
@@ -712,6 +735,22 @@ export interface SimulatorRuntime {
   netlist: CircuitNetlist;
   hardwareWarnings: string[];
   envInputs: EnvironmentInputs;
+  // Networking & Multi-board simulation
+  boardId: string;
+  boardLabel: string;
+  wifiMode: number;
+  wifiConnected: boolean;
+  wifiSsid: string;
+  wifiIp: string;
+  wifiMac: string;
+  wifiChannel: number;
+  espNowReady: boolean;
+  espNowPeers: Array<{ mac: string; channel: number }>;
+  espNowRecvCallbackName: string | null;
+  espNowSendCallbackName: string | null;
+  sharedEspNowQueue: EspNowQueuedPacket[];
+  espNowPacketsLog: Array<{ fromBoardId: string; toMac: string; payload: string; timeMs: number }>;
+  boardRuntimes?: Record<string, SimulatorRuntime>;
 }
 
 function addRuntimeWarning(runtime: SimulatorRuntime, msg: string): void {
@@ -740,6 +779,17 @@ const CONSTANTS: Record<string, number> = {
   FILE_READ: 0,
   FILE_WRITE: 1,
   FILE_APPEND: 2,
+  WL_IDLE_STATUS: 0,
+  WL_NO_SSID_AVAIL: 1,
+  WL_CONNECTED: 3,
+  WL_CONNECT_FAILED: 4,
+  WL_DISCONNECTED: 6,
+  WIFI_STA: 1,
+  WIFI_AP: 2,
+  ESP_OK: 0,
+  ESP_FAIL: -1,
+  ESP_NOW_SEND_SUCCESS: 0,
+  ESP_NOW_SEND_FAIL: 1,
   PI: Math.PI,
 };
 
@@ -769,9 +819,25 @@ export function createInitialSimulationState(): SimulationState {
     pumpActive: false,
     pumpFlowLph: 0,
     tankOverflow: false,
+    wifiConnected: false,
+    wifiSsid: '',
+    wifiIp: '',
+    boardStates: {},
+    espNowPackets: [],
     error: null,
     hardwareWarnings: [],
   };
+}
+
+export interface SimulatorRuntimeOptions {
+  initialSdFiles?: Record<string, string>;
+  boardCodes?: Record<string, string>;
+  boardId?: string;
+  boardLabel?: string;
+  wifiMac?: string;
+  sharedEspNowQueue?: EspNowQueuedPacket[];
+  espNowPacketsLog?: Array<{ fromBoardId: string; toMac: string; payload: string; timeMs: number }>;
+  isChildBoard?: boolean;
 }
 
 export function createSimulatorRuntime(
@@ -780,15 +846,21 @@ export function createSimulatorRuntime(
   envInputs: EnvironmentInputs,
   extraWires: WireConnection[] = [],
   boardPresent = true,
+  options?: SimulatorRuntimeOptions,
 ): SimulatorRuntime {
   const tokens = tokenize(code);
   const ast = new Parser(tokens).parseProgram();
   const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
-  const initialWarnings = auditCircuitWiring(netlist).map((w) => w.messageEn);
+  const initialWarnings = options?.isChildBoard
+    ? []
+    : auditCircuitWiring(netlist).map((w) => w.messageEn);
+  const sharedQueue = options?.sharedEspNowQueue ?? [];
+  const packetsLog = options?.espNowPacketsLog ?? [];
 
   const runtime: SimulatorRuntime = {
     ast,
     globals: new Map<string, any>(),
+    intVarNames: new Set<string>(),
     pins: createDefaultPins(),
     ledcChannels: {},
     servoPinByVar: {},
@@ -809,7 +881,7 @@ export function createSimulatorRuntime(
     dhtPinByVar: {},
     sdMounted: false,
     sdCsPin: null,
-    sdFiles: {},
+    sdFiles: options?.initialSdFiles ? { ...options.initialSdFiles } : {},
     sdActiveUntilMs: 0,
     serialLogs: [],
     serialCounter: 1,
@@ -833,6 +905,20 @@ export function createSimulatorRuntime(
     netlist,
     hardwareWarnings: initialWarnings,
     envInputs,
+    boardId: options?.boardId ?? 'esp32',
+    boardLabel: options?.boardLabel ?? 'ESP32 DevKit V1 (Main)',
+    wifiMode: 1,
+    wifiConnected: false,
+    wifiSsid: '',
+    wifiIp: '0.0.0.0',
+    wifiMac: options?.wifiMac ?? '24:0A:C4:00:00:01',
+    wifiChannel: 1,
+    espNowReady: false,
+    espNowPeers: [],
+    espNowRecvCallbackName: null,
+    espNowSendCallbackName: null,
+    sharedEspNowQueue: sharedQueue,
+    espNowPacketsLog: packetsLog,
   };
 
   // Pre-seed Servo / NeoPixel bindings from placed components in case code skips constructor args
@@ -858,6 +944,55 @@ export function createSimulatorRuntime(
     const loopFn = ast.functions.get('loop');
     if (loopFn) {
       runtime.stack = [{ kind: 'block', stmts: getBlockStmts(loopFn.body), index: 0, scope: new Map() }];
+    }
+  }
+
+  // Instantiate independent runtimes for placed secondary MCU boards when firmware code is provided
+  if (!options?.isChildBoard && options?.boardCodes) {
+    const mcuComps = components.filter((c) => COMPONENT_CATALOG[c.type]?.category === 'mcu');
+    if (mcuComps.length > 0) {
+      runtime.boardRuntimes = {};
+      mcuComps.forEach((mc, idx) => {
+        const boardCode = options.boardCodes?.[mc.id];
+        if (!boardCode || !boardCode.trim()) return;
+        const macHex = (idx + 2).toString(16).toUpperCase().padStart(2, '0');
+        try {
+          runtime.boardRuntimes![mc.id] = createSimulatorRuntime(
+            boardCode,
+            components,
+            envInputs,
+            extraWires,
+            boardPresent,
+            {
+              boardId: mc.id,
+              boardLabel: mc.label,
+              wifiMac: `24:0A:C4:00:00:${macHex}`,
+              sharedEspNowQueue: sharedQueue,
+              espNowPacketsLog: packetsLog,
+              isChildBoard: true,
+            },
+          );
+        } catch (err: any) {
+          const failedChild = createSimulatorRuntime(
+            'void setup() {} void loop() {}',
+            components,
+            envInputs,
+            extraWires,
+            boardPresent,
+            {
+              boardId: mc.id,
+              boardLabel: mc.label,
+              wifiMac: `24:0A:C4:00:00:${macHex}`,
+              sharedEspNowQueue: sharedQueue,
+              espNowPacketsLog: packetsLog,
+              isChildBoard: true,
+            },
+          );
+          failedChild.phase = 'error';
+          failedChild.error = err?.message || `Compile error on ${mc.label}`;
+          runtime.boardRuntimes![mc.id] = failedChild;
+        }
+      });
     }
   }
 
@@ -887,14 +1022,28 @@ function setVar(runtime: SimulatorRuntime, name: string, val: any, scopes: Map<s
   runtime.globals.set(name, val);
 }
 
+function coerceVarValue(runtime: SimulatorRuntime, name: string, val: any): any {
+  if (runtime.intVarNames.has(name) && typeof val === 'number' && Number.isFinite(val)) {
+    return Math.trunc(val);
+  }
+  return val;
+}
+
+function registerVarType(runtime: SimulatorRuntime, name: string, varType?: string): void {
+  if (!varType) return;
+  if (INT_VAR_TYPES.has(varType)) runtime.intVarNames.add(name);
+  else runtime.intVarNames.delete(name);
+}
+
 function execSyncStmt(runtime: SimulatorRuntime, stmt: StmtNode, scope: Map<string, any>): void {
   if (stmt.kind === 'block') {
     for (const s of stmt.body) execSyncStmt(runtime, s, scope);
   } else if (stmt.kind === 'varDecl') {
+    registerVarType(runtime, stmt.name, stmt.varType);
     if (stmt.arrayInit) {
       scope.set(stmt.name, stmt.arrayInit.map((e) => evalExpr(runtime, e, [scope])));
     } else if (stmt.init) {
-      const val = evalExpr(runtime, stmt.init, [scope], stmt.name);
+      const val = coerceVarValue(runtime, stmt.name, evalExpr(runtime, stmt.init, [scope], stmt.name));
       scope.set(stmt.name, val);
     } else {
       scope.set(stmt.name, 0);
@@ -932,7 +1081,7 @@ function evalExpr(
     }
     case 'update': {
       const cur = Number(lookupVar(runtime, expr.name, scopes));
-      const next = expr.op === '++' ? cur + 1 : cur - 1;
+      const next = coerceVarValue(runtime, expr.name, expr.op === '++' ? cur + 1 : cur - 1);
       setVar(runtime, expr.name, next, scopes);
       return expr.prefix ? next : cur;
     }
@@ -945,6 +1094,7 @@ function evalExpr(
         else if (expr.op === '-=') finalVal = cur - Number(rightVal);
         else if (expr.op === '*=') finalVal = cur * Number(rightVal);
         else if (expr.op === '/=') finalVal = Number(rightVal) === 0 ? 0 : cur / Number(rightVal);
+        finalVal = coerceVarValue(runtime, expr.target.name, finalVal);
         setVar(runtime, expr.target.name, finalVal, scopes);
         return finalVal;
       }
@@ -1067,6 +1217,50 @@ function evalCall(
     }
   }
 
+  // WiFi STA / ESP-NOW radio helper methods
+  if (obj === 'WiFi') {
+    if (callee === 'mode') {
+      runtime.wifiMode = Number(args[0] ?? 1);
+      return 1;
+    }
+    if (callee === 'begin') {
+      const ssid = String(args[0] ?? '');
+      const pass = String(args[1] ?? '');
+      const apOnline = runtime.envInputs.wifiApOnline !== false;
+      const expectedSsid = runtime.envInputs.wifiSsid ?? 'ESP32_Lab_WiFi';
+      const expectedPass = runtime.envInputs.wifiPass ?? '12345678';
+      const ok = apOnline && ssid === expectedSsid && (!expectedPass || pass === expectedPass);
+      runtime.wifiConnected = ok;
+      runtime.wifiSsid = ok ? ssid : '';
+      runtime.wifiIp = ok ? `192.168.1.${runtime.boardId === 'esp32' ? 101 : 102}` : '0.0.0.0';
+      if (!ok) {
+        addRuntimeWarning(
+          runtime,
+          `WiFi.begin("${ssid}") did not connect (check AP SSID "${expectedSsid}" and password)`,
+        );
+      }
+      return ok ? CONSTANTS.WL_CONNECTED : CONSTANTS.WL_DISCONNECTED;
+    }
+    if (callee === 'status') {
+      return runtime.wifiConnected ? CONSTANTS.WL_CONNECTED : CONSTANTS.WL_DISCONNECTED;
+    }
+    if (callee === 'localIP') {
+      return runtime.wifiConnected ? runtime.wifiIp : '0.0.0.0';
+    }
+    if (callee === 'macAddress') {
+      return runtime.wifiMac;
+    }
+    if (callee === 'channel') {
+      if (args[0] !== undefined) runtime.wifiChannel = Math.max(1, Math.min(13, Number(args[0])));
+      return runtime.wifiChannel;
+    }
+    if (callee === 'disconnect') {
+      runtime.wifiConnected = false;
+      runtime.wifiIp = '0.0.0.0';
+      return 1;
+    }
+  }
+
   // MicroSD SPI (SD.begin / SD.open / SD.exists / SD.remove)
   if (obj === 'SD') {
     if (callee === 'begin') {
@@ -1094,7 +1288,9 @@ function evalCall(
       const rawPath = String(args[0] ?? '/data.txt');
       const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
       const mode = Number(args[1] ?? 0);
-      if (mode === 1 && runtime.sdFiles[path] === undefined) {
+      if (mode === 0) {
+        if (runtime.sdFiles[path] === undefined) return 0;
+      } else if (runtime.sdFiles[path] === undefined) {
         runtime.sdFiles[path] = '';
       }
       runtime.sdActiveUntilMs = runtime.elapsedMs + 450;
@@ -1140,12 +1336,60 @@ function evalCall(
         const content = runtime.sdFiles[path] ?? '';
         return Math.max(0, content.length - Number(objVal.cursor ?? 0));
       }
+      if (callee === 'size') {
+        return (runtime.sdFiles[path] ?? '').length;
+      }
+      if (callee === 'position') {
+        return Number(objVal.cursor ?? 0);
+      }
+      if (callee === 'seek') {
+        const content = runtime.sdFiles[path] ?? '';
+        const target = Math.max(0, Math.min(content.length, Math.trunc(Number(args[0] ?? 0))));
+        objVal.cursor = target;
+        return true;
+      }
+      if (callee === 'peek') {
+        const content = runtime.sdFiles[path] ?? '';
+        const cur = Number(objVal.cursor ?? 0);
+        if (cur >= content.length) return -1;
+        return content.charCodeAt(cur);
+      }
+      if (callee === 'read') {
+        const content = runtime.sdFiles[path] ?? '';
+        const cur = Number(objVal.cursor ?? 0);
+        if (cur >= content.length) return -1;
+        const code = content.charCodeAt(cur);
+        objVal.cursor = cur + 1;
+        runtime.sdActiveUntilMs = runtime.elapsedMs + 250;
+        return code;
+      }
       if (callee === 'readString') {
         const content = runtime.sdFiles[path] ?? '';
         const out = content.slice(Number(objVal.cursor ?? 0));
         objVal.cursor = content.length;
         runtime.sdActiveUntilMs = runtime.elapsedMs + 350;
         return out;
+      }
+      if (callee === 'readStringUntil') {
+        const content = runtime.sdFiles[path] ?? '';
+        const cur = Number(objVal.cursor ?? 0);
+        const delim =
+          typeof args[0] === 'number'
+            ? String.fromCharCode(args[0])
+            : String(args[0] ?? '\n').charAt(0) || '\n';
+        const hitIdx = content.indexOf(delim, cur);
+        runtime.sdActiveUntilMs = runtime.elapsedMs + 300;
+        if (hitIdx >= 0) {
+          const out = content.slice(cur, hitIdx);
+          objVal.cursor = hitIdx + 1;
+          return out;
+        }
+        const out = content.slice(cur);
+        objVal.cursor = content.length;
+        return out;
+      }
+      if (callee === 'name') {
+        return path.split('/').pop() || path;
       }
     }
 
@@ -1288,42 +1532,45 @@ function evalCall(
         return inaReady;
       }
       if (!inaReady) return 0;
+
+      const shuntClosed =
+        inaComps.length === 0 || inaComps.some((c) => isIna219ShuntClosed(runtime.netlist, c.id));
+      const hasSolar = runtime.components.some((c) => c.type === 'solar_panel');
+      const busVoltage = hasSolar
+        ? Number((3.6 + (runtime.envInputs.lightLux / 1000) * 2.4).toFixed(2))
+        : runtime.pumpActive
+          ? 4.85
+          : 5.02;
+
       if (callee === 'getBusVoltage_V') {
-        const hasSolar = runtime.components.some((c) => c.type === 'solar_panel');
-        if (hasSolar) {
-          return Number((3.6 + (runtime.envInputs.lightLux / 1000) * 2.4).toFixed(2));
-        }
-        return runtime.pumpActive ? 4.85 : 5.02;
+        return shuntClosed ? busVoltage : 0;
       }
-      if (callee === 'getCurrent_mA') {
+      if (callee === 'getCurrent_mA' || callee === 'getPower_mW') {
+        if (!shuntClosed) {
+          addRuntimeWarning(runtime, 'INA219 VIN+/VIN- high-side shunt circuit is open (0 mA)');
+          return 0;
+        }
         const baseMa = 65;
         const pumpMa = runtime.pumpActive ? Math.round(runtime.pumpVelocity * 320) : 0;
         const fanMa = runtime.components.some((c) => {
-          if (c.type !== 'dc_fan' || !checkComponentPower(runtime.netlist, c.id).powered) return false;
+          if (c.type !== 'dc_fan') return false;
+          const relayPwr = evaluateRelaySwitchedPower(runtime.netlist, runtime.pins, c.id, 'vcc');
+          if (relayPwr.switchedByRelay) {
+            if (!relayPwr.energized) return false;
+            const g = getConnectedEsp32Gpio(runtime.netlist, c.id, 'in');
+            if (g === null) return true;
+            return (runtime.pins[g]?.digital ?? 0) > 0 || (runtime.pins[g]?.pwmDuty ?? 0) > 0;
+          }
+          if (!checkComponentPower(runtime.netlist, c.id).powered) return false;
           const g = getConnectedEsp32Gpio(runtime.netlist, c.id, 'in');
           return g !== null && ((runtime.pins[g]?.digital ?? 0) > 0 || (runtime.pins[g]?.pwmDuty ?? 0) > 0);
         })
           ? 180
           : 0;
         const servoMa = Object.keys(runtime.servoAngles).length * 45;
-        return baseMa + pumpMa + fanMa + servoMa;
-      }
-      if (callee === 'getPower_mW') {
-        const hasSolar = runtime.components.some((c) => c.type === 'solar_panel');
-        const busV = hasSolar ? 3.6 + (runtime.envInputs.lightLux / 1000) * 2.4 : runtime.pumpActive ? 4.85 : 5.02;
-        const fanMa = runtime.components.some((c) => {
-          if (c.type !== 'dc_fan' || !checkComponentPower(runtime.netlist, c.id).powered) return false;
-          const g = getConnectedEsp32Gpio(runtime.netlist, c.id, 'in');
-          return g !== null && ((runtime.pins[g]?.digital ?? 0) > 0 || (runtime.pins[g]?.pwmDuty ?? 0) > 0);
-        })
-          ? 180
-          : 0;
-        const ma =
-          65 +
-          (runtime.pumpActive ? Math.round(runtime.pumpVelocity * 320) : 0) +
-          fanMa +
-          Object.keys(runtime.servoAngles).length * 45;
-        return Math.round(busV * ma);
+        const totalMa = baseMa + pumpMa + fanMa + servoMa;
+        if (callee === 'getCurrent_mA') return totalMa;
+        return Math.round(busVoltage * totalMa);
       }
     }
 
@@ -1331,6 +1578,8 @@ function evalCall(
     if (callee === 'begin') return true;
     if (callee === 'clearDisplay') {
       runtime.oledPending = [];
+      runtime.oledCursorX = 0;
+      runtime.oledCursorY = 0;
       return 0;
     }
     if (callee === 'setTextSize') {
@@ -1353,7 +1602,10 @@ function evalCall(
         text: txt,
       });
       if (callee === 'println') {
+        runtime.oledCursorX = 0;
         runtime.oledCursorY += runtime.oledTextSize * 10;
+      } else {
+        runtime.oledCursorX += txt.length * runtime.oledTextSize * 6;
       }
       return 0;
     }
@@ -1582,14 +1834,16 @@ function evalCall(
           const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
             if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
-            return runtime.envInputs.humidityPct < 45 ? 1 : 0;
+            const soilPct = runtime.envInputs.soilMoisturePct ?? 42;
+            return soilPct < 45 ? 1 : 0;
           }
         }
         if (comp.type === 'mq2_gas') {
           const doGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'do');
           if (doGpio === pin) {
             if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
-            return runtime.envInputs.temperatureC >= 36 ? 1 : 0;
+            const gasPpm = runtime.envInputs.gasPpm ?? 180;
+            return gasPpm >= 400 ? 1 : 0;
           }
         }
       }
@@ -1623,8 +1877,9 @@ function evalCall(
           const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
             if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
-            // Capacitive sensor outputs higher voltage/ADC when dry, lower when wet
-            const dryFactor = (100 - Math.max(0, Math.min(100, runtime.envInputs.humidityPct))) / 100;
+            // Capacitive sensor reads dedicated soilMoisturePct independently from DHT22 humidity
+            const soilPct = Math.max(0, Math.min(100, runtime.envInputs.soilMoisturePct ?? 42));
+            const dryFactor = (100 - soilPct) / 100;
             return Math.round(1150 + dryFactor * 2650);
           }
         }
@@ -1645,9 +1900,9 @@ function evalCall(
           const aoGpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'ao');
           if (aoGpio === pin) {
             if (!checkComponentPower(runtime.netlist, comp.id).powered) return 0;
-            // Higher ambient heat / smoke slider raises MQ-2 gas ADC reading realistically
-            const heatNorm = Math.max(0, Math.min(1, (runtime.envInputs.temperatureC - 18) / 30));
-            return Math.round(420 + heatNorm * 3100);
+            // Independent MQ-2 gas/smoke ppm input (0..1000 ppm)
+            const gasNorm = Math.max(0, Math.min(1, (runtime.envInputs.gasPpm ?? 180) / 1000));
+            return Math.round(400 + gasNorm * 3400);
           }
         }
       }
@@ -1830,6 +2085,76 @@ function evalCall(
       }
       return formatPrintArg(args[0] ?? '');
     }
+    case '__cast_int':
+      return Math.trunc(Number(args[0] ?? 0));
+    case 'sizeof':
+      return typeof args[0] === 'string'
+        ? args[0].length + 1
+        : Array.isArray(args[0])
+          ? args[0].length
+          : 4;
+    case 'strlen':
+      return String(args[0] ?? '').length;
+    case 'esp_wifi_set_channel': {
+      runtime.wifiChannel = Math.max(1, Math.min(13, Number(args[0] ?? 1)));
+      return CONSTANTS.ESP_OK;
+    }
+    case 'esp_now_init': {
+      runtime.espNowReady = true;
+      return CONSTANTS.ESP_OK;
+    }
+    case 'esp_now_deinit': {
+      runtime.espNowReady = false;
+      return CONSTANTS.ESP_OK;
+    }
+    case 'esp_now_add_peer': {
+      if (!runtime.espNowReady) return CONSTANTS.ESP_FAIL;
+      const mac = formatMacArg(args[0]);
+      const ch = Number(args[1] ?? runtime.wifiChannel);
+      const existing = runtime.espNowPeers.find((p) => p.mac === mac);
+      if (existing) existing.channel = ch;
+      else runtime.espNowPeers.push({ mac, channel: ch });
+      return CONSTANTS.ESP_OK;
+    }
+    case 'esp_now_register_recv_cb': {
+      const firstExpr = argExprs[0];
+      if (firstExpr && firstExpr.kind === 'var') {
+        runtime.espNowRecvCallbackName = firstExpr.name;
+      }
+      return CONSTANTS.ESP_OK;
+    }
+    case 'esp_now_register_send_cb': {
+      const firstExpr = argExprs[0];
+      if (firstExpr && firstExpr.kind === 'var') {
+        runtime.espNowSendCallbackName = firstExpr.name;
+      }
+      return CONSTANTS.ESP_OK;
+    }
+    case 'esp_now_send': {
+      if (!runtime.espNowReady) {
+        addRuntimeWarning(runtime, 'esp_now_send() called before esp_now_init()');
+        return CONSTANTS.ESP_FAIL;
+      }
+      const targetMac = formatMacArg(args[0]);
+      const payload = String(args[1] ?? '');
+      const isBroadcast = targetMac === 'FF:FF:FF:FF:FF:FF';
+      const peer = runtime.espNowPeers.find((p) => p.mac === targetMac);
+      if (!isBroadcast && !peer) {
+        addRuntimeWarning(runtime, `esp_now_send(${targetMac}) failed: peer not registered`);
+        return 12393; // ESP_ERR_ESPNOW_NOT_FOUND
+      }
+      const txChannel = peer?.channel ?? runtime.wifiChannel;
+      runtime.sharedEspNowQueue.push({
+        fromBoardId: runtime.boardId,
+        fromMac: runtime.wifiMac,
+        toMac: targetMac,
+        channel: txChannel,
+        payload,
+        timeMs: Math.round(runtime.elapsedMs),
+        delivered: false,
+      });
+      return CONSTANTS.ESP_OK;
+    }
     default: {
       // User-defined helper function
       const fn = runtime.ast.functions.get(callee);
@@ -1841,6 +2166,18 @@ function evalCall(
       return 0;
     }
   }
+}
+
+function formatMacArg(raw: any): string {
+  if (Array.isArray(raw)) {
+    return raw
+      .slice(0, 6)
+      .map((n) => Math.max(0, Math.min(255, Number(n) & 0xff)).toString(16).toUpperCase().padStart(2, '0'))
+      .join(':');
+  }
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(s)) return s;
+  return s || 'FF:FF:FF:FF:FF:FF';
 }
 
 function execFnSync(runtime: SimulatorRuntime, stmt: StmtNode, scope: Map<string, any>): any {
@@ -1857,7 +2194,9 @@ function execFnSync(runtime: SimulatorRuntime, stmt: StmtNode, scope: Map<string
         return {};
       }
       case 'varDecl': {
-        scope.set(s.name, s.init ? evalExpr(runtime, s.init, scopes, s.name) : 0);
+        registerVarType(runtime, s.name, s.varType);
+        const val = s.init ? coerceVarValue(runtime, s.name, evalExpr(runtime, s.init, scopes, s.name)) : 0;
+        scope.set(s.name, val);
         return {};
       }
       case 'expr': {
@@ -1896,6 +2235,56 @@ function execFnSync(runtime: SimulatorRuntime, stmt: StmtNode, scope: Map<string
   return runStmt(stmt).val ?? 0;
 }
 
+function deliverEspNowBus(parentRuntime: SimulatorRuntime): void {
+  const allRuntimes: SimulatorRuntime[] = [
+    parentRuntime,
+    ...Object.values(parentRuntime.boardRuntimes ?? {}),
+  ];
+  for (let pass = 0; pass < 2; pass++) {
+    let anyDelivered = false;
+    for (const pkt of parentRuntime.sharedEspNowQueue) {
+      if (pkt.delivered) continue;
+      for (const target of allRuntimes) {
+        if (target.boardId === pkt.fromBoardId) continue;
+        if (target.phase === 'error' || !target.espNowReady) continue;
+        const macMatch = pkt.toMac === 'FF:FF:FF:FF:FF:FF' || target.wifiMac === pkt.toMac;
+        if (!macMatch || target.wifiChannel !== pkt.channel) continue;
+
+        pkt.delivered = true;
+        anyDelivered = true;
+        parentRuntime.espNowPacketsLog.push({
+          fromBoardId: pkt.fromBoardId,
+          toMac: pkt.toMac,
+          payload: pkt.payload,
+          timeMs: pkt.timeMs,
+        });
+        if (parentRuntime.espNowPacketsLog.length > 50) {
+          parentRuntime.espNowPacketsLog.shift();
+        }
+        if (target.espNowRecvCallbackName) {
+          const fn = target.ast.functions.get(target.espNowRecvCallbackName);
+          if (fn) {
+            const local = new Map<string, any>();
+            if (fn.params[0]) local.set(fn.params[0], pkt.fromMac);
+            if (fn.params[1]) local.set(fn.params[1], pkt.payload);
+            if (fn.params[2]) local.set(fn.params[2], pkt.payload.length);
+            try {
+              execFnSync(target, fn.body, local);
+            } catch (err: any) {
+              target.phase = 'error';
+              target.error = err?.message || 'ESP-NOW callback error';
+            }
+          }
+        }
+      }
+    }
+    if (!anyDelivered) break;
+  }
+  if (parentRuntime.sharedEspNowQueue.length > 60) {
+    parentRuntime.sharedEspNowQueue.splice(0, parentRuntime.sharedEspNowQueue.length - 40);
+  }
+}
+
 export function stepSimulation(
   runtime: SimulatorRuntime,
   dtMs: number,
@@ -1926,47 +2315,55 @@ export function stepSimulation(
 
   for (const comp of runtime.components) {
     if (comp.type !== 'water_pump') continue;
-    if (!checkComponentPower(runtime.netlist, comp.id).powered) continue;
-    const gpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'in');
-    if (gpio !== null && !ESP32_INPUT_ONLY_GPIOS.has(gpio) && runtime.pins[gpio]) {
-      const p = runtime.pins[gpio];
-      const flow = p.mode === 'PWM' ? p.pwmDuty / 255 : p.digital;
-      if (flow > maxPumpFlow) maxPumpFlow = flow;
-      if (flow > 0.05) {
-        const pumpUp = getRotatedUpNormal(
-          getEffectiveRotXDeg(comp),
-          comp.rotationDeg,
-          getEffectiveRotZDeg(comp),
-        );
-        // Pump only delivers water smoothly when reasonably upright (not tipped over)
-        if (pumpUp.y >= 0.65) {
-          let nearestTank: PlacedComponent | null = null;
-          let nearestDist = Infinity;
-          for (const t of tanks) {
-            const tankUp = getRotatedUpNormal(
-              getEffectiveRotXDeg(t),
-              t.rotationDeg,
-              getEffectiveRotZDeg(t),
-            );
-            if (tankUp.y < 0.7) continue;
-            const d = Math.hypot(comp.xMm - t.xMm, comp.zMm - t.zMm);
-            if (d <= 95 && d < nearestDist) {
-              nearestDist = d;
-              nearestTank = t;
-            }
-          }
+    const relayPwr = evaluateRelaySwitchedPower(runtime.netlist, runtime.pins, comp.id, 'vcc');
+    const hasPower = relayPwr.switchedByRelay
+      ? relayPwr.energized
+      : checkComponentPower(runtime.netlist, comp.id).powered;
+    if (!hasPower) continue;
 
-          if (nearestTank) {
-            // Centrifugal head-flow curve: static head from impeller height up to tank rim/water level
-            const impellerY = (comp.yMm ?? 0) + 12;
-            const waterSurfaceY = (nearestTank.yMm ?? 0) + 2.9 + (runtime.waterLevelPct / 100) * 28.5;
-            const deltaHeadMm = Math.max(0, waterSurfaceY + 6 - impellerY);
-            const headFactor = Math.max(0.22, Math.min(1.15, 1.05 - deltaHeadMm / 130));
-            const effectiveRate = flow * headFactor;
-            if (effectiveRate > maxTankFillRatePct) {
-              maxTankFillRatePct = effectiveRate;
-              activeHeadFactor = headFactor;
-            }
+    const gpio = getConnectedEsp32Gpio(runtime.netlist, comp.id, 'in');
+    let flow = 0;
+    if (relayPwr.switchedByRelay && gpio === null) {
+      flow = relayPwr.energized ? 1 : 0;
+    } else if (gpio !== null && !ESP32_INPUT_ONLY_GPIOS.has(gpio) && runtime.pins[gpio]) {
+      const p = runtime.pins[gpio];
+      flow = p.mode === 'PWM' ? p.pwmDuty / 255 : p.digital;
+    }
+    if (flow > maxPumpFlow) maxPumpFlow = flow;
+    if (flow > 0.05) {
+      const pumpUp = getRotatedUpNormal(
+        getEffectiveRotXDeg(comp),
+        comp.rotationDeg,
+        getEffectiveRotZDeg(comp),
+      );
+      // Pump only delivers water smoothly when reasonably upright (not tipped over)
+      if (pumpUp.y >= 0.65) {
+        let nearestTank: PlacedComponent | null = null;
+        let nearestDist = Infinity;
+        for (const t of tanks) {
+          const tankUp = getRotatedUpNormal(
+            getEffectiveRotXDeg(t),
+            t.rotationDeg,
+            getEffectiveRotZDeg(t),
+          );
+          if (tankUp.y < 0.7) continue;
+          const d = Math.hypot(comp.xMm - t.xMm, comp.zMm - t.zMm);
+          if (d <= 95 && d < nearestDist) {
+            nearestDist = d;
+            nearestTank = t;
+          }
+        }
+
+        if (nearestTank) {
+          // Centrifugal head-flow curve: static head from impeller height up to tank rim/water level
+          const impellerY = (comp.yMm ?? 0) + 12;
+          const waterSurfaceY = (nearestTank.yMm ?? 0) + 2.9 + (runtime.waterLevelPct / 100) * 28.5;
+          const deltaHeadMm = Math.max(0, waterSurfaceY + 6 - impellerY);
+          const headFactor = Math.max(0.22, Math.min(1.15, 1.05 - deltaHeadMm / 130));
+          const effectiveRate = flow * headFactor;
+          if (effectiveRate > maxTankFillRatePct) {
+            maxTankFillRatePct = effectiveRate;
+            activeHeadFactor = headFactor;
           }
         }
       }
@@ -2083,6 +2480,20 @@ export function stepSimulation(
     }
   }
 
+  // Also step any independent secondary MCU board runtimes and route shared ESP-NOW packets
+  if (runtime.boardRuntimes) {
+    for (const childRt of Object.values(runtime.boardRuntimes)) {
+      if (childRt.phase !== 'error') {
+        stepSimulation(childRt, dtMs, runtime.envInputs);
+      }
+    }
+  }
+  if (!runtime.boardRuntimes && runtime.sharedEspNowQueue.length > 0 && runtime.boardId === 'esp32') {
+    deliverEspNowBus(runtime);
+  } else if (runtime.boardRuntimes && runtime.sharedEspNowQueue.length > 0) {
+    deliverEspNowBus(runtime);
+  }
+
   return snapshotState(runtime);
 }
 
@@ -2104,10 +2515,14 @@ function dispatchStatement(
       });
       return false;
     case 'varDecl':
+      registerVarType(runtime, stmt.name, stmt.varType);
       if (stmt.arrayInit) {
         currentScope.set(stmt.name, stmt.arrayInit.map((e) => evalExpr(runtime, e, scopes)));
       } else {
-        currentScope.set(stmt.name, stmt.init ? evalExpr(runtime, stmt.init, scopes, stmt.name) : 0);
+        const val = stmt.init
+          ? coerceVarValue(runtime, stmt.name, evalExpr(runtime, stmt.init, scopes, stmt.name))
+          : 0;
+        currentScope.set(stmt.name, val);
       }
       return false;
     case 'expr': {
@@ -2174,6 +2589,17 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
   for (const [k, v] of Object.entries(runtime.pins)) {
     pinsCopy[Number(k)] = { ...v };
   }
+  const boardStates: SimulationState['boardStates'] = {};
+  if (runtime.boardRuntimes) {
+    for (const [id, child] of Object.entries(runtime.boardRuntimes)) {
+      boardStates[id] = {
+        boardLabel: child.boardLabel,
+        running: child.phase !== 'error',
+        serialLogs: [...child.serialLogs],
+        error: child.error,
+      };
+    }
+  }
   return {
     running: runtime.phase !== 'error',
     elapsedMs: Math.round(runtime.elapsedMs),
@@ -2190,6 +2616,11 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
     pumpActive: runtime.pumpActive,
     pumpFlowLph: runtime.pumpFlowLph,
     tankOverflow: runtime.tankOverflow,
+    wifiConnected: runtime.wifiConnected,
+    wifiSsid: runtime.wifiSsid,
+    wifiIp: runtime.wifiIp,
+    boardStates,
+    espNowPackets: [...runtime.espNowPacketsLog],
     error: runtime.error,
     hardwareWarnings: [...runtime.hardwareWarnings],
   };

@@ -210,7 +210,7 @@ void loop() {
   lcd.setCursor(0, 0);
   lcd.print("LOAD: " + String(pct) + "%");
   lcd.setCursor(0, 1);
-  lcd.print(relayOn ? "RELAY: FAN ON" : "RELAY: STANDBY");
+  lcd.print(relayOn ? "FAN CMD: ON" : "FAN CMD: STANDBY");
 
   Serial.println("POT=" + String(pct) + "% RELAY=" + String(relayOn));
   delay(350);
@@ -234,7 +234,7 @@ void loop() {
         zMm: 10,
         yMm: 0,
         rotationDeg: 0,
-        pinMap: { vcc: 'VIN', in: 'D25', gnd: 'GND' },
+        pinMap: { vcc: 'VIN', in: 'D25', gnd: 'GND', com: 'VIN' },
       },
       {
         id: 'fan-1',
@@ -244,7 +244,7 @@ void loop() {
         zMm: 8,
         yMm: 0,
         rotationDeg: 0,
-        pinMap: { vcc: 'VIN', gnd: 'GND' },
+        pinMap: { gnd: 'GND' },
       },
       {
         id: 'pot-1',
@@ -271,7 +271,7 @@ void loop() {
       {
         id: 'ew-console-relay-fan',
         from: { kind: 'comp', compId: 'relay-1', pinKey: 'no' },
-        to: { kind: 'comp', compId: 'fan-1', pinKey: 'in' },
+        to: { kind: 'comp', compId: 'fan-1', pinKey: 'vcc' },
         color: '#F97316',
       },
     ],
@@ -813,7 +813,7 @@ void loop() {
         zMm: 10,
         yMm: 0,
         rotationDeg: 0,
-        pinMap: { out_pos: 'VIN', in_neg: 'GND' },
+        pinMap: { in_neg: 'GND' },
       },
       {
         id: 'ina-1',
@@ -823,7 +823,7 @@ void loop() {
         zMm: -22,
         yMm: 0,
         rotationDeg: 0,
-        pinMap: { vcc: '3V3', gnd: 'GND', scl: 'D22', sda: 'D21' },
+        pinMap: { vcc: '3V3', gnd: 'GND', scl: 'D22', sda: 'D21', vin_m: 'VIN' },
       },
       {
         id: 'oled-1',

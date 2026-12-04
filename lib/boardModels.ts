@@ -216,6 +216,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
   group.name = `COMP_${comp.id}`;
   const disposables: Array<{ dispose: () => void }> = [];
   const pinOffsets: Record<string, THREE.Vector3> = {};
+  const pinNormals: Record<string, THREE.Vector3> = {};
   const subparts: Record<string, BoardSubpartHandle> = {};
 
   // Shared high-contrast PBR material palette (matching ESP32 DevKit V1)
@@ -285,14 +286,20 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
   const pcbT = 1.6;
   const spec = COMPONENT_CATALOG[comp.type];
 
+  const upVec = new THREE.Vector3(0, 1, 0);
   const registerPin = (
     key: string,
     x: number,
     y: number,
     z: number,
     kind: 'male' | 'female' | 'ring' | 'edge' = 'male',
+    normal?: THREE.Vector3,
+    hitPosOverride?: THREE.Vector3,
   ) => {
     pinOffsets[key] = new THREE.Vector3(x, y, z);
+    if (normal) {
+      pinNormals[key] = normal.clone().normalize();
+    }
     const geo =
       kind === 'female'
         ? hitFemaleSockGeo
@@ -310,7 +317,14 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
             ? y + 0.65
             : y + 2.95;
     const hit = new THREE.Mesh(geo, matHit);
-    hit.position.set(x, yCenter, z);
+    if (hitPosOverride) {
+      hit.position.copy(hitPosOverride);
+    } else {
+      hit.position.set(x, yCenter, z);
+      if (normal && normal.dot(upVec) < 0.999) {
+        hit.quaternion.setFromUnitVectors(upVec, normal.clone().normalize());
+      }
+    }
     hit.userData.compId = comp.id;
     hit.userData.compPinKey = key;
     group.add(hit);
@@ -332,10 +346,33 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
 
   const registerMicrobitPins = () => {
     const boardPins = getMcuBoardPinout('microbit_v2') ?? [];
+    const ringNormal = new THREE.Vector3(0, 0.22, 1).normalize();
+    const edgeNormal = new THREE.Vector3(0, 0.42, 1).normalize();
     for (const p of boardPins) {
       const isRing =
         p.key === 'p0' || p.key === 'p1' || p.key === 'p2' || p.key === '3v' || p.key === 'gnd';
-      registerPin(p.key, p.xMm, p.yMm, p.zMm, isRing ? 'ring' : 'edge');
+      if (isRing) {
+        // Clamp alligator clip radially along the bottom PCB edge while keeping clickable collider on the ring
+        registerPin(
+          p.key,
+          p.xMm,
+          pcbT * 0.55,
+          20.5,
+          'ring',
+          ringNormal,
+          new THREE.Vector3(p.xMm, p.yMm + 0.65, p.zMm),
+        );
+      } else {
+        registerPin(
+          p.key,
+          p.xMm,
+          p.yMm + 0.08,
+          Math.max(p.zMm, 20.1),
+          'edge',
+          edgeNormal,
+          new THREE.Vector3(p.xMm, p.yMm + 0.65, p.zMm),
+        );
+      }
     }
   };
 
@@ -2853,6 +2890,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
   return {
     group,
     pinOffsets,
+    pinNormals,
     subparts,
     updateVisual: () => {},
     dispose: () => disposables.forEach((d) => d.dispose()),

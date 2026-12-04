@@ -33,7 +33,7 @@ import ComponentBuilderPanel from './ComponentBuilderPanel';
 import EnclosureCadPanel from './EnclosureCadPanel';
 import PinoutPanel from './PinoutPanel';
 import TemplateLibraryView from './TemplateLibraryView';
-import { COMPONENT_CATALOG } from '@/lib/esp32Pinout';
+import { autoAssignComponentPinMap, COMPONENT_CATALOG } from '@/lib/esp32Pinout';
 import { getGlbAssetById } from '@/lib/glbCatalog';
 import {
   BuiltEnclosureGeometries,
@@ -103,6 +103,8 @@ const Workbench3D = dynamic(() => import('./Workbench3D'), {
 type ActiveSection = 'simulator' | 'components' | 'enclosure' | 'pinout' | 'templates';
 
 const STORAGE_KEY = 'esp32_studio_workspace_v3';
+const SD_PERSIST_KEY = 'esp32_studio_sd_persist_v1';
+const SD_FILES_KEY = 'esp32_studio_sd_files_v1';
 
 const INITIAL_BOARD_POSE: BoardPose = { xMm: 0, zMm: 0, rotationDeg: 0 };
 
@@ -153,6 +155,9 @@ export default function Esp32StudioApp() {
   const [simState, setSimState] = useState<SimulationState>(() =>
     createInitialSimulationState(),
   );
+  const [boardCodes, setBoardCodes] = useState<Record<string, string>>({});
+  const [sdPersist, setSdPersist] = useState<boolean>(true);
+  const [persistedSdFiles, setPersistedSdFiles] = useState<Record<string, string>>({});
   const [envInputs, setEnvInputs] = useState<EnvironmentInputs>({
     temperatureC: 27.5,
     humidityPct: 62,
@@ -161,6 +166,11 @@ export default function Esp32StudioApp() {
     motionDetected: false,
     radarDetected: false,
     waterLevelPct: 25,
+    gasPpm: 180,
+    soilMoisturePct: 42,
+    wifiSsid: 'ESP32_Lab_WiFi',
+    wifiPass: '12345678',
+    wifiApOnline: true,
     potValues: {},
     buttonStates: {},
   });
@@ -196,6 +206,11 @@ export default function Esp32StudioApp() {
   } | null>(null);
 
   const runtimeRef = useRef<SimulatorRuntime | null>(null);
+  const lastSavedSdJsonRef = useRef<string>('{}');
+  const sdPersistRef = useRef<boolean>(sdPersist);
+  useEffect(() => {
+    sdPersistRef.current = sdPersist;
+  }, [sdPersist]);
   const envInputsRef = useRef(effectiveEnvInputs);
   useEffect(() => {
     envInputsRef.current = effectiveEnvInputs;
@@ -224,6 +239,21 @@ export default function Esp32StudioApp() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
+        const savedSdPersist = localStorage.getItem(SD_PERSIST_KEY);
+        const persistEnabled = savedSdPersist !== 'false';
+        setSdPersist(persistEnabled);
+        const savedSdRaw = localStorage.getItem(SD_FILES_KEY);
+        if (savedSdRaw) {
+          const parsedSd = JSON.parse(savedSdRaw);
+          if (parsedSd && typeof parsedSd === 'object') {
+            setPersistedSdFiles(parsedSd);
+            lastSavedSdJsonRef.current = JSON.stringify(parsedSd);
+            if (persistEnabled) {
+              setSimState((prev) => ({ ...prev, sdFiles: parsedSd }));
+            }
+          }
+        }
+
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw);
@@ -235,6 +265,9 @@ export default function Esp32StudioApp() {
           setComponents(parsed.components);
           setExtraWires(Array.isArray(parsed.extraWires) ? parsed.extraWires : []);
           setBoardPose(nextPose);
+          if (parsed.boardCodes && typeof parsed.boardCodes === 'object') {
+            setBoardCodes(parsed.boardCodes);
+          }
           if (parsed.projectName) setProjectName(parsed.projectName);
           if (parsed.enclosureConfig) {
             setEnclosureConfig((prev) =>
@@ -260,6 +293,7 @@ export default function Esp32StudioApp() {
       boardPresent,
       boardPose,
       code,
+      boardCodes,
       components,
       extraWires,
       enclosureConfig,
@@ -282,7 +316,20 @@ export default function Esp32StudioApp() {
       window.removeEventListener('pagehide', flushNow);
       window.removeEventListener('beforeunload', flushNow);
     };
-  }, [projectName, boardPresent, boardPose, code, components, extraWires, enclosureConfig]);
+  }, [projectName, boardPresent, boardPose, code, boardCodes, components, extraWires, enclosureConfig]);
+
+  const syncPersistedSdFiles = useCallback((files?: Record<string, string>) => {
+    if (!sdPersistRef.current || !files) return;
+    const serialized = JSON.stringify(files);
+    if (serialized === lastSavedSdJsonRef.current) return;
+    lastSavedSdJsonRef.current = serialized;
+    setPersistedSdFiles({ ...files });
+    try {
+      localStorage.setItem(SD_FILES_KEY, serialized);
+    } catch {
+      // Ignore quota errors
+    }
+  }, []);
 
   useEffect(() => {
     if (!isRunning) {
@@ -299,6 +346,7 @@ export default function Esp32StudioApp() {
       lastTick = now;
 
       const next = stepSimulation(rt, dt, envInputsRef.current);
+      syncPersistedSdFiles(next.sdFiles);
       setSimState(next);
       piezoSynth.updateFrequency(next.buzzerFreq);
       if (next.error) {
@@ -311,7 +359,7 @@ export default function Esp32StudioApp() {
       window.clearInterval(timer);
       piezoSynth.stop();
     };
-  }, [isRunning]);
+  }, [isRunning, syncPersistedSdFiles]);
 
   useEffect(() => {
     piezoSynth.setMuted(muted);
@@ -388,6 +436,12 @@ export default function Esp32StudioApp() {
     } else if (target.kind === 'comp') {
       const removedId = target.id;
       setComponents((prev) => prev.filter((c) => c.id !== removedId));
+      setBoardCodes((prev) => {
+        if (!(removedId in prev)) return prev;
+        const next = { ...prev };
+        delete next[removedId];
+        return next;
+      });
       setExtraWires((prev) =>
         prev.filter(
           (w) =>
@@ -505,9 +559,14 @@ export default function Esp32StudioApp() {
         envInputsRef.current,
         extraWires,
         boardPresent,
+        {
+          initialSdFiles: sdPersist ? persistedSdFiles : {},
+          boardCodes,
+        },
       );
       runtimeRef.current = rt;
       const initialStep = stepSimulation(rt, 16, envInputsRef.current);
+      syncPersistedSdFiles(initialStep.sdFiles);
       setSimState(initialStep);
       if (!initialStep.error) {
         setIsRunning(true);
@@ -521,7 +580,7 @@ export default function Esp32StudioApp() {
       });
       setIsRunning(false);
     }
-  }, [code, components, extraWires, boardPresent]);
+  }, [code, components, extraWires, boardPresent, sdPersist, persistedSdFiles, boardCodes, syncPersistedSdFiles]);
 
   const handleStopSimulation = useCallback(() => {
     setIsRunning(false);
@@ -532,14 +591,53 @@ export default function Esp32StudioApp() {
     setIsRunning(false);
     piezoSynth.stop();
     runtimeRef.current = null;
-    setSimState(createInitialSimulationState());
+    setSimState({
+      ...createInitialSimulationState(),
+      sdFiles: sdPersist ? { ...persistedSdFiles } : {},
+    });
+  }, [sdPersist, persistedSdFiles]);
+
+  const handleToggleSdPersist = useCallback(() => {
+    setSdPersist((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SD_PERSIST_KEY, String(next));
+      } catch {
+        // Ignore storage error
+      }
+      if (!isRunning) {
+        setSimState((st) => ({
+          ...st,
+          sdFiles: next ? { ...persistedSdFiles } : {},
+        }));
+      }
+      return next;
+    });
+  }, [isRunning, persistedSdFiles]);
+
+  const handleClearSdFiles = useCallback(() => {
+    setPersistedSdFiles({});
+    lastSavedSdJsonRef.current = '{}';
+    try {
+      localStorage.removeItem(SD_FILES_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    if (runtimeRef.current) {
+      runtimeRef.current.sdFiles = {};
+    }
+    setSimState((st) => ({ ...st, sdFiles: {} }));
   }, []);
 
   const handleLoadPreset = (presetId: string) => {
     setIsRunning(false);
     piezoSynth.stop();
     runtimeRef.current = null;
-    setSimState(createInitialSimulationState());
+    setBoardCodes({});
+    setSimState({
+      ...createInitialSimulationState(),
+      sdFiles: sdPersist ? { ...persistedSdFiles } : {},
+    });
     setPendingWireFrom(null);
     setLastExportMessage(null);
     setBoardPresent(true);
@@ -645,15 +743,11 @@ export default function Esp32StudioApp() {
       enclosureActive ? enclosureConfig : null,
     );
 
-    const pinMap: Record<string, string> = {};
-    // Keep standalone MCU/SBC boards & breadboards cleanly unwired on spawn so users can inspect or wire selectively
-    if (spec.category !== 'mcu' && type !== 'breadboard') {
-      for (const p of spec.pins) {
-        if (p.defaultGpio !== undefined) {
-          pinMap[p.key] = String(p.defaultGpio);
-        }
-      }
-    }
+    // Keep standalone MCU/SBC boards & breadboards cleanly unwired on spawn; assign collision-free GPIOs for active modules
+    const pinMap: Record<string, string> =
+      spec.category === 'mcu' || type === 'breadboard'
+        ? {}
+        : autoAssignComponentPinMap(type, components, extraWires);
 
     const newComp: PlacedComponent = {
       id: `${type}-${Date.now()}`,
@@ -824,6 +918,12 @@ export default function Esp32StudioApp() {
   const handleRemoveComponent = (id: string) => {
     const next = components.filter((c) => c.id !== id);
     setComponents(next);
+    setBoardCodes((prev) => {
+      if (!(id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
     setExtraWires((prev) =>
       prev.filter(
         (w) =>
@@ -1039,7 +1139,17 @@ export default function Esp32StudioApp() {
 
   const handleSaveJson = () => {
     const payload = JSON.stringify(
-      { projectName, boardPresent, boardPose, code, components, extraWires, enclosureConfig },
+      {
+        projectName,
+        boardPresent,
+        boardPose,
+        code,
+        boardCodes,
+        components,
+        extraWires,
+        enclosureConfig,
+        envInputs,
+      },
       null,
       2,
     );
@@ -1061,14 +1171,24 @@ export default function Esp32StudioApp() {
         const parsed = JSON.parse(String(reader.result));
         if (parsed.code && Array.isArray(parsed.components)) {
           setIsRunning(false);
+          piezoSynth.stop();
+          runtimeRef.current = null;
+          setSimState({
+            ...createInitialSimulationState(),
+            sdFiles: sdPersist ? { ...persistedSdFiles } : {},
+          });
           const nextPresent = parsed.boardPresent !== false;
           const nextPose = parsed.boardPose ?? boardPose;
           setBoardPresent(nextPresent);
           if (parsed.projectName) setProjectName(parsed.projectName);
           if (parsed.boardPose) setBoardPose(parsed.boardPose);
           setCode(parsed.code);
+          setBoardCodes(parsed.boardCodes && typeof parsed.boardCodes === 'object' ? parsed.boardCodes : {});
           setComponents(parsed.components);
           setExtraWires(Array.isArray(parsed.extraWires) ? parsed.extraWires : []);
+          if (parsed.envInputs && typeof parsed.envInputs === 'object') {
+            setEnvInputs((prev) => ({ ...prev, ...parsed.envInputs }));
+          }
           if (parsed.enclosureConfig) {
             setEnclosureConfig((prev) =>
               clampEnclosureConfigToHardware(
@@ -1633,6 +1753,13 @@ export default function Esp32StudioApp() {
                   boardPresent={boardPresent}
                   code={code}
                   onChangeCode={setCode}
+                  boardCodes={boardCodes}
+                  onChangeBoardCode={(boardId, nextCode) =>
+                    setBoardCodes((prev) => ({ ...prev, [boardId]: nextCode }))
+                  }
+                  sdPersist={sdPersist}
+                  onToggleSdPersist={handleToggleSdPersist}
+                  onClearSdFiles={handleClearSdFiles}
                   isRunning={isRunning}
                   onRun={handleRunSimulation}
                   onStop={handleStopSimulation}

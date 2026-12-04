@@ -50,9 +50,10 @@ import {
 } from '@/lib/esp32Pinout';
 import {
   GLB_CATALOG,
-  GLB_CATEGORY_COUNTS,
-  GLB_CATEGORY_ORDER,
   GlbCategory,
+  USABLE_GLB_CATALOG,
+  USABLE_GLB_CATEGORY_COUNTS,
+  USABLE_GLB_CATEGORY_ORDER,
   getGlbAssetById,
 } from '@/lib/glbCatalog';
 import type { UiCopy } from '@/lib/i18n/index';
@@ -193,8 +194,8 @@ const UNIFIED_CATEGORIES: Array<{
     id: 'basic',
     th: 'พื้นฐาน',
     en: 'Basic',
-    sectionTh: 'พื้นฐาน: Breadboard, ตัวต้านทาน/คาปาซิเตอร์, หัวเข็ม USB & โมดูลขับสัญญาณ',
-    sectionEn: 'Basic: Breadboard, R/C Passives, Drivers, Transistors & Headers',
+    sectionTh: 'พื้นฐาน: Breadboard, MOSFET/ทรานซิสเตอร์, L298N, Level Shifter & คาปาซิเตอร์',
+    sectionEn: 'Basic: Breadboard, MOSFET/Transistors, L298N, Level Shifter & Capacitors',
   },
   {
     id: 'input',
@@ -226,10 +227,10 @@ const UNIFIED_CATEGORIES: Array<{
   },
   {
     id: 'cad_prop',
-    th: '3D CAD & วัตถุ',
-    en: '3D CAD & Props',
-    sectionTh: 'วัตถุจำลองทดสอบ 3D & แพ็กเกจชิป IC (KiCad 3D CAD)',
-    sectionEn: '3D Test Props & KiCad IC Mechanical Packages',
+    th: 'วัตถุ 3D ทดสอบ',
+    en: '3D Test Props',
+    sectionTh: 'วัตถุจำลองทดสอบ 3D (กล่อง ทดสอบรถ ถังน้ำ)',
+    sectionEn: '3D Test Props (Obstacle Box, Rover, Water Tank)',
   },
 ];
 
@@ -265,23 +266,11 @@ function mapSimTypeToUnified(type: ComponentType): UnifiedCategoryId {
 
 function mapGlbCatToUnified(cat: GlbCategory): UnifiedCategoryId {
   switch (cat) {
-    case 'resistor':
-    case 'capacitor':
-    case 'usb':
-    case 'header':
-    case 'socket':
-      return 'basic';
-    case 'switch':
-      return 'input';
-    case 'led':
-    case 'buzzer':
     case 'display':
-    case 'relay':
       return 'output';
     case 'maker':
-    case 'rf':
       return 'board_power';
-    case 'ic':
+    default:
       return 'cad_prop';
   }
 }
@@ -471,7 +460,7 @@ export default function ComponentBuilderPanel({
     () => (Object.keys(COMPONENT_CATALOG) as ComponentType[]).filter((t) => t !== 'cad_glb'),
     [],
   );
-  const totalCatalogCount = allCatalogTypes.length + GLB_CATALOG.length;
+  const totalCatalogCount = allCatalogTypes.length + USABLE_GLB_CATALOG.length;
 
   useEffect(() => {
     let active = true;
@@ -499,7 +488,7 @@ export default function ComponentBuilderPanel({
 
   const filteredGlbCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return GLB_CATALOG.filter((asset) => {
+    return USABLE_GLB_CATALOG.filter((asset) => {
       if (catalogSource === 'glb' && glbCatFilter !== 'all' && asset.category !== glbCatFilter) {
         return false;
       }
@@ -538,7 +527,7 @@ export default function ComponentBuilderPanel({
       const u = mapSimTypeToUnified(type);
       counts[u] = (counts[u] ?? 0) + 1;
     }
-    for (const asset of GLB_CATALOG) {
+    for (const asset of USABLE_GLB_CATALOG) {
       const u = mapGlbCatToUnified(asset.category);
       counts[u] = (counts[u] ?? 0) + 1;
     }
@@ -903,11 +892,11 @@ export default function ComponentBuilderPanel({
               ? `${filteredCatalog.length + filteredGlbCatalog.length}/${totalCatalogCount}`
               : catalogSource === 'sim'
                 ? `${filteredCatalog.length}/${allCatalogTypes.length}`
-                : `${filteredGlbCatalog.length}/${GLB_CATALOG.length}`}
+                : `${filteredGlbCatalog.length}/${USABLE_GLB_CATALOG.length}`}
           </span>
         </div>
 
-        {/* 3-Way Source Switcher: All (154) | Interactive Sim (54) | KiCad 3D CAD (100) */}
+        {/* 3-Way Source Switcher: All | Interactive Sim | KiCad 3D Assemblies */}
         <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#EFECE3] border border-[#E5E0D5]">
           <button
             type="button"
@@ -945,7 +934,7 @@ export default function ComponentBuilderPanel({
           >
             <Layers className="w-3 h-3 shrink-0" />
             <span>
-              {lang === 'th' ? `KiCad (${GLB_CATALOG.length})` : `KiCad (${GLB_CATALOG.length})`}
+              {lang === 'th' ? `ชุดโมเดล 3D (${USABLE_GLB_CATALOG.length})` : `3D Sets (${USABLE_GLB_CATALOG.length})`}
             </span>
           </button>
         </div>
@@ -960,8 +949,8 @@ export default function ComponentBuilderPanel({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={
               lang === 'th'
-                ? 'ค้นหา ESP32-CAM, Pico W, Teensy, Omron, LQFP, USB-C, เซนเซอร์...'
-                : 'Search ESP32-CAM, Pico W, Teensy, Omron, LQFP, USB-C, sensors...'
+                ? 'ค้นหา ESP32, Arduino, micro:bit, Pico W, LCD 1602, เซนเซอร์, รีเลย์...'
+                : 'Search ESP32, Arduino, micro:bit, Pico W, LCD 1602, sensors, relay...'
             }
             className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#EA580C]"
           />
@@ -1062,15 +1051,7 @@ export default function ComponentBuilderPanel({
                                           : 'bg-stone-100 text-stone-500 border border-stone-200'
                                     }`}
                                   >
-                                    {support.tier === 'live_sim'
-                                      ? lang === 'th'
-                                        ? 'จำลองได้'
-                                        : 'Sim'
-                                      : support.tier === 'power_passive'
-                                        ? lang === 'th'
-                                          ? 'รางไฟ'
-                                          : 'Net'
-                                        : '3D CAD'}
+                                    {lang === 'th' ? support.badgeTh : support.badgeEn}
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-stone-600 leading-snug line-clamp-1 mt-0.5">
@@ -1112,8 +1093,13 @@ export default function ComponentBuilderPanel({
                               </span>
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors truncate">
-                                {lang === 'th' ? asset.nameTh : asset.nameEn}
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors truncate">
+                                  {lang === 'th' ? asset.nameTh : asset.nameEn}
+                                </span>
+                                <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded shrink-0 bg-stone-100 text-stone-500 border border-stone-200">
+                                  {lang === 'th' ? '3D เท่านั้น' : '3D Only'}
+                                </span>
                               </div>
                               <div className="text-[10.5px] text-stone-600 leading-snug line-clamp-1 mt-0.5">
                                 {lang === 'th' ? asset.descTh : asset.descEn}
@@ -1169,8 +1155,8 @@ export default function ComponentBuilderPanel({
               {filteredCatalog.length === 0 ? (
                 <div className="p-4 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
                   {lang === 'th'
-                    ? 'ไม่พบอุปกรณ์ที่ตรงกับคำค้นหา — ลองสลับไปแท็บ ทั้งหมด หรือ KiCad'
-                    : 'No matching hardware found — try the All or KiCad tab.'}
+                    ? 'ไม่พบอุปกรณ์ที่ตรงกับคำค้นหา — ลองสลับไปแท็บ ทั้งหมด หรือ ชุดโมเดล 3D'
+                    : 'No matching hardware found — try the All or 3D Sets tab.'}
                 </div>
               ) : (
                 groupedSections.map((sec) => (
@@ -1185,6 +1171,7 @@ export default function ComponentBuilderPanel({
                         const thumb = thumbnails[type];
                         const visual = getPartVisualBadge(type);
                         const PartIcon = visual.icon;
+                        const support = getComponentSimulationSupport({ type });
                         return (
                           <button
                             key={type}
@@ -1208,8 +1195,21 @@ export default function ComponentBuilderPanel({
                               </div>
                             )}
                             <div className="min-w-0 flex-1">
-                              <div className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors">
-                                {lang === 'th' ? spec.nameTh : spec.nameEn}
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors truncate">
+                                  {lang === 'th' ? spec.nameTh : spec.nameEn}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-semibold px-1.5 py-0.2 rounded shrink-0 ${
+                                    support.tier === 'live_sim'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : support.tier === 'power_passive'
+                                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                        : 'bg-stone-100 text-stone-500 border border-stone-200'
+                                  }`}
+                                >
+                                  {lang === 'th' ? support.badgeTh : support.badgeEn}
+                                </span>
                               </div>
                               <div className="text-[11px] text-stone-600 leading-snug line-clamp-1 mt-0.5">
                                 {lang === 'th' ? spec.descTh : spec.descEn}
@@ -1237,7 +1237,7 @@ export default function ComponentBuilderPanel({
           </>
         ) : (
           <>
-            {/* KiCad 3D CAD (.glb) Category Chips */}
+            {/* KiCad 3D CAD (.glb) Usable Assembly Category Chips */}
             <div className="flex flex-wrap gap-1" data-testid="glb-category-tabs">
               <button
                 type="button"
@@ -1251,11 +1251,11 @@ export default function ComponentBuilderPanel({
               >
                 {lang === 'th' ? 'ทั้งหมด' : 'All'}{' '}
                 <span className={glbCatFilter === 'all' ? 'text-stone-300' : 'text-stone-500'}>
-                  ({GLB_CATALOG.length})
+                  ({USABLE_GLB_CATALOG.length})
                 </span>
               </button>
-              {GLB_CATEGORY_ORDER.map((cat) => {
-                const count = GLB_CATEGORY_COUNTS[cat.id] ?? 0;
+              {USABLE_GLB_CATEGORY_ORDER.map((cat) => {
+                const count = USABLE_GLB_CATEGORY_COUNTS[cat.id] ?? 0;
                 const active = glbCatFilter === cat.id;
                 return (
                   <button

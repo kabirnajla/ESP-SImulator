@@ -564,6 +564,29 @@ export const GLB_CATEGORY_COUNTS: Record<GlbCategory, number> = GLB_CATALOG.redu
   {} as Record<GlbCategory, number>,
 );
 
+/**
+ * Bare PCB sub-components (chips, passives, pin headers, sockets, USB ports, tactile buttons,
+ * bare through-hole relays, SMD LEDs/buzzers, bare WROOM modules) belong mounted inside complete
+ * boards and assemblies rather than standalone simulator catalog items.
+ */
+export function isUsableGlbAsset(asset: Pick<GlbCatalogAsset, 'category'>): boolean {
+  return asset.category === 'maker' || asset.category === 'display';
+}
+
+export const USABLE_GLB_CATALOG: GlbCatalogAsset[] = GLB_CATALOG.filter(isUsableGlbAsset);
+
+export const USABLE_GLB_CATEGORY_ORDER: GlbCategoryMeta[] = GLB_CATEGORY_ORDER.filter(
+  (c) => c.id === 'maker' || c.id === 'display',
+);
+
+export const USABLE_GLB_CATEGORY_COUNTS: Record<GlbCategory, number> = USABLE_GLB_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.category] = (acc[item.category] ?? 0) + 1;
+    return acc;
+  },
+  {} as Record<GlbCategory, number>,
+);
+
 export function getGlbAssetById(assetId?: string): GlbCatalogAsset | undefined {
   if (!assetId) return undefined;
   return GLB_CATALOG_MAP[assetId];

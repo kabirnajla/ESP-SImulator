@@ -277,6 +277,11 @@ export interface EnvironmentInputs {
   radarDetected?: boolean;
   waterLevelPct?: number;
   drainValveOpen?: boolean;
+  gasPpm?: number;
+  soilMoisturePct?: number;
+  wifiSsid?: string;
+  wifiPass?: string;
+  wifiApOnline?: boolean;
   potValues: Record<string, number>;
   buttonStates: Record<string, boolean>;
 }
@@ -297,6 +302,19 @@ export interface SimulationState {
   pumpActive?: boolean;
   pumpFlowLph?: number;
   tankOverflow?: boolean;
+  wifiConnected?: boolean;
+  wifiSsid?: string;
+  wifiIp?: string;
+  boardStates?: Record<
+    string,
+    {
+      boardLabel: string;
+      running: boolean;
+      serialLogs: SerialLogEntry[];
+      error: string | null;
+    }
+  >;
+  espNowPackets?: Array<{ fromBoardId: string; toMac: string; payload: string; timeMs: number }>;
   hardwareWarnings?: string[];
   error: string | null;
 }

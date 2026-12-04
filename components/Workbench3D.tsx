@@ -42,6 +42,7 @@ import {
   buildCircuitNetlist,
   checkComponentPower,
   ESP32_INPUT_ONLY_GPIOS,
+  evaluateRelaySwitchedPower,
   getConnectedEsp32Gpio,
   isButtonSubpart,
   shouldHoverLiftComponent,
@@ -845,12 +846,30 @@ export default function Workbench3D({
       if (!entry) return 'male';
       const ct = entry.comp.type;
       if (ct === 'breadboard') return 'female';
-      if (ct === 'microbit_v2') return 'pad';
+      if (ct === 'cad_glb' && entry.comp.cadAssetId === 'breadboard-400-style-visual') {
+        return 'female';
+      }
+      if (ct === 'microbit_v2') {
+        return ep.pinKey === 'p0' ||
+          ep.pinKey === 'p1' ||
+          ep.pinKey === 'p2' ||
+          ep.pinKey === '3v' ||
+          ep.pinKey === 'gnd'
+          ? 'alligator'
+          : 'edge_pad';
+      }
       if (ct === 'arduino_uno' || ct === 'arduino_mega') {
         return ep.pinKey.startsWith('icsp') ? 'male' : 'female';
       }
-      if (ct === 'relay' && (ep.pinKey === 'com' || ep.pinKey === 'no' || ep.pinKey === 'nc')) {
-        return 'female';
+      if (
+        (ct === 'relay' && (ep.pinKey === 'com' || ep.pinKey === 'no' || ep.pinKey === 'nc')) ||
+        (ct === 'motor_driver' &&
+          (ep.pinKey === 'out_a' || ep.pinKey === 'out_b' || ep.pinKey === 'vcc' || ep.pinKey === 'gnd')) ||
+        (ct === 'ina219' && (ep.pinKey === 'vin_p' || ep.pinKey === 'vin_m')) ||
+        (ct === 'dc_power_12v' && (ep.pinKey === 'vcc' || ep.pinKey === 'gnd')) ||
+        (ct === 'mosfet_driver' && ep.pinKey === 'out')
+      ) {
+        return 'screw_ferrule';
       }
       return 'male';
     }
@@ -1876,10 +1895,18 @@ export default function Workbench3D({
       for (const [id, { handle, comp }] of compHandlesMap.entries()) {
         const isPowered = checkComponentPower(netlist, comp.id).powered;
         if (comp.type === 'led') {
-          const g = getConnectedEsp32Gpio(netlist, comp.id, 'anode');
-          const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
-          const p = validDrive && g !== null ? sim.pins[g] : undefined;
-          handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
+          const relayPwr = evaluateRelaySwitchedPower(netlist, sim.pins, comp.id, 'anode');
+          if (relayPwr.switchedByRelay) {
+            handle.updateVisual({
+              digitalVal: relayPwr.energized ? 1 : 0,
+              pwmDuty: relayPwr.energized ? 255 : 0,
+            });
+          } else {
+            const g = getConnectedEsp32Gpio(netlist, comp.id, 'anode');
+            const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
+            const p = validDrive && g !== null ? sim.pins[g] : undefined;
+            handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
+          }
         } else if (comp.type === 'relay') {
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'in');
           const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
@@ -1935,21 +1962,35 @@ export default function Workbench3D({
             digitalVal: p?.digital ?? 0,
           });
         } else if (comp.type === 'water_pump') {
+          const relayPwr = evaluateRelaySwitchedPower(netlist, sim.pins, comp.id, 'vcc');
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'in');
-          const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
-          const p = validDrive && g !== null ? sim.pins[g] : undefined;
-          const pumpFlow = p
-            ? p.mode === 'PWM'
-              ? p.pwmDuty / 255
-              : p.digital
-                ? 1
-                : 0
-            : 0;
-          handle.updateVisual({
-            pumpFlow,
-            digitalVal: p?.digital ?? 0,
-            pwmDuty: p?.pwmDuty ?? 0,
-          });
+          if (relayPwr.switchedByRelay) {
+            if (!relayPwr.energized) {
+              handle.updateVisual({ pumpFlow: 0, digitalVal: 0, pwmDuty: 0 });
+            } else if (g === null) {
+              handle.updateVisual({ pumpFlow: 1, digitalVal: 1, pwmDuty: 255 });
+            } else {
+              const validDrive = !ESP32_INPUT_ONLY_GPIOS.has(g);
+              const p = validDrive ? sim.pins[g] : undefined;
+              const pumpFlow = p ? (p.mode === 'PWM' ? p.pwmDuty / 255 : p.digital ? 1 : 0) : 0;
+              handle.updateVisual({ pumpFlow, digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
+            }
+          } else {
+            const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
+            const p = validDrive && g !== null ? sim.pins[g] : undefined;
+            const pumpFlow = p
+              ? p.mode === 'PWM'
+                ? p.pwmDuty / 255
+                : p.digital
+                  ? 1
+                  : 0
+              : 0;
+            handle.updateVisual({
+              pumpFlow,
+              digitalVal: p?.digital ?? 0,
+              pwmDuty: p?.pwmDuty ?? 0,
+            });
+          }
         } else if (comp.type === 'robot_arm') {
           const gBase = getConnectedEsp32Gpio(netlist, comp.id, 'base');
           const gGrip = getConnectedEsp32Gpio(netlist, comp.id, 'grip');
@@ -2003,9 +2044,10 @@ export default function Workbench3D({
         } else if (comp.type === 'water_level_sensor') {
           handle.updateVisual({ waterLevelPct: isPowered ? liveWaterPct : 0 });
         } else if (comp.type === 'soil_moisture') {
+          const soilPct = env.soilMoisturePct ?? 42;
           handle.updateVisual({
-            digitalVal: isPowered && env.humidityPct < 45 ? 1 : 0,
-            waterLevelPct: isPowered ? env.humidityPct : 0,
+            digitalVal: isPowered && soilPct < 45 ? 1 : 0,
+            waterLevelPct: isPowered ? soilPct : 0,
           });
         } else if (comp.type === 'solar_panel') {
           handle.updateVisual({ lightLux: env.lightLux });
@@ -2013,12 +2055,25 @@ export default function Workbench3D({
           const hasPowerSrc = comps.some((c) => c.type === 'solar_panel' || c.type === 'battery18650');
           handle.updateVisual({ chargeActive: hasPowerSrc && env.lightLux >= 150 });
         } else if (comp.type === 'dc_fan') {
+          const relayPwr = evaluateRelaySwitchedPower(netlist, sim.pins, comp.id, 'vcc');
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'in');
-          const p =
-            isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g) ? sim.pins[g] : undefined;
-          handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
+          if (relayPwr.switchedByRelay) {
+            if (!relayPwr.energized) {
+              handle.updateVisual({ digitalVal: 0, pwmDuty: 0 });
+            } else if (g === null) {
+              handle.updateVisual({ digitalVal: 1, pwmDuty: 255 });
+            } else {
+              const p = !ESP32_INPUT_ONLY_GPIOS.has(g) ? sim.pins[g] : undefined;
+              handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
+            }
+          } else {
+            const p =
+              isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g) ? sim.pins[g] : undefined;
+            handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
+          }
         } else if (comp.type === 'mq2_gas') {
-          handle.updateVisual({ digitalVal: isPowered && env.temperatureC >= 36 ? 1 : 0 });
+          const gasPpm = env.gasPpm ?? 180;
+          handle.updateVisual({ digitalVal: isPowered && gasPpm >= 400 ? 1 : 0 });
         }
       }
 

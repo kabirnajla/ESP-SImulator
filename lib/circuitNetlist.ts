@@ -9,6 +9,7 @@ import {
 import {
   ComponentPinDef,
   ComponentType,
+  PinRuntimeState,
   PlacedComponent,
   WireConnection,
   WireEndpointRef,
@@ -156,14 +157,33 @@ const POWER_PASSIVE_TYPES: ReadonlySet<ComponentType> = new Set([
   'capacitor_module',
 ]);
 
+const MULTI_BOARD_SIM_TYPES: ReadonlySet<ComponentType> = new Set([
+  'esp32_s3',
+  'esp32_c3',
+  'esp32_c6',
+  'esp32_cam',
+  'esp8266_nodemcu',
+  'wemos_d1_mini',
+  'xiao_esp32c3',
+]);
+
 export function getComponentSimulationSupport(
   comp: Pick<PlacedComponent, 'type' | 'cadAssetId'>,
 ): ComponentSimulationSupport {
+  if (MULTI_BOARD_SIM_TYPES.has(comp.type)) {
+    return {
+      tier: 'live_sim',
+      badgeTh: 'รันโค้ดได้',
+      badgeEn: 'Runs Code',
+      reasonTh: 'บอร์ด MCU ที่รันสเก็ตช์แยกอิสระ แสดง Serial และสื่อสาร ESP-NOW กับบอร์ดหลักได้',
+      reasonEn: 'Independent MCU sketch runtime with per-board Serial & shared ESP-NOW radio bus.',
+    };
+  }
   if (LIVE_SIM_TYPES.has(comp.type)) {
     return {
       tier: 'live_sim',
-      badgeTh: 'จำลองไฟฟ้าจริง',
-      badgeEn: 'Live Sim',
+      badgeTh: 'จำลองสัญญาณได้',
+      badgeEn: 'Live Signal',
       reasonTh: 'จำลองไฟเลี้ยง กราวด์ และสัญญาณตามสายที่ต่อจริงในตัวจำลอง',
       reasonEn: 'Full electrical power/GND + signal behavior simulated from real wires.',
     };
@@ -171,7 +191,7 @@ export function getComponentSimulationSupport(
   if (POWER_PASSIVE_TYPES.has(comp.type)) {
     return {
       tier: 'power_passive',
-      badgeTh: 'รางไฟ / ผ่านสัญญาณ',
+      badgeTh: 'รางไฟ / ต่อสาย',
       badgeEn: 'Power / Net',
       reasonTh: 'เชื่อมต่อโหนดไฟเลี้ยง กราวด์ หรือส่งผ่านสัญญาณควบคุมใน Netlist จริง',
       reasonEn: 'Participates in the shared power, ground, and signal-driver netlist.',
@@ -180,16 +200,16 @@ export function getComponentSimulationSupport(
   if (comp.type === 'cad_glb') {
     return {
       tier: 'visual_cad_only',
-      badgeTh: '3D CAD เท่านั้น',
-      badgeEn: '3D CAD Only',
-      reasonTh: 'โมเดล 3D KiCad สำหรับจัดวางและออกแบบกล่อง (ยังไม่จำลองวงจรไฟฟ้า)',
-      reasonEn: 'KiCad 3D mechanical model for layout & enclosure CAD (not electrically simulated).',
+      badgeTh: '3D เท่านั้น',
+      badgeEn: '3D Only',
+      reasonTh: 'โมเดล 3D KiCad สำหรับจัดวางและออกแบบกล่อง (ยังไม่จำลองไฟฟ้า · ไม่ใช่ตัวรันโค้ด)',
+      reasonEn: 'KiCad 3D mechanical model for layout & enclosure CAD only (not electrically simulated).',
     };
   }
   if (COMPONENT_CATALOG[comp.type]?.category === 'prop') {
     return {
       tier: 'visual_cad_only',
-      badgeTh: 'วัตถุทดสอบ 3D',
+      badgeTh: '3D เท่านั้น',
       badgeEn: '3D Test Prop',
       reasonTh: 'วัตถุจำลอง 3D สำหรับทดสอบระยะเซนเซอร์และระดับน้ำ (ไม่มีวงจรไฟฟ้า)',
       reasonEn: '3D physical test prop coupled to Ultrasonic/Radar/Pump sensors.',
@@ -197,10 +217,10 @@ export function getComponentSimulationSupport(
   }
   return {
     tier: 'visual_cad_only',
-    badgeTh: 'บอร์ดเสริม (3D/คอมไพล์)',
-    badgeEn: '3D Board (Compile Only)',
-    reasonTh: 'บอร์ดเสริมสำหรับจัดวาง/ต่อสาย 3D และตรวจคอมไพล์โค้ด (ตัวรันจำลองหลักคือ ESP32 DevKit V1)',
-    reasonEn: '3D layout & C++ compile target board (live firmware execution runs on main ESP32 DevKit V1).',
+    badgeTh: '3D เท่านั้น · ตรวจคอมไพล์ได้',
+    badgeEn: '3D Only · Compile Target',
+    reasonTh: 'บอร์ด 3D สำหรับจัดวาง ต่อสาย และเลือกตรวจคอมไพล์เป็นเป้าหมาย (ไม่ได้รันโค้ดสถาปัตยกรรมนี้ในเบราว์เซอร์)',
+    reasonEn: '3D layout & C++ compile-target board (firmware for this architecture is not executed in browser runtime).',
   };
 }
 
@@ -383,14 +403,13 @@ export function buildCircuitNetlist(
       ensure(compNodeId(c.id, p.key));
     }
 
-    // Passive copper pass-throughs (shunts, filter caps, common regulator GND)
+    // Passive copper pass-throughs (filter caps, common regulator GND).
+    // NOTE: INA219 vin_p and vin_m remain distinct shunt nodes so open circuits read 0 mA.
     if (c.type === 'capacitor_module') {
       union(compNodeId(c.id, 'vcc'), compNodeId(c.id, 'load_pos'));
       union(compNodeId(c.id, 'gnd'), compNodeId(c.id, 'load_neg'));
     } else if (c.type === 'boost_converter') {
       union(compNodeId(c.id, 'in_neg'), compNodeId(c.id, 'out_neg'));
-    } else if (c.type === 'ina219') {
-      union(compNodeId(c.id, 'vin_p'), compNodeId(c.id, 'vin_m'));
     }
   }
 
@@ -677,7 +696,11 @@ export function checkComponentPower(
   }
 
   const support = getComponentSimulationSupport(comp);
-  if (support.tier === 'visual_cad_only' || comp.type === 'breadboard') {
+  if (
+    support.tier === 'visual_cad_only' ||
+    comp.type === 'breadboard' ||
+    COMPONENT_CATALOG[comp.type]?.category === 'mcu'
+  ) {
     return { powered: true, hasVcc: true, hasGnd: true, missingPins: [] };
   }
   if (
@@ -694,7 +717,33 @@ export function checkComponentPower(
 
   const pinIsPowered = (pinKey: string): boolean => {
     const nid = netlist.nodeToNetId.get(compNodeId(comp.id, pinKey));
-    return nid !== undefined && netlist.poweredNetIds.has(nid);
+    if (nid === undefined) return false;
+    if (netlist.poweredNetIds.has(nid)) return true;
+    // Also recognize valid series switching through a relay contact (NO/NC) whose COM is powered
+    const net = netlist.nets[nid];
+    if (!net) return false;
+    for (const node of net.nodes) {
+      if (!node.startsWith('comp:')) continue;
+      const parts = node.split(':');
+      if (parts.length < 3) continue;
+      const driverId = parts[1];
+      const driverPin = parts.slice(2).join(':');
+      const driverComp = netlist.components.find((c) => c.id === driverId);
+      if (!driverComp) continue;
+      if (driverComp.type === 'relay' && (driverPin === 'no' || driverPin === 'nc')) {
+        const comNetId = netlist.nodeToNetId.get(compNodeId(driverComp.id, 'com'));
+        if (comNetId !== undefined && netlist.poweredNetIds.has(comNetId)) {
+          return true;
+        }
+      }
+      if (driverComp.type === 'mosfet_driver' && driverPin === 'out') {
+        const drvVinNet = netlist.nodeToNetId.get(compNodeId(driverComp.id, 'vcc'));
+        if (drvVinNet !== undefined && netlist.poweredNetIds.has(drvVinNet)) {
+          return true;
+        }
+      }
+    }
+    return false;
   };
   const pinIsGrounded = (pinKey: string): boolean => {
     const nid = netlist.nodeToNetId.get(compNodeId(comp.id, pinKey));
@@ -768,6 +817,102 @@ export function checkComponentPower(
     reasonTh: missing.length ? `${comp.label}: ไม่มีไฟเลี้ยง/กราวด์ (${missing.join(', ')})` : undefined,
     reasonEn: missing.length ? `${comp.label}: Missing power/ground (${missing.join(', ')})` : undefined,
   };
+}
+
+/**
+ * Returns true when a relay module has valid VCC/GND and its IN coil pin is driven HIGH/PWM.
+ */
+export function isRelayCoilEnergized(
+  netlist: CircuitNetlist,
+  pins: Record<number, PinRuntimeState>,
+  relayId: string,
+): boolean {
+  const relayPower = checkComponentPower(netlist, relayId);
+  if (!relayPower.powered) return false;
+  const gpio = getConnectedEsp32Gpio(netlist, relayId, 'in');
+  if (gpio === null) return false;
+  const ps = pins[gpio];
+  return Boolean(ps && (ps.digital === 1 || ps.pwmDuty > 0.1));
+}
+
+/**
+ * Evaluates whether a load's power terminal is fed through an SPDT relay contact (NO/NC)
+ * and whether that contact currently supplies power from the relay's COM terminal.
+ */
+export function evaluateRelaySwitchedPower(
+  netlist: CircuitNetlist,
+  pins: Record<number, PinRuntimeState>,
+  compId: string,
+  powerPinKey = 'vcc',
+): { switchedByRelay: boolean; energized: boolean; relayActive: boolean } {
+  const pwr = checkComponentPower(netlist, compId);
+  if (!pwr.hasGnd) {
+    return { switchedByRelay: false, energized: false, relayActive: false };
+  }
+  const nid = netlist.nodeToNetId.get(compNodeId(compId, powerPinKey));
+  if (nid === undefined) {
+    return { switchedByRelay: false, energized: false, relayActive: false };
+  }
+  const net = netlist.nets[nid];
+  if (!net) {
+    return { switchedByRelay: false, energized: false, relayActive: false };
+  }
+
+  let sawRelayContact = false;
+  let anyContactClosedAndPowered = false;
+  let anyRelayActive = false;
+
+  for (const node of net.nodes) {
+    if (!node.startsWith('comp:')) continue;
+    const parts = node.split(':');
+    if (parts.length < 3) continue;
+    const relayId = parts[1];
+    const pinKey = parts.slice(2).join(':');
+    const relayComp = netlist.components.find((c) => c.id === relayId);
+    if (!relayComp || relayComp.type !== 'relay') continue;
+    if (pinKey !== 'no' && pinKey !== 'nc') continue;
+
+    sawRelayContact = true;
+    const comNetId = netlist.nodeToNetId.get(compNodeId(relayId, 'com'));
+    const comPowered = comNetId !== undefined && netlist.poweredNetIds.has(comNetId);
+    const active = isRelayCoilEnergized(netlist, pins, relayId);
+    if (active) anyRelayActive = true;
+
+    if (comPowered && ((pinKey === 'no' && active) || (pinKey === 'nc' && !active))) {
+      anyContactClosedAndPowered = true;
+    }
+  }
+
+  if (sawRelayContact) {
+    return {
+      switchedByRelay: true,
+      energized: anyContactClosedAndPowered || netlist.poweredNetIds.has(nid),
+      relayActive: anyRelayActive,
+    };
+  }
+
+  return {
+    switchedByRelay: false,
+    energized: netlist.poweredNetIds.has(nid),
+    relayActive: false,
+  };
+}
+
+/**
+ * Checks whether an INA219 high-side shunt has a closed path:
+ * `vin_p` connected to a powered source rail and `vin_m` wired onward to a downstream load/bus
+ * (rather than floating open-circuit).
+ */
+export function isIna219ShuntClosed(netlist: CircuitNetlist, inaCompId: string): boolean {
+  const vinPNetId = netlist.nodeToNetId.get(compNodeId(inaCompId, 'vin_p'));
+  const vinMNetId = netlist.nodeToNetId.get(compNodeId(inaCompId, 'vin_m'));
+  if (vinPNetId === undefined || vinMNetId === undefined) return false;
+  if (!netlist.poweredNetIds.has(vinPNetId)) return false;
+  const vinMNet = netlist.nets[vinMNetId];
+  if (!vinMNet) return false;
+  // Open circuit if vin_m is only attached to itself
+  if (vinMNet.nodes.length <= 1) return false;
+  return true;
 }
 
 /**

@@ -23,7 +23,7 @@ export const EN_COPY: UiCopy = {
   distance: 'Object Distance (cm)',
   lightLux: 'Ambient Light LDR (Lux)',
   pirMotion: 'PIR Motion Trigger',
-  addComponent: 'Boards & 3D CAD Library (154 Parts)',
+  addComponent: 'Boards & 3D CAD Library',
   placedComponents: 'Placed Hardware & Wires',
   noComponents: 'Workbench empty — add breadboard, LEDs, displays, relays, or sensors above.',
   positionX: 'Position X (mm)',

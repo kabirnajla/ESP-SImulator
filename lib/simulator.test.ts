@@ -10,10 +10,12 @@ import {
   buildCircuitNetlist,
   checkComponentPower,
   ESP32_INPUT_ONLY_GPIOS,
+  evaluateRelaySwitchedPower,
   exportWokwiDiagramJson,
   getComponentSimulationSupport,
   getConnectedEsp32Gpio,
   isButtonSubpart,
+  isIna219ShuntClosed,
   shouldHoverLiftComponent,
 } from './circuitNetlist';
 import {
@@ -22,6 +24,8 @@ import {
   getGlbAssetById,
   getGlbFootprintMm,
   getGlbPins,
+  isUsableGlbAsset,
+  USABLE_GLB_CATALOG,
 } from './glbCatalog';
 import {
   buildEnclosureGeometries,
@@ -31,6 +35,7 @@ import {
   DEFAULT_ENCLOSURE_CONFIG,
 } from './enclosureBuilder';
 import {
+  autoAssignComponentPinMap,
   BREADBOARD_SOCKETS,
   COMPONENT_CATALOG,
   ESP32_PINS,
@@ -44,6 +49,7 @@ import {
   buildJumperWireMesh,
   buildWireCurve,
   DUPONT_PLUG_H,
+  getPlugTailLength,
   setQuaternionFromUnitVectorsSafe,
 } from './esp32Model';
 import { getMcuBoardPinout } from './boardPinouts';
@@ -1900,7 +1906,7 @@ test('6 new real-world components build/simulate, all 8 templates are electrical
       pinMap: { vcc: 'VIN', gnd: 'GND', in: 'D26' },
     },
   ];
-  const hotSmokeEnv: EnvironmentInputs = { ...defaultEnv, temperatureC: 36 };
+  const hotSmokeEnv: EnvironmentInputs = { ...defaultEnv, gasPpm: 450 };
   const rtMq2 = createSimulatorRuntime(mq2Code, mq2Comps, hotSmokeEnv);
   const stMq2 = stepSimulation(rtMq2, 160, hotSmokeEnv);
   assert.equal(stMq2.error, null, `MQ-2/Fan error: ${stMq2.error}`);
@@ -2407,4 +2413,345 @@ test('verifySketchInBrowser validates braces, semicolons, setup/loop, ESP32 pins
   assert.equal(warnSketch.ok, true);
   assert.ok(warnSketch.diagnostics.some((d) => d.severity === 'warning' && /CustomRadioLib\.h/.test(d.message)));
   assert.ok(warnSketch.diagnostics.some((d) => d.severity === 'warning' && /GPIO34 is INPUT-ONLY/.test(d.message)));
+});
+
+test('realism audit fixes: multi-board Wi-Fi/ESP-NOW, SD seek/persist, C++ int truncation, OLED cursor, SPDT relay, INA219 shunt, and decoupled sensors', () => {
+  // #01 Multi-board runtime + shared ESP-NOW radio + real Wi-Fi STA credentials
+  const esp32S3: PlacedComponent = {
+    id: 'board-s3',
+    type: 'esp32_s3',
+    label: 'ESP32-S3 Receiver',
+    xMm: 75,
+    zMm: 0,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: {},
+  };
+  const senderCode = `
+    #include <WiFi.h>
+    #include <esp_now.h>
+    void setup() {
+      Serial.begin(115200);
+      WiFi.mode(WIFI_STA);
+      WiFi.begin("StudioAP", "wrong-pass");
+      int badStatus = WiFi.status();
+      WiFi.begin("StudioAP", "12345678");
+      int goodStatus = WiFi.status();
+      Serial.println("WIFI=" + String(badStatus) + "," + String(goodStatus) + " IP=" + WiFi.localIP());
+      esp_now_init();
+      uint8_t peer1[6] = {0x24, 0x0A, 0xC4, 0x00, 0x00, 0x02};
+      uint8_t unregistered[6] = {0x24, 0x0A, 0xC4, 0x99, 0x99, 0x99};
+      esp_now_add_peer(peer1, 1);
+      int r1 = esp_now_send(peer1, "HELLO_NOW");
+      int r2 = esp_now_send(unregistered, "NO_PEER");
+      Serial.println("SEND=" + String(r1) + "," + String(r2));
+    }
+    void loop() { delay(500); }
+  `;
+  const receiverCode = `
+    #include <WiFi.h>
+    #include <esp_now.h>
+    void onRecv(String mac, String data) {
+      Serial.println("RX:" + data);
+    }
+    void setup() {
+      Serial.begin(115200);
+      WiFi.mode(WIFI_STA);
+      esp_now_init();
+      esp_now_register_recv_cb(onRecv);
+    }
+    void loop() { delay(500); }
+  `;
+  const wifiEnv: EnvironmentInputs = {
+    ...defaultEnv,
+    wifiSsid: 'StudioAP',
+    wifiPass: '12345678',
+    wifiApOnline: true,
+  };
+  const rtMulti = createSimulatorRuntime(senderCode, [esp32S3], wifiEnv, [], true, {
+    boardCodes: { 'board-s3': receiverCode },
+  });
+  const stMulti = stepSimulation(rtMulti, 200, wifiEnv);
+  assert.equal(stMulti.error, null);
+  const wifiLog = stMulti.serialLogs.find((l) => l.text.startsWith('WIFI='));
+  assert.ok(wifiLog && /WIFI=6,3 IP=192\.168\.\d+\.\d+/.test(wifiLog.text), `Unexpected Wi-Fi log: ${wifiLog?.text}`);
+  const sendLog = stMulti.serialLogs.find((l) => l.text.startsWith('SEND='));
+  assert.ok(sendLog && sendLog.text === 'SEND=0,12393', `Expected peer send 0 and unregistered 12393 (ESP_ERR_ESPNOW_NOT_FOUND), got: ${sendLog?.text}`);
+  const rxState = stMulti.boardStates?.['board-s3'];
+  assert.ok(rxState, 'Expected secondary ESP32-S3 runtime state');
+  assert.ok(rxState.serialLogs.some((l) => l.text === 'RX:HELLO_NOW'), 'Expected receiver callback to receive HELLO_NOW');
+
+  // Offline/removed receiver must NOT produce fake RX or packet delivery
+  const rtNoPeer = createSimulatorRuntime(senderCode, [], wifiEnv);
+  const stNoPeer = stepSimulation(rtNoPeer, 200, wifiEnv);
+  assert.equal(stNoPeer.espNowPackets?.length ?? 0, 0, 'Offline receiver must not yield delivered ESP-NOW packets');
+
+  // #02 & #03 MicroSD complete File API (read/peek/seek/size/readStringUntil) + missing file guard + persistence
+  const sdComp: PlacedComponent = {
+    id: 'sd-1',
+    type: 'microsd',
+    label: 'MicroSD',
+    xMm: -35,
+    zMm: 30,
+    yMm: 0,
+    rotationDeg: 0,
+    pinMap: { vcc: '3V3', gnd: 'GND', cs: 'D5', sck: 'D18', mosi: 'D23', miso: 'D19' },
+  };
+  const sdWriteCode = `
+    #include <SD.h>
+    void setup() {
+      Serial.begin(115200);
+      if (!SD.begin(5)) { Serial.println("SD_FAIL"); return; }
+      File f = SD.open("/a.txt", FILE_WRITE);
+      f.println("DATA_A7");
+      f.close();
+      File g = SD.open("/b.txt", FILE_WRITE);
+      g.println("JQ7");
+      g.close();
+    }
+    void loop() { delay(500); }
+  `;
+  const rtSdWrite = createSimulatorRuntime(sdWriteCode, [sdComp], defaultEnv);
+  const stSdWrite = stepSimulation(rtSdWrite, 100, defaultEnv);
+  assert.equal(stSdWrite.error, null);
+  assert.equal(stSdWrite.sdFiles['/a.txt'], 'DATA_A7\n');
+  assert.equal(stSdWrite.sdFiles['/b.txt'], 'JQ7\n');
+
+  const sdReadCode = `
+    #include <SD.h>
+    void setup() {
+      Serial.begin(115200);
+      SD.begin(5);
+      File missing = SD.open("/missing.txt", FILE_READ);
+      File f = SD.open("/a.txt", FILE_READ);
+      int sz = f.size();
+      int b0 = f.read();
+      int pk = f.peek();
+      int pos = f.position();
+      f.seek(0);
+      String lineA = f.readStringUntil('\\n');
+      int eofVal = f.read();
+      f.close();
+      File g = SD.open("/b.txt", FILE_READ);
+      int g0 = g.read();
+      g.seek(0);
+      String lineB = g.readStringUntil('\\n');
+      g.close();
+      Serial.println("M=" + String(missing) + " SZ=" + String(sz) + " B0=" + String(b0) + " PK=" + String(pk) + " POS=" + String(pos) + " LA=" + lineA + " EOF=" + String(eofVal) + " G0=" + String(g0) + " LB=" + lineB);
+    }
+    void loop() { delay(500); }
+  `;
+  const rtSdRead = createSimulatorRuntime(sdReadCode, [sdComp], defaultEnv, [], true, {
+    initialSdFiles: stSdWrite.sdFiles,
+  });
+  const stSdRead = stepSimulation(rtSdRead, 100, defaultEnv);
+  assert.equal(stSdRead.error, null);
+  const sdRes = stSdRead.serialLogs[0]?.text ?? '';
+  assert.equal(sdRes, 'M=0 SZ=8 B0=68 PK=65 POS=1 LA=DATA_A7 EOF=-1 G0=74 LB=JQ7');
+
+  // Unwired CS pin must cause SD.begin(5) to fail cleanly
+  const sdUnwired: PlacedComponent = { ...sdComp, id: 'sd-unwired', pinMap: { vcc: '3V3', gnd: 'GND' } };
+  const rtSdNoWire = createSimulatorRuntime(sdWriteCode, [sdUnwired], defaultEnv);
+  const stSdNoWire = stepSimulation(rtSdNoWire, 100, defaultEnv);
+  assert.equal(stSdNoWire.serialLogs[0]?.text, 'SD_FAIL');
+
+  // #04 Collision-free autoAssignComponentPinMap
+  const s1PinMap = autoAssignComponentPinMap('soil_moisture', []);
+  const s1Comp: PlacedComponent = {
+    id: 'soil-a', type: 'soil_moisture', label: 'Soil A', xMm: 0, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: s1PinMap,
+  };
+  const s2PinMap = autoAssignComponentPinMap('soil_moisture', [s1Comp]);
+  const s2Comp: PlacedComponent = {
+    id: 'soil-b', type: 'soil_moisture', label: 'Soil B', xMm: 10, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: s2PinMap,
+  };
+  const wlPinMap = autoAssignComponentPinMap('water_level_sensor', [s1Comp, s2Comp]);
+  assert.notEqual(s1PinMap.ao, s2PinMap.ao, 'Two soil sensors must receive distinct analog GPIOs');
+  assert.notEqual(wlPinMap.ao, s1PinMap.ao);
+  assert.notEqual(wlPinMap.ao, s2PinMap.ao);
+
+  // #05 Browser compiler rejects WiFi/ESP-NOW/ledc on AVR Arduino Uno
+  const unoBad = verifySketchInBrowser(
+    '#include <WiFi.h>\n#include <esp_now.h>\nvoid setup() { WiFi.begin("a", "b"); esp_now_init(); ledcSetup(0, 5000, 8); }\nvoid loop() {}\n',
+    'arduino_uno',
+  );
+  assert.equal(unoBad.ok, false);
+  assert.ok(unoBad.diagnostics.some((d) => d.severity === 'error' && d.source === 'board_check'));
+
+  // #06 Integer truncation for C++ int vs float
+  const intTruncCode = `
+    void setup() {
+      Serial.begin(115200);
+      int cm = 11640 / 58;
+      float cmf = 11640.0 / 58;
+      Serial.println("I=" + String(cm) + " F=" + String(cmf, 1));
+    }
+    void loop() { delay(500); }
+  `;
+  const rtInt = createSimulatorRuntime(intTruncCode, [], defaultEnv);
+  const stInt = stepSimulation(rtInt, 80, defaultEnv);
+  assert.equal(stInt.serialLogs[0]?.text, 'I=200 F=200.7');
+
+  // #07 OLED cursor X advance & println wrap
+  const oledComp: PlacedComponent = {
+    id: 'oled-cur', type: 'oled', label: 'OLED', xMm: 30, zMm: -20, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: '3V3', gnd: 'GND', scl: 'D22', sda: 'D21' },
+  };
+  const oledCode = `
+    #include <Adafruit_SSD1306.h>
+    Adafruit_SSD1306 display(128, 64, &Wire, -1);
+    void setup() {
+      display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+      display.clearDisplay();
+      display.setCursor(0, 0);
+      display.print("COUNT ");
+      display.println(42);
+      display.print("NEXT");
+      display.display();
+    }
+    void loop() { delay(500); }
+  `;
+  const rtOled = createSimulatorRuntime(oledCode, [oledComp], defaultEnv);
+  const stOled = stepSimulation(rtOled, 80, defaultEnv);
+  const textCmds = stOled.oledCommands
+    .filter((c) => c.type === 'text')
+    .map((c) => ({ x: c.x, y: c.y, text: c.text }));
+  assert.deepEqual(textCmds, [
+    { x: 0, y: 0, text: 'COUNT ' },
+    { x: 36, y: 0, text: '42' },
+    { x: 0, y: 10, text: 'NEXT' },
+  ]);
+
+  // #09 & #13 SPDT relay contact COM/NO/NC switching
+  const relayComp: PlacedComponent = {
+    id: 'rel-spdt', type: 'relay', label: 'Relay', xMm: -20, zMm: 10, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: 'VIN', gnd: 'GND', in: 'D26', com: 'VIN' },
+  };
+  const noLed: PlacedComponent = {
+    id: 'led-no', type: 'led', label: 'NO LED', xMm: 20, zMm: 10, yMm: 0, rotationDeg: 0,
+    pinMap: { cathode: 'GND' },
+  };
+  const ncLed: PlacedComponent = {
+    id: 'led-nc', type: 'led', label: 'NC LED', xMm: 40, zMm: 10, yMm: 0, rotationDeg: 0,
+    pinMap: { cathode: 'GND' },
+  };
+  const relayWires: WireConnection[] = [
+    {
+      id: 'w-no',
+      from: { kind: 'comp', compId: 'rel-spdt', pinKey: 'no' },
+      to: { kind: 'comp', compId: 'led-no', pinKey: 'anode' },
+      color: '#22c55e',
+    },
+    {
+      id: 'w-nc',
+      from: { kind: 'comp', compId: 'rel-spdt', pinKey: 'nc' },
+      to: { kind: 'comp', compId: 'led-nc', pinKey: 'anode' },
+      color: '#f97316',
+    },
+  ];
+  const pinsOff = { 26: { gpio: 26, mode: 'OUTPUT' as const, digital: 0, pwmDuty: 0, toneFreq: 0 } };
+  const pinsOn = { 26: { gpio: 26, mode: 'OUTPUT' as const, digital: 1, pwmDuty: 0, toneFreq: 0 } };
+  const netRelay = buildCircuitNetlist(true, [relayComp, noLed, ncLed], relayWires);
+  assert.equal(evaluateRelaySwitchedPower(netRelay, pinsOff, 'led-no', 'anode').energized, false);
+  assert.equal(evaluateRelaySwitchedPower(netRelay, pinsOff, 'led-nc', 'anode').energized, true);
+  assert.equal(evaluateRelaySwitchedPower(netRelay, pinsOn, 'led-no', 'anode').energized, true);
+  assert.equal(evaluateRelaySwitchedPower(netRelay, pinsOn, 'led-nc', 'anode').energized, false);
+
+  // Disconnecting COM shuts down both NO and NC loads even when coil energizes
+  const netNoCom = buildCircuitNetlist(
+    true,
+    [{ ...relayComp, pinMap: { vcc: 'VIN', gnd: 'GND', in: 'D26' } }, noLed, ncLed],
+    relayWires,
+  );
+  assert.equal(evaluateRelaySwitchedPower(netNoCom, pinsOn, 'led-no', 'anode').energized, false);
+  assert.equal(evaluateRelaySwitchedPower(netNoCom, pinsOff, 'led-nc', 'anode').energized, false);
+
+  // #10 INA219 closed vs open shunt check
+  const inaOpen: PlacedComponent = {
+    id: 'ina-open', type: 'ina219', label: 'INA', xMm: 0, zMm: 0, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: '3V3', gnd: 'GND', scl: 'D22', sda: 'D21', vin_p: 'VIN' },
+  };
+  assert.equal(isIna219ShuntClosed(buildCircuitNetlist(true, [inaOpen], []), 'ina-open'), false);
+  const inaClosed: PlacedComponent = {
+    ...inaOpen, id: 'ina-closed', pinMap: { ...inaOpen.pinMap, vin_m: '3V3' },
+  };
+  assert.equal(isIna219ShuntClosed(buildCircuitNetlist(true, [inaClosed], []), 'ina-closed'), true);
+
+  // #11 Decoupled soil_moisture & mq2_gas from DHT22 temperature/humidity
+  const soilRaw = `
+    void setup() { Serial.begin(115200); }
+    void loop() { Serial.println("S=" + String(analogRead(35)) + " G=" + String(analogRead(32))); delay(200); }
+  `;
+  const soilGasComps: PlacedComponent[] = [
+    { id: 's-ind', type: 'soil_moisture', label: 'Soil', xMm: -20, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: { vcc: '3V3', gnd: 'GND', ao: 'D35' } },
+    { id: 'g-ind', type: 'mq2_gas', label: 'Gas', xMm: 20, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: { vcc: 'VIN', gnd: 'GND', ao: 'D32' } },
+  ];
+  const envA: EnvironmentInputs = { ...defaultEnv, temperatureC: 10, humidityPct: 95, soilMoisturePct: 20, gasPpm: 80 };
+  const envB: EnvironmentInputs = { ...defaultEnv, temperatureC: 45, humidityPct: 10, soilMoisturePct: 20, gasPpm: 80 };
+  const stEnvA = stepSimulation(createSimulatorRuntime(soilRaw, soilGasComps, envA), 100, envA);
+  const stEnvB = stepSimulation(createSimulatorRuntime(soilRaw, soilGasComps, envB), 100, envB);
+  assert.equal(stEnvA.serialLogs[0]?.text, stEnvB.serialLogs[0]?.text, 'Soil and MQ-2 must NOT depend on DHT temperature/humidity');
+
+  // #12 Breadboard center trench isolation across rows e <-> f
+  const bbComp: PlacedComponent = {
+    id: 'bb-iso', type: 'breadboard', label: 'Breadboard', xMm: 0, zMm: 40, yMm: 0, rotationDeg: 0, pinMap: {},
+  };
+  const ledIso: PlacedComponent = {
+    id: 'led-iso', type: 'led', label: 'LED', xMm: -30, zMm: 40, yMm: 0, rotationDeg: 0, pinMap: { cathode: 'GND' },
+  };
+  const isoWires: WireConnection[] = [
+    {
+      id: 'w-bb1',
+      from: { kind: 'esp32', pinLabel: 'D2' },
+      to: { kind: 'comp', compId: 'bb-iso', pinKey: 'e1' },
+      color: '#ef4444',
+    },
+    {
+      id: 'w-bb2',
+      from: { kind: 'comp', compId: 'bb-iso', pinKey: 'f1' },
+      to: { kind: 'comp', compId: 'led-iso', pinKey: 'anode' },
+      color: '#22c55e',
+    },
+  ];
+  const netIso = buildCircuitNetlist(true, [bbComp, ledIso], isoWires);
+  assert.equal(getConnectedEsp32Gpio(netIso, 'led-iso', 'anode'), null, 'Breadboard trench must isolate e1 from f1');
+  const bridgedWires: WireConnection[] = [
+    ...isoWires,
+    {
+      id: 'w-bridge',
+      from: { kind: 'comp', compId: 'bb-iso', pinKey: 'e1' },
+      to: { kind: 'comp', compId: 'bb-iso', pinKey: 'f1' },
+      color: '#facc15',
+    },
+  ];
+  const netBridged = buildCircuitNetlist(true, [bbComp, ledIso], bridgedWires);
+  assert.equal(getConnectedEsp32Gpio(netBridged, 'led-iso', 'anode'), 2, 'Bridge across e1<->f1 must conduct GPIO 2');
+
+  // Starter preset audits pass cleanly (automation-console & solar-servo-tracker fixed wiring)
+  for (const presetId of ['automation-console', 'solar-servo-tracker', 'smart-greenhouse-irrigation']) {
+    const preset = STARTER_PRESETS.find((p) => p.id === presetId);
+    assert.ok(preset, `Preset ${presetId} must exist`);
+    const auditErrors = auditCircuitWiring(
+      buildCircuitNetlist(true, preset.components, preset.extraWires ?? []),
+    ).filter((w) => w.severity === 'error');
+    assert.equal(
+      auditErrors.length,
+      0,
+      `Preset ${presetId} audit errors: ${auditErrors.map((e) => e.messageEn).join(' | ')}`,
+    );
+  }
+
+  // Catalog cleanup (#10): bare passive parts/headers excluded from USABLE_GLB_CATALOG; LCD 1602 & micro:bit connectors ready
+  assert.ok(USABLE_GLB_CATALOG.length < GLB_CATALOG.length, 'Usable catalog must filter out bare passives/headers');
+  assert.ok(USABLE_GLB_CATALOG.every((a) => isUsableGlbAsset(a)), 'Every item in USABLE_GLB_CATALOG must be usable');
+  for (const cat of ['resistor', 'header', 'ic', 'capacitor'] as const) {
+    const bareItem = GLB_CATALOG.find((a) => a.category === cat);
+    assert.ok(bareItem, `Expected sample ${cat} asset in GLB_CATALOG`);
+    assert.equal(isUsableGlbAsset(bareItem), false, `Bare ${cat} (${bareItem.id}) must be filtered out`);
+  }
+  assert.equal(isUsableGlbAsset(getGlbAssetById('lcd1602-visual')!), true);
+  assert.ok((getGlbPins('lcd1602-visual') ?? []).length >= 4, 'LCD 1602 GLB must expose vcc/gnd/scl/sda pins');
+  assert.ok(getPlugTailLength('alligator') > getPlugTailLength('female'), 'Alligator sleeve must exceed female DuPont housing');
+  assert.equal(getComponentSimulationSupport({ type: 'esp32_s3' }).tier, 'live_sim');
+  assert.equal(getComponentSimulationSupport({ type: 'esp32_s3' }).badgeTh, 'รันโค้ดได้');
+  assert.equal(getComponentSimulationSupport({ type: 'rpi_5' }).tier, 'visual_cad_only');
 });
