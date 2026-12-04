@@ -696,15 +696,22 @@ export function describeComponentCallout(
       };
     }
     case 'water_pump': {
-      const pin = g('in');
+      const directPin = g('in');
+      const relayPin = directPin === null ? g('vcc') : null;
+      const pin = directPin ?? relayPin;
       return {
         badge: 'ACTUATOR · 5V PUMP',
         title,
-        subtitle: pin !== null ? `CTRL -> D${pin} (GPIO ${pin})` : notWired,
+        subtitle:
+          directPin !== null
+            ? `CTRL -> D${directPin} (GPIO ${directPin})`
+            : relayPin !== null
+              ? `Relay/Driver -> D${relayPin} (GPIO ${relayPin})`
+              : notWired,
         codeHint:
           pin !== null
             ? `digitalWrite(${pin}, HIGH); // Start 5V water pump`
-            : `// Wire CTRL (IN) to GPIO (e.g. D26)`,
+            : `// Wire CTRL (IN) to GPIO (e.g. D26) or via Relay NO`,
         accentColor: '#0284C7',
       };
     }
@@ -1049,16 +1056,20 @@ export function describeComponentCallout(
       };
     }
     case 'dc_fan': {
-      const pin = g('in');
+      const directPin = g('in');
+      const relayPin = directPin === null ? g('vcc') : null;
+      const pin = directPin ?? relayPin;
       return {
         badge: 'ACTUATOR · 40MM DC FAN',
         title,
         subtitle:
-          pin !== null
-            ? `DRIVE -> D${pin} (GPIO ${pin}) · สั่งเปิด/ปิดหรือควบคุมความเร็วรอบ PWM`
-            : lang === 'th'
-              ? 'พัดลม Brushless 5V · ต่อผ่านรีเลย์ ทรานซิสเตอร์ 2N2222 หรือ MOSFET'
-              : '5V 40mm cooling fan · drive via Relay, 2N2222 NPN, or IRLZ44N MOSFET',
+          directPin !== null
+            ? `DRIVE -> D${directPin} (GPIO ${directPin}) · สั่งเปิด/ปิดหรือควบคุมความเร็วรอบ PWM`
+            : relayPin !== null
+              ? `Relay/Driver -> D${relayPin} (GPIO ${relayPin}) · สวิตช์ไฟเลี้ยงพัดลม 5V`
+              : lang === 'th'
+                ? 'พัดลม Brushless 5V · ต่อผ่านรีเลย์ ทรานซิสเตอร์ 2N2222 หรือ MOSFET'
+                : '5V 40mm cooling fan · drive via Relay, 2N2222 NPN, or IRLZ44N MOSFET',
         codeHint:
           pin !== null
             ? `digitalWrite(${pin}, HIGH); // เปิดพัดลมระบายความร้อน`
@@ -1461,15 +1472,17 @@ export function buildComponentQuickSnippet(
     }
     case 'water_pump': {
       const p = g('in');
-      const pin = p ?? 26;
+      const rp = p === null ? g('vcc') : null;
+      const resolved = p ?? rp;
+      const pin = resolved ?? 26;
       return {
         compId: comp.id,
         label: comp.label,
         type: comp.type,
-        wiredSummary: p !== null ? `D${p}` : 'unwired',
-        isWired: p !== null,
+        wiredSummary: p !== null ? `D${p}` : rp !== null ? `Relay D${rp}` : 'unwired',
+        isWired: resolved !== null,
         varDecl: `const int PUMP_PIN = ${pin};`,
-        snippet: `// ${comp.label} (GPIO ${pin})\nconst int PUMP_PIN = ${pin};\n// In setup(): pinMode(PUMP_PIN, OUTPUT);\n// In loop():  digitalWrite(PUMP_PIN, HIGH);`,
+        snippet: `// ${comp.label} (GPIO ${pin}${rp !== null ? ' via Relay' : ''})\nconst int PUMP_PIN = ${pin};\n// In setup(): pinMode(PUMP_PIN, OUTPUT);\n// In loop():  digitalWrite(PUMP_PIN, HIGH);`,
       };
     }
     case 'robot_arm': {
@@ -1702,15 +1715,17 @@ export function buildComponentQuickSnippet(
     }
     case 'dc_fan': {
       const p = g('in');
-      const pin = p ?? 26;
+      const rp = p === null ? g('vcc') : null;
+      const resolved = p ?? rp;
+      const pin = resolved ?? 26;
       return {
         compId: comp.id,
         label: comp.label,
         type: comp.type,
-        wiredSummary: p !== null ? `D${p}` : 'unwired',
-        isWired: p !== null,
+        wiredSummary: p !== null ? `D${p}` : rp !== null ? `Relay D${rp}` : 'unwired',
+        isWired: resolved !== null,
         varDecl: `const int FAN_PIN = ${pin};`,
-        snippet: `// ${comp.label} (GPIO ${pin})\nconst int FAN_PIN = ${pin};\n// In setup(): pinMode(FAN_PIN, OUTPUT);\n// In loop():  digitalWrite(FAN_PIN, HIGH); // or analogWrite(FAN_PIN, 180);`,
+        snippet: `// ${comp.label} (GPIO ${pin}${rp !== null ? ' via Relay' : ''})\nconst int FAN_PIN = ${pin};\n// In setup(): pinMode(FAN_PIN, OUTPUT);\n// In loop():  digitalWrite(FAN_PIN, HIGH); // or analogWrite(FAN_PIN, 180);`,
       };
     }
     case 'mq2_gas': {

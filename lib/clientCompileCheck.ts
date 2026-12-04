@@ -1,4 +1,5 @@
 import type { CompileBoardId, CompileDiagnostic, CompileResult } from './types';
+import { getBoardGpioProfile } from './circuitNetlist';
 
 interface ClientBoardTarget {
   id: CompileBoardId;
@@ -101,6 +102,29 @@ const SIMULATOR_SUPPORTED_HEADERS = new Set([
 
 const ESP32_INPUT_ONLY_PINS = new Set([34, 35, 36, 39]);
 const ESP32_SPI_FLASH_PINS = new Set([6, 7, 8, 9, 10, 11]);
+
+const KNOWN_ARDUINO_FUNCTIONS = new Set([
+  'setup', 'loop', 'pinMode', 'digitalWrite', 'digitalRead', 'analogRead', 'analogWrite',
+  'analogReadResolution', 'analogSetAttenuation', 'ledcSetup', 'ledcAttachPin', 'ledcWrite',
+  'ledcWriteTone', 'ledcWriteNote', 'ledcRead', 'tone', 'noTone', 'pulseIn', 'pulseInLong',
+  'shiftOut', 'shiftIn', 'delay', 'delayMicroseconds', 'millis', 'micros', 'yield',
+  'map', 'constrain', 'min', 'max', 'abs', 'round', 'floor', 'ceil', 'fabs', 'fmin', 'fmax',
+  'isnan', 'isfinite', 'isinf', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+  'sqrt', 'pow', 'log', 'log10', 'exp', 'random', 'randomSeed',
+  'bitRead', 'bitSet', 'bitClear', 'bitWrite', 'bit', 'highByte', 'lowByte',
+  'attachInterrupt', 'detachInterrupt', 'interrupts', 'noInterrupts', 'digitalPinToInterrupt',
+  'String', 'IPAddress', 'sizeof', 'offsetof', 'typeof', 'strlen', 'strcmp', 'strncmp',
+  'strcpy', 'strncpy', 'strcat', 'strncat', 'sprintf', 'snprintf', 'memcpy', 'memset', 'memcmp',
+  'atoi', 'atol', 'atof', 'strtol', 'strtod', 'printf', 'puts',
+  'esp_now_init', 'esp_now_deinit', 'esp_now_add_peer', 'esp_now_del_peer', 'esp_now_mod_peer',
+  'esp_now_send', 'esp_now_register_recv_cb', 'esp_now_register_send_cb', 'esp_now_is_peer_exist',
+  'esp_wifi_set_channel', 'esp_wifi_get_channel', 'esp_sleep_enable_timer_wakeup', 'esp_deep_sleep_start',
+  'Adafruit_SSD1306', 'LiquidCrystal_I2C', 'Adafruit_NeoPixel', 'Adafruit_INA219', 'DHT', 'Servo',
+]);
+
+const CONTROL_CALL_WORDS = new Set([
+  'if', 'else', 'for', 'while', 'switch', 'case', 'do', 'return', 'catch', 'try', 'sizeof', 'defined', 'typeof',
+]);
 
 interface MaskedCodeResult {
   masked: string;
@@ -506,65 +530,141 @@ function checkBoardAndSimulatorCompatibility(
     });
   }
 
-  // 3. Collect simple pin constants (#define / const int) for ESP32 hardware pin checks
-  if (target.esp32InputOnlyCheck) {
-    const constPins = new Map<string, number>();
-    for (const raw of rawLines) {
-      const defM = raw.match(/^\s*#\s*define\s+([A-Za-z_]\w*)\s+(\d+)\b/);
-      if (defM) constPins.set(defM[1], Number(defM[2]));
-      const varM = raw.match(
-        /^\s*(?:const\s+)?(?:int|uint8_t|byte)\s+([A-Za-z_]\w*)\s*=\s*(\d+)\s*;/,
-      );
-      if (varM) constPins.set(varM[1], Number(varM[2]));
+  // 3. Collect simple pin constants (#define / const int) & validate board GPIO capabilities
+  const constPins = new Map<string, number>();
+  for (const raw of rawLines) {
+    const defM = raw.match(/^\s*#\s*define\s+([A-Za-z_]\w*)\s+(\d+)\b/);
+    if (defM) constPins.set(defM[1], Number(defM[2]));
+    const varM = raw.match(
+      /^\s*(?:const\s+)?(?:int|uint8_t|byte)\s+([A-Za-z_]\w*)\s*=\s*(\d+)\s*;/,
+    );
+    if (varM) constPins.set(varM[1], Number(varM[2]));
+  }
+  const resolvePinToken = (tok: string): number | null => {
+    const clean = tok.trim();
+    if (/^\d+$/.test(clean)) return Number(clean);
+    return constPins.get(clean) ?? null;
+  };
+  const boardProfile = getBoardGpioProfile(target.id);
+
+  maskedLines.forEach((stripped, idx) => {
+    const lineNum = idx + 1;
+
+    const pinModeRe = /\bpinMode\s*\(\s*([^,]+),\s*(OUTPUT|INPUT_PULLUP|INPUT)\s*\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = pinModeRe.exec(stripped)) !== null) {
+      const pin = resolvePinToken(m[1]);
+      if (pin !== null && !boardProfile.validGpios.has(pin)) {
+        diagnostics.push({
+          severity: 'error',
+          line: lineNum,
+          col: m.index + 1,
+          source: 'board_check',
+          message: `Invalid GPIO${pin} on ${boardProfile.label}: pin does not exist on this board.`,
+        });
+      } else if (target.esp32InputOnlyCheck && pin !== null && ESP32_INPUT_ONLY_PINS.has(pin) && m[2] !== 'INPUT') {
+        diagnostics.push({
+          severity: 'warning',
+          line: lineNum,
+          col: m.index + 1,
+          source: 'board_check',
+          message: `ESP32 GPIO${pin} is INPUT-ONLY (no output driver or internal pull-up): pinMode(${m[1].trim()}, ${m[2]}) will not work on real ESP32 silicon.`,
+        });
+      } else if (pin !== null && boardProfile.flashGpios.has(pin)) {
+        diagnostics.push({
+          severity: 'warning',
+          line: lineNum,
+          col: m.index + 1,
+          source: 'board_check',
+          message: `ESP32 GPIO${pin} is wired internally to SPI Flash (GPIO 6–11) and must not be used as general I/O.`,
+        });
+      }
     }
 
-    const resolvePinToken = (tok: string): number | null => {
-      const clean = tok.trim();
-      if (/^\d+$/.test(clean)) return Number(clean);
-      return constPins.get(clean) ?? null;
-    };
-
-    maskedLines.forEach((stripped, idx) => {
-      const lineNum = idx + 1;
-
-      const pinModeRe = /\bpinMode\s*\(\s*([^,]+),\s*(OUTPUT|INPUT_PULLUP)\s*\)/g;
-      let m: RegExpExecArray | null;
-      while ((m = pinModeRe.exec(stripped)) !== null) {
-        const pin = resolvePinToken(m[1]);
-        if (pin !== null && ESP32_INPUT_ONLY_PINS.has(pin)) {
-          diagnostics.push({
-            severity: 'warning',
-            line: lineNum,
-            col: m.index + 1,
-            source: 'board_check',
-            message: `ESP32 GPIO${pin} is INPUT-ONLY (no output driver or internal pull-up): pinMode(${m[1].trim()}, ${m[2]}) will not work on real ESP32 silicon.`,
-          });
-        } else if (pin !== null && ESP32_SPI_FLASH_PINS.has(pin)) {
-          diagnostics.push({
-            severity: 'warning',
-            line: lineNum,
-            col: m.index + 1,
-            source: 'board_check',
-            message: `ESP32 GPIO${pin} is wired internally to SPI Flash (GPIO 6–11) and must not be used as general I/O.`,
-          });
-        }
+    const ioCallRe = /\b(digitalWrite|digitalRead|analogRead|analogWrite|ledcAttachPin|tone)\s*\(\s*([^,)]+)/g;
+    while ((m = ioCallRe.exec(stripped)) !== null) {
+      const pin = resolvePinToken(m[2]);
+      if (pin !== null && !boardProfile.validGpios.has(pin)) {
+        diagnostics.push({
+          severity: 'error',
+          line: lineNum,
+          col: m.index + 1,
+          source: 'board_check',
+          message: `Invalid GPIO${pin} on ${boardProfile.label}: ${m[1]}(${m[2].trim()}, ...) targets a nonexistent pin.`,
+        });
+      } else if (target.esp32InputOnlyCheck && pin !== null && ESP32_INPUT_ONLY_PINS.has(pin) && m[1] !== 'digitalRead' && m[1] !== 'analogRead') {
+        diagnostics.push({
+          severity: 'warning',
+          line: lineNum,
+          col: m.index + 1,
+          source: 'board_check',
+          message: `ESP32 GPIO${pin} is INPUT-ONLY (34/35/36/39): ${m[1]}(${m[2].trim()}, ...) cannot drive HIGH/PWM on ESP32.`,
+        });
       }
+    }
+  });
 
-      const outCallRe = /\b(digitalWrite|analogWrite|ledcAttachPin|tone)\s*\(\s*([^,)]+)/g;
-      while ((m = outCallRe.exec(stripped)) !== null) {
-        const pin = resolvePinToken(m[2]);
-        if (pin !== null && ESP32_INPUT_ONLY_PINS.has(pin)) {
-          diagnostics.push({
-            severity: 'warning',
-            line: lineNum,
-            col: m.index + 1,
-            source: 'board_check',
-            message: `ESP32 GPIO${pin} is INPUT-ONLY (34/35/36/39): ${m[1]}(${m[2].trim()}, ...) cannot drive HIGH/PWM on ESP32.`,
-          });
-        }
-      }
-    });
+  // 4. Collect declared functions & macros, then reject undeclared free function calls inside function bodies
+  const declaredNames = new Set<string>(KNOWN_ARDUINO_FUNCTIONS);
+  for (const raw of rawLines) {
+    const defM = raw.match(/^\s*#\s*define\s+([A-Za-z_]\w*)/);
+    if (defM) declaredNames.add(defM[1]);
   }
+  const fnSigRe = /(?:^|[;{}])\s*(?:static\s+|inline\s+|virtual\s+|const\s+|unsigned\s+|signed\s+)*(?:void|int|long|short|byte|bool|boolean|char|float|double|String|uint8_t|uint16_t|uint32_t|int8_t|int16_t|int32_t|size_t|esp_err_t|File|auto|[A-Z]\w*)\s*[*&]?\s+([A-Za-z_]\w*)\s*\(/gm;
+  let sigM: RegExpExecArray | null;
+  while ((sigM = fnSigRe.exec(masked)) !== null) {
+    if (!CONTROL_CALL_WORDS.has(sigM[1])) {
+      declaredNames.add(sigM[1]);
+    }
+  }
+  const typeDefRe = /\b(?:typedef\s+struct|struct|class|enum)\s+([A-Za-z_]\w*)/g;
+  while ((sigM = typeDefRe.exec(masked)) !== null) {
+    declaredNames.add(sigM[1]);
+  }
+  const typedefAliasRe = /}\s*([A-Za-z_]\w*)\s*;/g;
+  while ((sigM = typedefAliasRe.exec(masked)) !== null) {
+    declaredNames.add(sigM[1]);
+  }
+
+  let fnBraceDepth = 0;
+  maskedLines.forEach((stripped, idx) => {
+    const lineNum = idx + 1;
+    const t = stripped.trim();
+    if (!t.startsWith('#')) {
+      const freeCallRe = /(?<![.\w>-])\b([A-Za-z_]\w*)\s*\(/g;
+      let cm: RegExpExecArray | null;
+      let cursor = 0;
+      let depthAtCursor = fnBraceDepth;
+      while ((cm = freeCallRe.exec(stripped)) !== null) {
+        for (let k = cursor; k < cm.index; k++) {
+          const ch = stripped[k];
+          if (ch === '{') depthAtCursor++;
+          else if (ch === '}') depthAtCursor = Math.max(0, depthAtCursor - 1);
+        }
+        cursor = cm.index;
+        if (depthAtCursor <= 0) continue;
+
+        const fnName = cm[1];
+        if (CONTROL_CALL_WORDS.has(fnName)) continue;
+        if (declaredNames.has(fnName)) continue;
+        const prefix = stripped.slice(0, cm.index);
+        // Skip C-style pointer/type casts or local object constructors (`Adafruit_SSD1306 foo(...)` or `(float)`)
+        if (/\(\s*$/.test(prefix)) continue;
+        if (/\b(?:void|int|long|short|byte|bool|boolean|char|float|double|String|uint\d+_t|int\d+_t|size_t|File)\s*[*&]?\s*$/.test(prefix)) continue;
+        diagnostics.push({
+          severity: 'error',
+          line: lineNum,
+          col: cm.index + 1,
+          source: 'compiler',
+          message: `'${fnName}' was not declared in this scope.`,
+        });
+      }
+    }
+    for (const ch of stripped) {
+      if (ch === '{') fnBraceDepth++;
+      else if (ch === '}') fnBraceDepth = Math.max(0, fnBraceDepth - 1);
+    }
+  });
 
   return diagnostics;
 }

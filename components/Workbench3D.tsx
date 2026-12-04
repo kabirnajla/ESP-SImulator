@@ -646,6 +646,55 @@ export default function Workbench3D({
     uiBeaconComp.layers.set(1);
     circuitRoot.add(uiBeaconComp);
 
+    // Preallocated 2D Wireless Signal Waves (Wi-Fi STA, SoftAP & ESP-NOW concentric floor rings + TX->RX pulses)
+    const wirelessWavesGroup = new THREE.Group();
+    circuitRoot.add(wirelessWavesGroup);
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const MAX_WIRELESS_EMITTERS = 8;
+    const RINGS_PER_EMITTER = 3;
+    const MAX_WIRELESS_PULSES = 6;
+    const wirelessRingGeo = new THREE.RingGeometry(0.86, 1.0, 64);
+    const wirelessPulseGeo = new THREE.RingGeometry(0.45, 1.0, 32);
+    const wirelessEmitterRings: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+    for (let i = 0; i < MAX_WIRELESS_EMITTERS * RINGS_PER_EMITTER; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x059669,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(wirelessRingGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0.24;
+      mesh.renderOrder = 10;
+      mesh.visible = false;
+      mesh.layers.set(1);
+      wirelessWavesGroup.add(mesh);
+      wirelessEmitterRings.push({ mesh, mat });
+    }
+    const wirelessPacketPulses: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+    for (let i = 0; i < MAX_WIRELESS_PULSES; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xea580c,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(wirelessPulseGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0.28;
+      mesh.renderOrder = 11;
+      mesh.visible = false;
+      mesh.layers.set(1);
+      wirelessWavesGroup.add(mesh);
+      wirelessPacketPulses.push({ mesh, mat });
+    }
+
     // Interactive 3-Axis 360° Rotation + Vertical Y-Lift CAD Gizmo (shown in 'rotate' tool mode)
     const rotGizmoGroup = new THREE.Group();
     rotGizmoGroup.visible = false;
@@ -771,10 +820,16 @@ export default function Workbench3D({
       const gl = renderer.getContext() as WebGL2RenderingContext;
       const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
       gl.flush();
+      let polls = 0;
       const poll = () => {
-        if (disposed) return;
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
+        if (disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        polls++;
+        if (sync) gl.flush();
+        const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (state === gl.UNSIGNALED && polls < 16) {
           frameId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
@@ -1368,12 +1423,124 @@ export default function Workbench3D({
         }
       }
 
+      // Update 2D expanding Wi-Fi / SoftAP / ESP-NOW wireless wave rings on the workbench floor
+      let wirelessAnimating = false;
+      if (isPrintBed || !st.simState.running) {
+        wirelessWavesGroup.visible = false;
+      } else {
+        wirelessWavesGroup.visible = true;
+        const effectiveComps = getEffectiveComponents();
+        const effectiveBp = getEffectiveBoardPose();
+        const emitters: Array<{ id: string; xMm: number; zMm: number; baseRadius: number; color: number }> = [];
+
+        const packets = st.simState.espNowPackets ?? [];
+        const mainHasEspNow = Boolean(st.simState.espNowActive) || packets.some((p) => p.fromBoardId === 'esp32');
+        const mainHasWifi = Boolean(st.simState.wifiConnected);
+        const mainHasAp = Boolean(st.simState.wifiApActive);
+        if (st.boardPresent && (mainHasWifi || mainHasAp || mainHasEspNow)) {
+          const fp = getEsp32Footprint(effectiveBp);
+          const baseRadius = Math.max(20, Math.hypot(fp.halfW, fp.halfL) * 0.90);
+          const color = mainHasAp && !mainHasWifi ? 0x0284c7 : mainHasWifi ? 0x059669 : 0xea580c;
+          emitters.push({ id: 'esp32', xMm: effectiveBp.xMm, zMm: effectiveBp.zMm, baseRadius, color });
+        }
+
+        const macToBoardId = new Map<string, string>();
+        macToBoardId.set('24:0A:C4:00:00:01', 'esp32');
+        let mcuSeqIdx = 0;
+        for (const c of effectiveComps) {
+          if (isMcuBoardType(c.type)) {
+            mcuSeqIdx++;
+            const macHex = (mcuSeqIdx + 1).toString(16).toUpperCase().padStart(2, '0');
+            macToBoardId.set(`24:0A:C4:00:00:${macHex}`, c.id);
+          }
+          const bState = st.simState.boardStates?.[c.id];
+          if (!bState || !bState.running) continue;
+          const bWifi = Boolean(bState.wifiConnected);
+          const bAp = Boolean(bState.wifiApActive);
+          const bEspNow = Boolean(bState.espNowActive) || packets.some((p) => p.fromBoardId === c.id);
+          if (bWifi || bAp || bEspNow) {
+            const fp = getComponentFootprint(c);
+            const baseRadius = Math.max(18, Math.hypot(fp.halfW, fp.halfL) * 0.90);
+            const color = bAp && !bWifi ? 0x0284c7 : bWifi ? 0x059669 : 0xea580c;
+            emitters.push({ id: c.id, xMm: c.xMm, zMm: c.zMm, baseRadius, color });
+          }
+        }
+
+        const activeCount = Math.min(MAX_WIRELESS_EMITTERS, emitters.length);
+        for (let eIdx = 0; eIdx < MAX_WIRELESS_EMITTERS; eIdx++) {
+          const emitter = eIdx < activeCount ? emitters[eIdx] : null;
+          for (let k = 0; k < RINGS_PER_EMITTER; k++) {
+            const slot = wirelessEmitterRings[eIdx * RINGS_PER_EMITTER + k];
+            if (!emitter) {
+              slot.mesh.visible = false;
+              continue;
+            }
+            const phase = prefersReducedMotion
+              ? 0.15 + k * 0.3
+              : (elapsedSec * 0.56 + k / RINGS_PER_EMITTER + eIdx * 0.19) % 1;
+            const radius = emitter.baseRadius + phase * 46;
+            slot.mesh.visible = true;
+            slot.mesh.position.set(emitter.xMm, 0.24, emitter.zMm);
+            slot.mesh.scale.set(radius, radius, 1);
+            slot.mat.color.setHex(emitter.color);
+            slot.mat.opacity = prefersReducedMotion ? 0.55 * (1 - phase) : Math.pow(1 - phase, 1.25) * 0.84;
+          }
+        }
+
+        // Render directional TX->RX pulses for recent ESP-NOW transmissions
+        const boardCenter = (boardId: string): { xMm: number; zMm: number } | null => {
+          if (boardId === 'esp32') {
+            return st.boardPresent ? { xMm: effectiveBp.xMm, zMm: effectiveBp.zMm } : null;
+          }
+          const c = effectiveComps.find((item) => item.id === boardId);
+          return c ? { xMm: c.xMm, zMm: c.zMm } : null;
+        };
+
+        const simElapsedMs = st.simState.elapsedMs;
+        let pulseSlotIdx = 0;
+        for (let i = packets.length - 1; i >= 0 && pulseSlotIdx < MAX_WIRELESS_PULSES; i--) {
+          const pkt = packets[i];
+          const ageMs = simElapsedMs - pkt.timeMs;
+          if (ageMs < 0 || ageMs > 1200) continue;
+          const fromPos = boardCenter(pkt.fromBoardId);
+          if (!fromPos) continue;
+          let targetBoardId = macToBoardId.get(pkt.toMac);
+          if (!targetBoardId || targetBoardId === pkt.fromBoardId) {
+            const fallback = emitters.find((e) => e.id !== pkt.fromBoardId);
+            targetBoardId = fallback?.id;
+          }
+          const toPos = targetBoardId ? boardCenter(targetBoardId) : null;
+          if (!toPos) continue;
+
+          const t = prefersReducedMotion ? 0.5 : Math.min(1, ageMs / 950);
+          const pulse = wirelessPacketPulses[pulseSlotIdx++];
+          pulse.mesh.visible = true;
+          pulse.mesh.position.set(
+            fromPos.xMm + (toPos.xMm - fromPos.xMm) * t,
+            0.28,
+            fromPos.zMm + (toPos.zMm - fromPos.zMm) * t,
+          );
+          const s = 4.0 + Math.sin(t * Math.PI) * 2.6;
+          pulse.mesh.scale.set(s, s, 1);
+          pulse.mat.color.setHex(0xf97316);
+          pulse.mat.opacity = Math.sin(t * Math.PI) * 0.85;
+        }
+        for (let i = pulseSlotIdx; i < MAX_WIRELESS_PULSES; i++) {
+          wirelessPacketPulses[i].mesh.visible = false;
+        }
+
+        if ((activeCount > 0 || pulseSlotIdx > 0) && !prefersReducedMotion) {
+          wirelessAnimating = true;
+        }
+      }
+
       return (
         Math.abs(curExplode - targetExplode) > 0.005 ||
         camTransition !== null ||
         wasdActive ||
         liftAnimating ||
-        simRunning
+        simRunning ||
+        wirelessAnimating
       );
     }
 
@@ -3854,6 +4021,10 @@ export default function Workbench3D({
       uiBeaconPinMat.dispose();
       uiBeaconCompGeo.dispose();
       uiBeaconCompMat.dispose();
+      wirelessRingGeo.dispose();
+      wirelessPulseGeo.dispose();
+      for (const r of wirelessEmitterRings) r.mat.dispose();
+      for (const p of wirelessPacketPulses) p.mat.dispose();
       gizmoRingGeo.dispose();
       gizmoPickRingGeo.dispose();
       gizmoPickMat.dispose();
@@ -3939,10 +4110,24 @@ export default function Workbench3D({
     }
   }, [interactionTool]);
 
+  const hasActiveWirelessWaves =
+    simState.running &&
+    Boolean(
+      (boardPresent &&
+        (simState.wifiConnected ||
+          simState.wifiApActive ||
+          simState.espNowActive ||
+          simState.espNowPackets?.some((p) => p.fromBoardId === 'esp32'))) ||
+        Object.values(simState.boardStates ?? {}).some(
+          (bs) => bs.running && (bs.wifiConnected || bs.wifiApActive || bs.espNowActive),
+        ),
+    );
+
   return (
     <div
       ref={mountRef}
       data-testid="workbench-3d-canvas"
+      data-wireless-active={hasActiveWirelessWaves ? 'true' : 'false'}
       className="w-full h-full relative select-none cursor-grab active:cursor-grabbing"
     >
       {/* Zero-rerender SVG dashed leader-line + floating code callout card (positioned via CSS translate3d) */}

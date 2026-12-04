@@ -293,6 +293,7 @@ export interface SimulationState {
   serialLogs: SerialLogEntry[];
   oledCommands: OledCommand[];
   lcdLines: [string, string];
+  lcdDisplayOn?: boolean;
   servoAngles: Record<number, number>;
   neopixelColors: Record<number, string[]>;
   buzzerFreq: number;
@@ -305,6 +306,11 @@ export interface SimulationState {
   wifiConnected?: boolean;
   wifiSsid?: string;
   wifiIp?: string;
+  wifiApActive?: boolean;
+  wifiSoftApIp?: string;
+  wifiApSsid?: string;
+  espNowActive?: boolean;
+  currentLine?: number | null;
   boardStates?: Record<
     string,
     {
@@ -312,6 +318,12 @@ export interface SimulationState {
       running: boolean;
       serialLogs: SerialLogEntry[];
       error: string | null;
+      wifiConnected?: boolean;
+      wifiIp?: string;
+      wifiApActive?: boolean;
+      wifiSoftApIp?: string;
+      espNowActive?: boolean;
+      currentLine?: number | null;
     }
   >;
   espNowPackets?: Array<{ fromBoardId: string; toMac: string; payload: string; timeMs: number }>;

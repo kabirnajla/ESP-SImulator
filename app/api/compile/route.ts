@@ -195,9 +195,20 @@ using std::pow;
 #ifndef HEX
 #define HEX 16
 #endif
+#ifndef OCT
+#define OCT 8
+#endif
 #ifndef BIN
 #define BIN 2
 #endif
+
+class IPAddress {
+  uint8_t octets_[4]{0, 0, 0, 0};
+public:
+  IPAddress() = default;
+  IPAddress(uint8_t a, uint8_t b, uint8_t c, uint8_t d) : octets_{a, b, c, d} {}
+  uint8_t operator[](int index) const { return (index >= 0 && index < 4) ? octets_[index] : 0; }
+};
 
 class String {
   std::string s_;
@@ -253,9 +264,11 @@ public:
   size_t print(unsigned int, int = DEC) { return 0; }
   size_t print(long, int = DEC) { return 0; }
   size_t print(unsigned long, int = DEC) { return 0; }
+  size_t print(const IPAddress&) { return 0; }
   size_t print(double, int = 2) { return 0; }
   size_t print(float, int = 2) { return 0; }
   size_t println() { return 0; }
+  size_t println(const IPAddress&) { return 0; }
   size_t println(const char*) { return 0; }
   size_t println(const String&) { return 0; }
   size_t println(char) { return 0; }
@@ -366,6 +379,11 @@ public:
   int available() { return 0; }
   int read() { return -1; }
   String readString() { return String(); }
+  bool seek(uint32_t pos) { (void)pos; return true; }
+  uint32_t position() const { return 0; }
+  uint32_t size() const { return 0; }
+  const char* name() const { return ""; }
+  void flush() {}
   void close() {}
 };
 `,
@@ -381,6 +399,11 @@ public:
   bool exists(const char* path) { (void)path; return false; }
   bool exists(const String& path) { (void)path; return false; }
   bool remove(const char* path) { (void)path; return false; }
+  bool remove(const String& path) { (void)path; return false; }
+  bool rename(const char* from, const char* to) { (void)from; (void)to; return true; }
+  bool rename(const String& from, const String& to) { (void)from; (void)to; return true; }
+  bool mkdir(const char* path) { (void)path; return true; }
+  bool rmdir(const char* path) { (void)path; return true; }
 };
 extern SDFS SD;
 `,
@@ -407,6 +430,7 @@ public:
   void write(int value) { (void)value; }
   void writeMicroseconds(int value) { (void)value; }
   int read() const { return 90; }
+  int readMicroseconds() const { return 1500; }
   bool attached() const { return true; }
 };
 `,
@@ -456,6 +480,12 @@ public:
   void begin(uint8_t cols = 16, uint8_t rows = 2) { (void)cols; (void)rows; }
   void backlight() {}
   void noBacklight() {}
+  void display() {}
+  void noDisplay() {}
+  void cursor() {}
+  void noCursor() {}
+  void blink() {}
+  void noBlink() {}
   void clear() {}
   void home() {}
   void setCursor(uint8_t col, uint8_t row) { (void)col; (void)row; }
@@ -499,16 +529,36 @@ public:
 `,
   'WiFi.h': `#pragma once
 #include "Arduino.h"
+#define WL_IDLE_STATUS 0
+#define WL_NO_SSID_AVAIL 1
+#define WL_SCAN_COMPLETED 2
 #define WL_CONNECTED 3
+#define WL_CONNECT_FAILED 4
+#define WL_CONNECTION_LOST 5
 #define WL_DISCONNECTED 6
+#define WIFI_OFF 0
 #define WIFI_STA 1
 #define WIFI_AP 2
+#define WIFI_AP_STA 3
 class WiFiClass {
 public:
-  void mode(int m) { (void)m; }
-  void begin(const char* ssid, const char* pass = nullptr) { (void)ssid; (void)pass; }
+  bool mode(int m) { (void)m; return true; }
+  bool config(IPAddress local_ip, IPAddress gateway = IPAddress(), IPAddress subnet = IPAddress(), IPAddress dns1 = IPAddress()) {
+    (void)local_ip; (void)gateway; (void)subnet; (void)dns1; return true;
+  }
+  int begin(const char* ssid, const char* pass = nullptr) { (void)ssid; (void)pass; return WL_CONNECTED; }
+  bool softAP(const char* ssid, const char* pass = nullptr, int ch = 1, int ssid_hidden = 0, int max_conn = 4) {
+    (void)ssid; (void)pass; (void)ch; (void)ssid_hidden; (void)max_conn; return true;
+  }
+  IPAddress softAPIP() { return IPAddress(192, 168, 4, 1); }
+  bool softAPdisconnect(bool wifioff = false) { (void)wifioff; return true; }
+  bool disconnect(bool wifioff = false, bool eraseap = false) { (void)wifioff; (void)eraseap; return true; }
+  bool reconnect() { return true; }
+  int scanNetworks(bool async = false, bool show_hidden = false) { (void)async; (void)show_hidden; return 1; }
+  String SSID(uint8_t idx = 0) { (void)idx; return String("ESP32_Lab_WiFi"); }
+  int32_t RSSI(uint8_t idx = 0) { (void)idx; return -52; }
   int status() { return WL_CONNECTED; }
-  String localIP() { return String("192.168.1.42"); }
+  IPAddress localIP() { return IPAddress(192, 168, 1, 42); }
   String macAddress() { return String("24:0A:C4:00:00:01"); }
 };
 extern WiFiClass WiFi;
@@ -521,6 +571,14 @@ extern WiFiClass WiFi;
 #define ESP_OK 0
 #define ESP_FAIL -1
 typedef int esp_err_t;
+typedef enum {
+  ESP_NOW_SEND_SUCCESS = 0,
+  ESP_NOW_SEND_FAIL
+} esp_now_send_status_t;
+typedef struct esp_now_recv_info {
+  uint8_t *src_addr;
+  uint8_t *des_addr;
+} esp_now_recv_info_t;
 typedef struct esp_now_peer_info {
   uint8_t peer_addr[6];
   uint8_t channel;
@@ -531,8 +589,11 @@ inline esp_err_t esp_now_add_peer(const uint8_t* mac, int ch = 1) { (void)mac; (
 inline esp_err_t esp_now_add_peer(const esp_now_peer_info_t* peer) { (void)peer; return ESP_OK; }
 template <typename T>
 inline esp_err_t esp_now_send(const uint8_t* mac, const T& data, size_t len = 0) { (void)mac; (void)data; (void)len; return ESP_OK; }
+inline esp_err_t esp_now_send(const uint8_t* mac, const uint8_t* data, size_t len) { (void)mac; (void)data; (void)len; return ESP_OK; }
 template <typename Cb>
 inline esp_err_t esp_now_register_recv_cb(Cb cb) { (void)cb; return ESP_OK; }
+template <typename Cb>
+inline esp_err_t esp_now_register_send_cb(Cb cb) { (void)cb; return ESP_OK; }
 `,
 };
 

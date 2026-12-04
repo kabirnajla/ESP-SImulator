@@ -39,6 +39,7 @@ import {
 } from '@/lib/circuitNetlist';
 import { isPropComponent, SpatialSensorReading } from '@/lib/layoutPhysics';
 import { verifySketchInBrowser } from '@/lib/clientCompileCheck';
+import ArduinoCodeEditor from '@/components/ArduinoCodeEditor';
 import {
   CompileBoardId,
   CompileResult,
@@ -128,7 +129,6 @@ export default function CodeSimulatorPanel({
   const [showRawCompileLog, setShowRawCompileLog] = useState(false);
   const [showSupportMatrix, setShowSupportMatrix] = useState(false);
   const [exportedWokwi, setExportedWokwi] = useState(false);
-  const gutterRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const mcuBoards = useMemo(
@@ -149,6 +149,10 @@ export default function CodeSimulatorPanel({
       : 'main';
   const activeCode =
     effectiveEditorBoardId === 'main' ? code : (boardCodes[effectiveEditorBoardId] ?? '');
+  const activeExecutingLine =
+    effectiveEditorBoardId === 'main'
+      ? (simState.currentLine ?? null)
+      : (simState.boardStates?.[effectiveEditorBoardId]?.currentLine ?? null);
   const handleActiveCodeChange = (nextVal: string) => {
     if (effectiveEditorBoardId === 'main') {
       onChangeCode(nextVal);
@@ -156,8 +160,6 @@ export default function CodeSimulatorPanel({
       onChangeBoardCode?.(effectiveEditorBoardId, nextVal);
     }
   };
-
-  const lineCount = useMemo(() => Math.max(1, activeCode.split('\n').length), [activeCode]);
 
   const netlist = useMemo(
     () => buildCircuitNetlist(boardPresent, components, extraWires),
@@ -366,15 +368,9 @@ export default function CodeSimulatorPanel({
     }
   };
 
-  const handleEditorScroll = () => {
-    if (gutterRef.current && textareaRef.current) {
-      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
-    }
-  };
-
   return (
     <div className="flex flex-col h-full gap-3">
-      {/* Separated Toolbar: (1) Verify / Compile C++ vs (2) Run Simulation */}
+      {/* Separated Toolbar: (1) Syntax Check vs (2) Run Simulation */}
       <div className="flex flex-col gap-2 pb-2.5 border-b border-[#E5E0D5] shrink-0">
         <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -385,8 +381,8 @@ export default function CodeSimulatorPanel({
               onClick={() => void handleVerifyCompile()}
               title={
                 lang === 'th'
-                  ? 'ตรวจคอมไพล์ C++ จริงด้วย g++ C++17 สำหรับบอร์ดที่เลือก (แยกจากตัวรันจำลอง)'
-                  : 'Run real C++17 syntax & board hardware verification via g++ (separate from simulation)'
+                  ? 'ตรวจไวยากรณ์ C++ และข้อจำกัดขาของบอร์ดที่เลือก (ยังไม่ link เป็น .bin)'
+                  : 'Check C++ syntax & board GPIO constraints (does not link .bin firmware)'
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-800 bg-stone-900 hover:bg-stone-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -395,7 +391,7 @@ export default function CodeSimulatorPanel({
               ) : (
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
               )}
-              <span>{lang === 'th' ? 'ตรวจคอมไพล์' : 'Verify C++'}</span>
+              <span>{lang === 'th' ? 'ตรวจไวยากรณ์' : 'Check Syntax'}</span>
             </button>
 
             {!isRunning ? (
@@ -730,43 +726,39 @@ export default function CodeSimulatorPanel({
             </button>
           </div>
         </div>
-        <div className="relative flex flex-1 min-h-0 overflow-hidden">
-          <div
-            ref={gutterRef}
-            aria-hidden="true"
-            className="w-10 py-3 pr-2 bg-[#1A1A1A] border-r border-[#2D2D2D] text-right font-mono text-[12px] leading-[1.6] text-stone-500 select-none overflow-hidden shrink-0 tabular-nums"
-          >
-            {Array.from({ length: lineCount }, (_, i) => (
-              <div key={i}>{i + 1}</div>
-            ))}
-          </div>
-          <textarea
-            ref={textareaRef}
-            aria-label="ESP32 Arduino C++ Code Editor"
-            value={activeCode}
-            onChange={(e) => {
-              handleActiveCodeChange(e.target.value);
-              syncCursorPosition();
-            }}
-            onSelect={syncCursorPosition}
-            onKeyUp={syncCursorPosition}
-            onClick={syncCursorPosition}
-            onScroll={handleEditorScroll}
-            spellCheck={false}
-            wrap="off"
-            className="flex-1 w-full py-3 px-3 bg-[#1E1E1E] text-[#E2E8F0] font-mono text-[12px] leading-[1.6] resize-none focus:outline-none overflow-auto"
-          />
-        </div>
+        <ArduinoCodeEditor
+          value={activeCode}
+          onChange={handleActiveCodeChange}
+          activeLine={activeExecutingLine}
+          isRunning={isRunning}
+          textareaRef={textareaRef}
+          onCursorSync={syncCursorPosition}
+        />
       </div>
 
       {/* Live Hardware Output Strip (LCD 16x2 / MicroSD / Buzzer) */}
       {(hasLcd || hasMicroSd || (hasBuzzer && simState.buzzerFreq > 0)) && (
         <div className="space-y-1.5 shrink-0">
           {hasLcd && (
-            <div className="rounded-lg border border-[#0369A1] bg-[#075985] px-3 py-1.5 font-mono text-xs text-sky-100">
-              <div className="text-[10px] text-sky-300 mb-0.5">LCD 16×2 I2C Output</div>
-              <div className="leading-tight tracking-wider">{simState.lcdLines[0] || '\u00A0'}</div>
-              <div className="leading-tight tracking-wider">{simState.lcdLines[1] || '\u00A0'}</div>
+            <div
+              data-testid="lcd-output-panel"
+              className={`rounded-lg border px-3 py-1.5 font-mono text-xs transition-colors ${
+                simState.lcdDisplayOn === false
+                  ? 'border-slate-700 bg-[#0B2A3C] text-sky-400/50'
+                  : 'border-[#0369A1] bg-[#075985] text-sky-100'
+              }`}
+            >
+              <div className="text-[10px] text-sky-300 mb-0.5">
+                {simState.lcdDisplayOn === false
+                  ? 'LCD 16×2 I2C (Display OFF)'
+                  : 'LCD 16×2 I2C Output'}
+              </div>
+              <div className="leading-tight tracking-wider">
+                {simState.lcdDisplayOn === false ? '\u00A0' : (simState.lcdLines[0] || '\u00A0')}
+              </div>
+              <div className="leading-tight tracking-wider">
+                {simState.lcdDisplayOn === false ? '\u00A0' : (simState.lcdLines[1] || '\u00A0')}
+              </div>
             </div>
           )}
 
@@ -860,18 +852,8 @@ export default function CodeSimulatorPanel({
                 <span className="text-xs font-medium text-stone-700 truncate">{btn.label}</span>
                 <button
                   type="button"
-                  onPointerDown={() =>
-                    onUpdateEnvInputs((p) => ({
-                      ...p,
-                      buttonStates: { ...p.buttonStates, [btn.id]: true },
-                    }))
-                  }
-                  onPointerUp={() =>
-                    onUpdateEnvInputs((p) => ({
-                      ...p,
-                      buttonStates: { ...p.buttonStates, [btn.id]: false },
-                    }))
-                  }
+                  data-testid={`sim-button-toggle-${btn.id}`}
+                  aria-pressed={pressed}
                   onClick={() =>
                     onUpdateEnvInputs((p) => ({
                       ...p,
@@ -884,7 +866,7 @@ export default function CodeSimulatorPanel({
                       : 'bg-stone-100 text-stone-800 border border-stone-300 hover:bg-stone-200'
                   }`}
                 >
-                  {pressed ? 'PRESSED (LOW)' : 'Toggle / Hold'}
+                  {pressed ? 'PRESSED (LOW)' : 'Released (HIGH)'}
                 </button>
               </div>
             );
@@ -1374,8 +1356,8 @@ export default function CodeSimulatorPanel({
           <div className="p-2.5 border-t border-[#E5E0D5] space-y-1.5 max-h-36 overflow-y-auto text-[11px]">
             <div className="text-[10.5px] text-stone-500 leading-snug">
               {lang === 'th'
-                ? 'ตัวรันจำลองใช้ Netlist สายไฟชุดเดียวกับ 3D และผังวงจร · ตรวจ C++ จริงผ่านปุ่ม "ตรวจคอมไพล์" หรือส่งออก Wokwi diagram.json เพื่อเทียบเฟิร์มแวร์จริง'
-                : 'Live simulator shares the exact netlist with 3D & schematic · Use "Verify C++" for real g++ checks or export Wokwi diagram.json.'}
+                ? 'ตัวรันจำลองใช้ Netlist สายไฟชุดเดียวกับ 3D และผังวงจร · ตรวจไวยากรณ์ C++ ผ่านปุ่ม "ตรวจไวยากรณ์" หรือส่งออก Wokwi diagram.json เพื่อเทียบเฟิร์มแวร์จริง'
+                : 'Live simulator shares the exact netlist with 3D & schematic · Use "Check Syntax" or export Wokwi diagram.json to verify real firmware.'}
             </div>
             {supportRows.length === 0 ? (
               <div className="text-[10.5px] text-stone-400 italic">

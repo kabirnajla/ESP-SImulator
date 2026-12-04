@@ -535,10 +535,12 @@ export function buildSmartInsertForComponent(
       };
     }
     case 'water_pump': {
-      const pin = g('in') ?? 26;
-      const v = `${idVar}_PIN`;
+      const directPin = g('in');
+      const relayPin = directPin === null ? g('vcc') : null;
+      const pin = directPin ?? relayPin ?? 26;
+      const v = relayPin !== null ? `${idVar}_RELAY_PIN` : `${idVar}_PIN`;
       return {
-        globals: [`const int ${v} = ${pin};`],
+        globals: [`const int ${v} = ${pin};${relayPin !== null ? ' // switched via Relay/Driver' : ''}`],
         setupLines: ['Serial.begin(115200);', `pinMode(${v}, OUTPUT);`],
         loopLines: [
           `digitalWrite(${v}, HIGH);`,
@@ -548,8 +550,14 @@ export function buildSmartInsertForComponent(
           'delay(1000);',
         ],
         cursorSnippet: `digitalWrite(${pin}, HIGH);`,
-        summaryTh: `สั่งเปิด-ปิดปั๊มน้ำ ${comp.label} (GPIO ${pin})`,
-        summaryEn: `Drive water pump ${comp.label} (GPIO ${pin})`,
+        summaryTh:
+          relayPin !== null
+            ? `สั่งเปิด-ปิดปั๊มน้ำ ${comp.label} ผ่านรีเลย์ (GPIO ${pin})`
+            : `สั่งเปิด-ปิดปั๊มน้ำ ${comp.label} (GPIO ${pin})`,
+        summaryEn:
+          relayPin !== null
+            ? `Drive water pump ${comp.label} via Relay (GPIO ${pin})`
+            : `Drive water pump ${comp.label} (GPIO ${pin})`,
       };
     }
     case 'robot_arm': {
@@ -699,10 +707,12 @@ export function buildSmartInsertForComponent(
       };
     }
     case 'dc_fan': {
-      const pin = g('in') ?? 26;
-      const v = `${idVar}_PIN`;
+      const directPin = g('in');
+      const relayPin = directPin === null ? g('vcc') : null;
+      const pin = directPin ?? relayPin ?? 26;
+      const v = relayPin !== null ? `${idVar}_RELAY_PIN` : `${idVar}_PIN`;
       return {
-        globals: [`const int ${v} = ${pin};`],
+        globals: [`const int ${v} = ${pin};${relayPin !== null ? ' // switched via Relay/Driver' : ''}`],
         setupLines: [`pinMode(${v}, OUTPUT);`],
         loopLines: [
           `digitalWrite(${v}, HIGH); // Cooling fan ON`,
@@ -711,8 +721,14 @@ export function buildSmartInsertForComponent(
           'delay(600);',
         ],
         cursorSnippet: `digitalWrite(${pin}, HIGH);`,
-        summaryTh: `ควบคุมพัดลมระบายอากาศ ${comp.label} (GPIO ${pin})`,
-        summaryEn: `Drive cooling fan ${comp.label} (GPIO ${pin})`,
+        summaryTh:
+          relayPin !== null
+            ? `ควบคุมพัดลม ${comp.label} ผ่านรีเลย์ (GPIO ${pin})`
+            : `ควบคุมพัดลมระบายอากาศ ${comp.label} (GPIO ${pin})`,
+        summaryEn:
+          relayPin !== null
+            ? `Drive cooling fan ${comp.label} via Relay (GPIO ${pin})`
+            : `Drive cooling fan ${comp.label} (GPIO ${pin})`,
       };
     }
     case 'mq2_gas': {
@@ -849,7 +865,7 @@ export function buildSmartInsertForSubpart(subpartId: Esp32SubpartId): SmartInse
 export function generateCircuitStarterSketch(
   components: PlacedComponent[],
   extraWires: WireConnection[],
-  lang: Language,
+  lang: Language = 'en',
 ): string {
   const includes: string[] = [];
   const globals: string[] = [];
@@ -1066,8 +1082,14 @@ export function generateCircuitStarterSketch(
         break;
       }
       case 'water_pump': {
-        const pin = g('in');
+        const directPin = g('in');
+        const relayPin = directPin === null ? g('vcc') : null;
+        const pin = directPin ?? relayPin;
         if (pin === null) break;
+        if (relayPin !== null && activeComps.some((other) => other.type === 'relay' && resolveEffectiveGpio(other.id, 'in', components, extraWires) === relayPin)) {
+          loopLines.push(`// ${comp.label} switched by Relay on GPIO ${relayPin}`);
+          break;
+        }
         const v = uniqueVar(`${idVar}_PIN`);
         globals.push(`const int ${v} = ${pin}; // ${comp.label}`);
         setupLines.push(`pinMode(${v}, OUTPUT);`);
@@ -1170,8 +1192,14 @@ export function generateCircuitStarterSketch(
         break;
       }
       case 'dc_fan': {
-        const pin = g('in');
+        const directPin = g('in');
+        const relayPin = directPin === null ? g('vcc') : null;
+        const pin = directPin ?? relayPin;
         if (pin === null) break;
+        if (relayPin !== null && activeComps.some((other) => other.type === 'relay' && resolveEffectiveGpio(other.id, 'in', components, extraWires) === relayPin)) {
+          loopLines.push(`// ${comp.label} switched by Relay on GPIO ${relayPin}`);
+          break;
+        }
         const v = uniqueVar(`${idVar}_PIN`);
         globals.push(`const int ${v} = ${pin}; // ${comp.label}`);
         setupLines.push(`pinMode(${v}, OUTPUT);`);

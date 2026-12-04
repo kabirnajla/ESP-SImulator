@@ -2755,3 +2755,354 @@ test('realism audit fixes: multi-board Wi-Fi/ESP-NOW, SD seek/persist, C++ int t
   assert.equal(getComponentSimulationSupport({ type: 'esp32_s3' }).badgeTh, 'รันโค้ดได้');
   assert.equal(getComponentSimulationSupport({ type: 'rpi_5' }).tier, 'visual_cad_only');
 });
+
+test('FIX-01..FIX-16: Wire I2C, uint8 wrap, pulseIn timeout, WiFi AP/scan/config, lcd.noDisplay, SD.rename, Servo us, ESP-NOW struct, cross-board GPIO, Relay fan & currentLine', () => {
+  const baseEnv: EnvironmentInputs = {
+    temperatureC: 24,
+    humidityPct: 55,
+    distanceCm: 20,
+    lightLux: 500,
+    motionDetected: false,
+    radarDetected: false,
+    waterLevelPct: 25,
+    soilMoisturePct: 45,
+    gasPpm: 150,
+    potValues: {},
+    buttonStates: {},
+    wifiSsid: 'LabAP',
+    wifiPass: 'pass1234',
+    wifiApOnline: true,
+  };
+
+  // FIX-01 Wire scan + custom SDA/SCL
+  const oled1819: PlacedComponent = {
+    id: 'oled-18', type: 'oled', label: 'OLED18', xMm: 20, zMm: 0, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: '3V3', gnd: 'GND', sda: 'D18', scl: 'D19' },
+  };
+  const wireCode = `
+    #include <Wire.h>
+    void setup() {
+      Serial.begin(115200);
+      Wire.begin(18, 19);
+      Wire.beginTransmission(0x3C);
+      int ack3C = Wire.endTransmission();
+      Wire.beginTransmission(0x68);
+      int ack68 = Wire.endTransmission();
+      Serial.println("I2C=" + String(ack3C) + "," + String(ack68));
+    }
+    void loop() { delay(200); }
+  `;
+  const stWire = stepSimulation(createSimulatorRuntime(wireCode, [oled1819], baseEnv), 50, baseEnv);
+  assert.equal(stWire.serialLogs[0]?.text, 'I2C=0,2');
+
+  // FIX-02 Fixed-width integer overflow & cast + FIX-06 precision/radix + FIX-03 pulseIn timeout + currentLine
+  const hcsrComp: PlacedComponent = {
+    id: 'us-t', type: 'hcsr04', label: 'US', xMm: 0, zMm: 30, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: 'VIN', gnd: 'GND', trig: 'D18', echo: 'D19' },
+  };
+  const typesCode = `
+    void setup() {
+      Serial.begin(115200);
+      uint8_t u8 = 250;
+      u8 += 10;
+      int8_t s8 = 127;
+      s8 += 1;
+      int c = (uint8_t) 260;
+      Serial.print("U=");
+      Serial.print(u8);
+      Serial.print(" S=");
+      Serial.print(s8);
+      Serial.print(" C=");
+      Serial.print(c);
+      Serial.print(" F=");
+      Serial.print(12.346, 2);
+      Serial.print(" H=");
+      Serial.println(60, HEX);
+      Serial.println("P=" + String(pulseIn(19, HIGH, 5000)));
+    }
+    void loop() { delay(300); }
+  `;
+  const stTypesClose = stepSimulation(
+    createSimulatorRuntime(typesCode, [hcsrComp], { ...baseEnv, distanceCm: 20 }),
+    50,
+    { ...baseEnv, distanceCm: 20 },
+  );
+  assert.equal(stTypesClose.serialLogs[0]?.text, 'U=4 S=-128 C=4 F=12.35 H=3C');
+  assert.equal(stTypesClose.serialLogs[1]?.text, 'P=1164');
+  assert.ok(typeof stTypesClose.currentLine === 'number' && stTypesClose.currentLine >= 1);
+
+  const stTypesFar = stepSimulation(
+    createSimulatorRuntime(typesCode, [hcsrComp], { ...baseEnv, distanceCm: 200 }),
+    50,
+    { ...baseEnv, distanceCm: 200 },
+  );
+  assert.equal(stTypesFar.serialLogs[1]?.text, 'P=0');
+
+  // FIX-04, FIX-05, FIX-12 WiFi STA/AP/config/scan/reconnect/WIFI_OFF + distinct multi-board IPs
+  const childEsp: PlacedComponent = {
+    id: 'mcu-2', type: 'esp32_s3', label: 'Node2', xMm: 80, zMm: 0, yMm: 0, rotationDeg: 0, pinMap: {},
+  };
+  const wifiMainCode = `
+    #include <WiFi.h>
+    void setup() {
+      Serial.begin(115200);
+      WiFi.mode(WIFI_OFF);
+      int offRes = WiFi.begin("LabAP", "pass1234");
+      WiFi.mode(WIFI_STA);
+      int found = WiFi.scanNetworks();
+      String scanned = WiFi.SSID(0);
+      int rssi = WiFi.RSSI(0);
+      WiFi.config(IPAddress(192, 168, 1, 75), IPAddress(192, 168, 1, 1), IPAddress(255, 255, 255, 0));
+      WiFi.begin("LabAP", "pass1234");
+      String ip1 = WiFi.localIP();
+      WiFi.disconnect();
+      int rec = WiFi.reconnect();
+      WiFi.softAP("MyESP_AP");
+      Serial.println(String(offRes) + "|" + String(found) + "|" + scanned + "|" + String(rssi) + "|" + ip1 + "|" + String(rec) + "|" + WiFi.softAPIP());
+    }
+    void loop() { delay(300); }
+  `;
+  const childWifiCode = `
+    #include <WiFi.h>
+    void setup() {
+      Serial.begin(115200);
+      WiFi.mode(WIFI_STA);
+      WiFi.begin("LabAP", "pass1234");
+      Serial.println("C_IP=" + WiFi.localIP());
+    }
+    void loop() { delay(300); }
+  `;
+  const stWifi = stepSimulation(
+    createSimulatorRuntime(wifiMainCode, [childEsp], baseEnv, [], true, {
+      boardCodes: { 'mcu-2': childWifiCode },
+    }),
+    60,
+    baseEnv,
+  );
+  assert.equal(stWifi.serialLogs[0]?.text, '6|1|LabAP|-52|192.168.1.75|1|192.168.4.1');
+  assert.equal(stWifi.wifiApActive, true);
+  assert.equal(stWifi.wifiSoftApIp, '192.168.4.1');
+  assert.equal(stWifi.boardStates?.['mcu-2']?.serialLogs[0]?.text, 'C_IP=192.168.1.102');
+
+  // FIX-07 LCD noDisplay() preserves buffer & display() restores it
+  const lcdComp: PlacedComponent = {
+    id: 'lcd-1', type: 'lcd1602', label: 'LCD', xMm: 20, zMm: 20, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: 'VIN', gnd: 'GND', sda: 'D21', scl: 'D22' },
+  };
+  const lcdOffRt = createSimulatorRuntime(
+    `
+      #include <LiquidCrystal_I2C.h>
+      LiquidCrystal_I2C lcd(0x27, 16, 2);
+      void setup() {
+        lcd.init();
+        lcd.print(12.346, 2);
+        lcd.noDisplay();
+      }
+      void loop() { delay(1000); }
+    `,
+    [lcdComp],
+    baseEnv,
+  );
+  const stLcdOff = stepSimulation(lcdOffRt, 50, baseEnv);
+  assert.equal(stLcdOff.lcdDisplayOn, false);
+  assert.deepEqual(stLcdOff.lcdLines, ['', '']);
+
+  const stLcdOn = stepSimulation(
+    createSimulatorRuntime(
+      `
+        #include <LiquidCrystal_I2C.h>
+        LiquidCrystal_I2C lcd(0x27, 16, 2);
+        void setup() {
+          lcd.init();
+          lcd.print(12.346, 2);
+          lcd.noDisplay();
+          lcd.display();
+        }
+        void loop() { delay(1000); }
+      `,
+      [lcdComp],
+      baseEnv,
+    ),
+    50,
+    baseEnv,
+  );
+  assert.equal(stLcdOn.lcdDisplayOn, true);
+  assert.equal(stLcdOn.lcdLines[0].trim(), '12.35');
+
+  // FIX-08 SD.rename + FIX-09 Servo attach return value & microseconds
+  const sdComp2: PlacedComponent = {
+    id: 'sd-2', type: 'microsd', label: 'SD', xMm: -40, zMm: 20, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: '3V3', gnd: 'GND', cs: 'D5' },
+  };
+  const srvComp2: PlacedComponent = {
+    id: 'srv-2', type: 'servo', label: 'SRV', xMm: -40, zMm: -20, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: 'VIN', gnd: 'GND', sig: 'D13' },
+  };
+  const sdSrvCode = `
+    #include <SD.h>
+    #include <Servo.h>
+    Servo s;
+    void setup() {
+      Serial.begin(115200);
+      SD.begin(5);
+      File f = SD.open("/a.txt", FILE_WRITE);
+      f.print("HI");
+      f.close();
+      int r1 = SD.rename("/a.txt", "/b.txt");
+      int rFail = SD.rename("/missing.txt", "/c.txt");
+      int att1 = s.attach(13, 500, 2500);
+      s.writeMicroseconds(2000);
+      int us = s.readMicroseconds();
+      int isAtt = s.attached();
+      s.detach();
+      int isDet = s.attached();
+      Serial.println(String(r1) + "," + String(rFail) + "|" + String(att1) + "," + String(us) + "," + String(isAtt) + "," + String(isDet));
+    }
+    void loop() { delay(300); }
+  `;
+  const stSdSrv = stepSimulation(createSimulatorRuntime(sdSrvCode, [sdComp2, srvComp2], baseEnv), 60, baseEnv);
+  assert.equal(stSdSrv.sdFiles['/b.txt'], 'HI');
+  assert.equal(stSdSrv.sdFiles['/a.txt'], undefined);
+  assert.equal(stSdSrv.serialLogs[0]?.text, '1,0|1,2000,1,0');
+
+  // FIX-11 Cross-board wired GPIO digitalRead requires common GND + GPIO wire
+  const crossSignalOnlyWire: WireConnection = {
+    id: 'w-cross-gpio',
+    from: { kind: 'esp32', pinLabel: 'D25' },
+    to: { kind: 'comp', compId: 'mcu-2', pinKey: 'io14' },
+    color: '#22c55e',
+  };
+  const crossGndWire: WireConnection = {
+    id: 'w-cross-gnd',
+    from: { kind: 'esp32', pinLabel: 'GND' },
+    to: { kind: 'comp', compId: 'mcu-2', pinKey: 'gnd_l' },
+    color: '#1e293b',
+  };
+  const stCrossNoGnd = stepSimulation(
+    createSimulatorRuntime(
+      'void setup() { pinMode(25, OUTPUT); digitalWrite(25, HIGH); }\nvoid loop() { delay(200); }\n',
+      [childEsp],
+      baseEnv,
+      [crossSignalOnlyWire],
+      true,
+      {
+        boardCodes: {
+          'mcu-2': 'void setup() { Serial.begin(115200); pinMode(14, INPUT); }\nvoid loop() { Serial.println("DIN=" + String(digitalRead(14))); delay(200); }\n',
+        },
+      },
+    ),
+    80,
+    baseEnv,
+  );
+  assert.equal(stCrossNoGnd.boardStates?.['mcu-2']?.serialLogs[0]?.text, 'DIN=0');
+
+  const stCross = stepSimulation(
+    createSimulatorRuntime(
+      'void setup() { pinMode(25, OUTPUT); digitalWrite(25, HIGH); }\nvoid loop() { delay(200); }\n',
+      [childEsp],
+      baseEnv,
+      [crossSignalOnlyWire, crossGndWire],
+      true,
+      {
+        boardCodes: {
+          'mcu-2': 'void setup() { Serial.begin(115200); pinMode(14, INPUT); }\nvoid loop() { Serial.println("DIN=" + String(digitalRead(14))); delay(200); }\n',
+        },
+      },
+    ),
+    80,
+    baseEnv,
+  );
+  assert.equal(stCross.boardStates?.['mcu-2']?.serialLogs[0]?.text, 'DIN=1');
+
+  // FIX-13 C3 invalid GPIO + undeclared free function in browser checker & runtime warning
+  const c3Bad = verifySketchInBrowser(
+    'void setup() { pinMode(23, OUTPUT); fooBar(); }\nvoid loop() {}\n',
+    'esp32_c3',
+  );
+  assert.equal(c3Bad.ok, false);
+  assert.ok(c3Bad.diagnostics.some((d) => d.message.includes('GPIO23')));
+  assert.ok(c3Bad.diagnostics.some((d) => d.message.includes('fooBar')));
+
+  // FIX-14 Relay-switched fan without `in` pin traces through Relay D25
+  const relFan: PlacedComponent = {
+    id: 'rel-f', type: 'relay', label: 'Relay', xMm: 20, zMm: 20, yMm: 0, rotationDeg: 0,
+    pinMap: { vcc: 'VIN', gnd: 'GND', in: 'D25', com: 'VIN' },
+  };
+  const dcFanSwitched: PlacedComponent = {
+    id: 'fan-sw', type: 'dc_fan', label: 'Switched Fan', xMm: 50, zMm: 20, yMm: 0, rotationDeg: 0,
+    pinMap: { gnd: 'GND' },
+  };
+  const fanWire: WireConnection = {
+    id: 'w-rel-fan',
+    from: { kind: 'comp', compId: 'rel-f', pinKey: 'no' },
+    to: { kind: 'comp', compId: 'fan-sw', pinKey: 'vcc' },
+    color: '#ef4444',
+  };
+  const starterFan = generateCircuitStarterSketch([relFan, dcFanSwitched], [fanWire], 'en');
+  assert.ok(starterFan.includes('25'), 'Generated starter sketch must bind fan via Relay D25');
+  assert.ok(starterFan.includes('switched by Relay on GPIO 25'));
+  const fanInsert = buildSmartInsertForComponent(dcFanSwitched, [relFan, dcFanSwitched], [fanWire]);
+  assert.ok(fanInsert.globals?.some((g) => g.includes('SWITCHED_FAN_RELAY_PIN = 25')));
+
+  // FIX-15 ESP-NOW struct typedef + memcpy + esp_now_add_peer(&peerInfo) + send/recv callbacks
+  const txStructCode = `
+    #include <esp_now.h>
+    #include <WiFi.h>
+    typedef struct struct_message {
+      char a[32];
+      int b;
+    } struct_message;
+    struct_message myData;
+    uint8_t broadcastAddress[] = {0x24, 0x0A, 0xC4, 0x00, 0x00, 0x02};
+    esp_now_peer_info_t peerInfo = {};
+    void OnDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
+      Serial.println("SENT=" + String(status == ESP_NOW_SEND_SUCCESS ? "OK" : "FAIL"));
+    }
+    void setup() {
+      Serial.begin(115200);
+      WiFi.mode(WIFI_STA);
+      esp_now_init();
+      esp_now_register_send_cb(OnDataSent);
+      memcpy(peerInfo.peer_addr, broadcastAddress, 6);
+      peerInfo.channel = 0;
+      esp_now_add_peer(&peerInfo);
+      strcpy(myData.a, "HELLO");
+      myData.b = 77;
+      esp_now_send(broadcastAddress, (uint8_t *) &myData, sizeof(myData));
+    }
+    void loop() { delay(300); }
+  `;
+  const rxStructCode = `
+    #include <esp_now.h>
+    #include <WiFi.h>
+    typedef struct struct_message {
+      char a[32];
+      int b;
+    } struct_message;
+    struct_message rxData;
+    void OnDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
+      memcpy(&rxData, incomingData, sizeof(rxData));
+      Serial.println("RX=" + String(rxData.a) + ":" + String(rxData.b));
+    }
+    void setup() {
+      Serial.begin(115200);
+      WiFi.mode(WIFI_STA);
+      esp_now_init();
+      esp_now_register_recv_cb(OnDataRecv);
+    }
+    void loop() { delay(300); }
+  `;
+  const stStructNow = stepSimulation(
+    createSimulatorRuntime(txStructCode, [childEsp], baseEnv, [], true, {
+      boardCodes: { 'mcu-2': rxStructCode },
+    }),
+    60,
+    baseEnv,
+  );
+  assert.equal(stStructNow.serialLogs[0]?.text, 'SENT=OK');
+  assert.equal(stStructNow.boardStates?.['mcu-2']?.serialLogs[0]?.text, 'RX=HELLO:77');
+
+  // FIX-16 Honest simulation badges for non-sim boards & Arduino compile-only boards
+  assert.equal(getComponentSimulationSupport({ type: 'rpi_5' }).badgeTh, '3D ต่อสายเท่านั้น');
+  assert.equal(getComponentSimulationSupport({ type: 'arduino_uno' }).badgeTh, '3D · ตรวจ Syntax ได้');
+});

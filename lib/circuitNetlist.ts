@@ -167,6 +167,187 @@ const MULTI_BOARD_SIM_TYPES: ReadonlySet<ComponentType> = new Set([
   'xiao_esp32c3',
 ]);
 
+const COMPILE_DROPDOWN_BOARD_TYPES: ReadonlySet<ComponentType> = new Set([
+  'arduino_uno',
+  'arduino_mega',
+  'arduino_nano',
+  'rpi_pico_w',
+  'stm32_bluepill',
+]);
+
+export interface BoardGpioProfile {
+  boardType: string;
+  label: string;
+  validGpios: ReadonlySet<number>;
+  inputOnlyGpios: ReadonlySet<number>;
+  flashGpios: ReadonlySet<number>;
+  defaultSda: number;
+  defaultScl: number;
+}
+
+const BOARD_GPIO_PROFILES: Record<string, BoardGpioProfile> = {
+  esp32_devkit_v1: {
+    boardType: 'esp32_devkit_v1',
+    label: 'ESP32 DevKit V1',
+    validGpios: new Set([0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39]),
+    inputOnlyGpios: new Set([34, 35, 36, 39]),
+    flashGpios: new Set([6, 7, 8, 9, 10, 11]),
+    defaultSda: 21,
+    defaultScl: 22,
+  },
+  esp32_s3: {
+    boardType: 'esp32_s3',
+    label: 'ESP32-S3',
+    validGpios: new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 8,
+    defaultScl: 9,
+  },
+  esp32_c3: {
+    boardType: 'esp32_c3',
+    label: 'ESP32-C3',
+    validGpios: new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21]),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 8,
+    defaultScl: 9,
+  },
+  xiao_esp32c3: {
+    boardType: 'xiao_esp32c3',
+    label: 'Seeed XIAO ESP32C3',
+    validGpios: new Set([2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21]),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 6,
+    defaultScl: 7,
+  },
+  esp32_c6: {
+    boardType: 'esp32_c6',
+    label: 'ESP32-C6',
+    validGpios: new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 20, 21, 22, 23]),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 6,
+    defaultScl: 7,
+  },
+  esp32_cam: {
+    boardType: 'esp32_cam',
+    label: 'ESP32-CAM',
+    validGpios: new Set([0, 1, 2, 3, 4, 12, 13, 14, 15, 16]),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 21,
+    defaultScl: 22,
+  },
+  esp8266_nodemcu: {
+    boardType: 'esp8266_nodemcu',
+    label: 'NodeMCU ESP8266',
+    validGpios: new Set([0, 1, 2, 3, 4, 5, 9, 10, 12, 13, 14, 15, 16]),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 4,
+    defaultScl: 5,
+  },
+  wemos_d1_mini: {
+    boardType: 'wemos_d1_mini',
+    label: 'Wemos D1 Mini (ESP8266)',
+    validGpios: new Set([0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16]),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 4,
+    defaultScl: 5,
+  },
+  arduino_uno: {
+    boardType: 'arduino_uno',
+    label: 'Arduino Uno',
+    validGpios: new Set(Array.from({ length: 20 }, (_, i) => i)),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 18,
+    defaultScl: 19,
+  },
+  arduino_nano: {
+    boardType: 'arduino_nano',
+    label: 'Arduino Nano',
+    validGpios: new Set(Array.from({ length: 22 }, (_, i) => i)),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 18,
+    defaultScl: 19,
+  },
+  arduino_mega: {
+    boardType: 'arduino_mega',
+    label: 'Arduino Mega 2560',
+    validGpios: new Set(Array.from({ length: 70 }, (_, i) => i)),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 20,
+    defaultScl: 21,
+  },
+  rpi_pico_w: {
+    boardType: 'rpi_pico_w',
+    label: 'Raspberry Pi Pico W',
+    validGpios: new Set(Array.from({ length: 29 }, (_, i) => i)),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 4,
+    defaultScl: 5,
+  },
+  stm32_bluepill: {
+    boardType: 'stm32_bluepill',
+    label: 'STM32 Blue Pill',
+    validGpios: new Set(Array.from({ length: 48 }, (_, i) => i)),
+    inputOnlyGpios: new Set(),
+    flashGpios: new Set(),
+    defaultSda: 7,
+    defaultScl: 6,
+  },
+};
+
+export function getBoardGpioProfile(boardType = 'esp32_devkit_v1'): BoardGpioProfile {
+  return BOARD_GPIO_PROFILES[boardType] ?? BOARD_GPIO_PROFILES.esp32_devkit_v1;
+}
+
+/** Extracts physical GPIO number from a secondary MCU board's pin key. */
+export function extractBoardPinGpio(boardType: ComponentType, pinKey: string): number | null {
+  const k = pinKey.toLowerCase();
+  if (boardType === 'esp32_s3') {
+    if (k === 'tx') return 43;
+    if (k === 'rx') return 44;
+    const m = k.match(/^io(\d+)$/);
+    return m ? Number(m[1]) : null;
+  }
+  if (boardType === 'esp32_c3') {
+    const m = k.match(/^io(\d+)$/);
+    return m ? Number(m[1]) : null;
+  }
+  if (boardType === 'xiao_esp32c3') {
+    const map: Record<string, number> = { d0: 2, d1: 3, d2: 4, d3: 5, d4: 6, d5: 7, d6: 21, d7: 20, d8: 8, d9: 9, d10: 10 };
+    return map[k] ?? null;
+  }
+  if (boardType === 'esp32_c6') {
+    if (k === 'tx') return 16;
+    if (k === 'rx') return 17;
+    const m = k.match(/^io(\d+)$/);
+    return m ? Number(m[1]) : null;
+  }
+  if (boardType === 'esp32_cam') {
+    if (k === 'u0t') return 1;
+    if (k === 'u0r') return 3;
+    const m = k.match(/^io(\d+)$/);
+    return m ? Number(m[1]) : null;
+  }
+  if (boardType === 'esp8266_nodemcu' || boardType === 'wemos_d1_mini') {
+    const map: Record<string, number> = {
+      d0: 16, d1: 5, d2: 4, d3: 0, d4: 2, d5: 14, d6: 12, d7: 13, d8: 15,
+      tx: 1, rx: 3, sd2: 9, sd3: 10,
+    };
+    return map[k] ?? null;
+  }
+  return null;
+}
+
 export function getComponentSimulationSupport(
   comp: Pick<PlacedComponent, 'type' | 'cadAssetId'>,
 ): ComponentSimulationSupport {
@@ -215,12 +396,21 @@ export function getComponentSimulationSupport(
       reasonEn: '3D physical test prop coupled to Ultrasonic/Radar/Pump sensors.',
     };
   }
+  if (COMPILE_DROPDOWN_BOARD_TYPES.has(comp.type)) {
+    return {
+      tier: 'visual_cad_only',
+      badgeTh: '3D · ตรวจ Syntax ได้',
+      badgeEn: '3D · Syntax Target',
+      reasonTh: 'บอร์ด 3D สำหรับจัดวาง ต่อสาย และเลือกเป็นเป้าหมายตรวจ Syntax C++ (ไม่ได้รันโค้ดสถาปัตยกรรมนี้ในเบราว์เซอร์)',
+      reasonEn: '3D layout & C++ syntax-check target (browser simulator does not run firmware for this architecture).',
+    };
+  }
   return {
     tier: 'visual_cad_only',
-    badgeTh: '3D เท่านั้น · ตรวจคอมไพล์ได้',
-    badgeEn: '3D Only · Compile Target',
-    reasonTh: 'บอร์ด 3D สำหรับจัดวาง ต่อสาย และเลือกตรวจคอมไพล์เป็นเป้าหมาย (ไม่ได้รันโค้ดสถาปัตยกรรมนี้ในเบราว์เซอร์)',
-    reasonEn: '3D layout & C++ compile-target board (firmware for this architecture is not executed in browser runtime).',
+    badgeTh: '3D ต่อสายเท่านั้น',
+    badgeEn: '3D Wiring Only',
+    reasonTh: 'บอร์ด 3D สำหรับจัดวางและต่อสาย (ไม่มีตัวตรวจคอมไพล์หรือรันโค้ดสำหรับรุ่นนี้ในหน้าเว็บ)',
+    reasonEn: '3D board for physical layout and wiring only (no compiler target or firmware runtime for this board).',
   };
 }
 
@@ -399,8 +589,17 @@ export function buildCircuitNetlist(
       continue;
     }
 
-    for (const p of getComponentPinDefs(c)) {
+    const pinDefs = getComponentPinDefs(c);
+    for (const p of pinDefs) {
       ensure(compNodeId(c.id, p.key));
+    }
+
+    // Union internal ground plane across all GND pins on secondary MCU boards
+    if (COMPONENT_CATALOG[c.type]?.category === 'mcu') {
+      const gndKeys = pinDefs.filter((p) => p.kind === 'gnd').map((p) => compNodeId(c.id, p.key));
+      for (let i = 1; i < gndKeys.length; i++) {
+        union(gndKeys[0], gndKeys[i]);
+      }
     }
 
     // Passive copper pass-throughs (filter caps, common regulator GND).
@@ -680,6 +879,105 @@ export function getConnectedEsp32Gpio(
   }
 
   return null;
+}
+
+/** Returns true if two MCU boards share a common GND net in the circuit netlist. */
+export function areBoardsSharingGround(
+  netlist: CircuitNetlist,
+  boardIdA: string,
+  boardIdB: string,
+): boolean {
+  if (boardIdA === boardIdB) return true;
+  const getBoardGndNetIds = (bId: string): Set<number> => {
+    const out = new Set<number>();
+    if (bId === 'esp32') {
+      const nid = netlist.nodeToNetId.get('esp:GND');
+      if (nid !== undefined) out.add(nid);
+      return out;
+    }
+    const comp = netlist.components.find((c) => c.id === bId);
+    if (!comp) return out;
+    for (const p of getComponentPinDefs(comp)) {
+      if (p.kind === 'gnd') {
+        const nid = netlist.nodeToNetId.get(compNodeId(comp.id, p.key));
+        if (nid !== undefined) out.add(nid);
+      }
+    }
+    return out;
+  };
+  const gA = getBoardGndNetIds(boardIdA);
+  const gB = getBoardGndNetIds(boardIdB);
+  for (const id of gA) {
+    if (gB.has(id)) return true;
+  }
+  return false;
+}
+
+/**
+ * Finds all GPIO endpoints on the same electrical net as (boardId, gpio) — supporting
+ * direct GPIO-to-GPIO wires, breadboard bridges, and cross-board links when sharing GND.
+ */
+export function getConnectedGpioPeers(
+  netlist: CircuitNetlist,
+  boardId: string,
+  gpio: number,
+): Array<{ boardId: string; gpio: number }> {
+  const peers: Array<{ boardId: string; gpio: number }> = [];
+  const startNetIds = new Set<number>();
+
+  if (boardId === 'esp32') {
+    for (const pin of ESP32_PINS) {
+      if (pin.gpio === gpio) {
+        const nid = netlist.nodeToNetId.get(canonicalEspNodeId(pin.label));
+        if (nid !== undefined) startNetIds.add(nid);
+      }
+    }
+  } else {
+    const comp = netlist.components.find((c) => c.id === boardId);
+    if (comp) {
+      for (const p of getComponentPinDefs(comp)) {
+        if (extractBoardPinGpio(comp.type, p.key) === gpio) {
+          const nid = netlist.nodeToNetId.get(compNodeId(comp.id, p.key));
+          if (nid !== undefined) startNetIds.add(nid);
+        }
+      }
+    }
+  }
+
+  if (startNetIds.size === 0) return peers;
+
+  const compById = new Map(netlist.components.map((c) => [c.id, c]));
+  const seenKey = new Set<string>([`${boardId}:${gpio}`]);
+
+  for (const nid of startNetIds) {
+    const net = netlist.nets[nid];
+    if (!net) continue;
+    for (const g of net.esp32Gpios) {
+      const k = `esp32:${g}`;
+      if (!seenKey.has(k) && areBoardsSharingGround(netlist, boardId, 'esp32')) {
+        seenKey.add(k);
+        peers.push({ boardId: 'esp32', gpio: g });
+      }
+    }
+    for (const node of net.nodes) {
+      if (!node.startsWith('comp:')) continue;
+      const parts = node.split(':');
+      if (parts.length < 3) continue;
+      const cId = parts[1];
+      const pKey = parts.slice(2).join(':');
+      const comp = compById.get(cId);
+      if (!comp || COMPONENT_CATALOG[comp.type]?.category !== 'mcu') continue;
+      const peerGpio = extractBoardPinGpio(comp.type, pKey);
+      if (peerGpio === null) continue;
+      const k = `${cId}:${peerGpio}`;
+      if (!seenKey.has(k) && areBoardsSharingGround(netlist, boardId, cId)) {
+        seenKey.add(k);
+        peers.push({ boardId: cId, gpio: peerGpio });
+      }
+    }
+  }
+
+  return peers;
 }
 
 /**
