@@ -4,6 +4,7 @@ import {
   findBreadboardSocket,
   findPinByLabel,
 } from './esp32Pinout';
+import { getGlbAssetById } from './glbCatalog';
 import { resolveEffectiveGpio } from './layoutPhysics';
 import {
   ComponentType,
@@ -798,16 +799,46 @@ export function describeComponentCallout(
       };
     }
     case 'esp32_s3':
-    case 'esp32_c3': {
+    case 'esp32_c3':
+    case 'esp32_c6':
+    case 'esp32_cam':
+    case 'esp8266_nodemcu':
+    case 'wemos_d1_mini':
+    case 'xiao_esp32c3':
+    case 'teensy_41': {
+      const spec = COMPONENT_CATALOG[comp.type];
       return {
-        badge: comp.type === 'esp32_s3' ? 'MCU · ESP32-S3 AI' : 'MCU · ESP32-C3 RISC-V',
+        badge: `MCU · ${(spec.specTag ?? comp.type).toUpperCase()}`,
         title,
-        subtitle:
-          lang === 'th'
-            ? 'ESP32 รุ่นใหม่ · Wi-Fi + BLE 5 · พอร์ต USB-C · ต่อ I2C/UART ข้ามบอร์ดได้'
-            : 'Next-gen ESP32 · Wi-Fi + BLE 5 · Native USB-C · I2C/UART bridgeable',
-        codeHint: 'Wire.begin(8, 9); // Default I2C SDA=IO8, SCL=IO9',
+        subtitle: lang === 'th' ? spec.descTh : spec.descEn,
+        codeHint:
+          comp.type === 'esp32_cam'
+            ? '#include "esp_camera.h" // OV2640 2MP Wi-Fi Stream'
+            : comp.type === 'teensy_41'
+              ? 'Serial.println("Teensy 4.1 600MHz Ready");'
+              : 'Wire.begin(); Serial.begin(115200);',
         accentColor: '#EA580C',
+      };
+    }
+    case 'cad_glb': {
+      const asset = getGlbAssetById(comp.cadAssetId);
+      const dims = asset
+        ? `${asset.footprintMm.width}×${asset.footprintMm.length}×${asset.footprintMm.height}mm`
+        : 'CAD 3D';
+      return {
+        badge: asset ? `KICAD 3D · ${asset.category.toUpperCase()} · ${dims}` : 'KICAD 3D CAD',
+        title: asset ? (lang === 'th' ? asset.nameTh : asset.nameEn) : title,
+        subtitle: asset
+          ? lang === 'th'
+            ? `${asset.descTh}`
+            : `${asset.descEn}`
+          : lang === 'th'
+            ? 'โมเดล 3D CAD ขนาดจริงจากคลัง KiCad GLB'
+            : 'Real-scale KiCad 3D CAD model',
+        codeHint: asset
+          ? `// KiCad CAD: ${asset.label} (${asset.meshNodeCount} nodes · ${asset.license})`
+          : '// KiCad 3D CAD Component',
+        accentColor: asset?.isBoard ? '#15803D' : '#0284C7',
       };
     }
     case 'stm32_bluepill': {
@@ -1478,6 +1509,12 @@ export function buildComponentQuickSnippet(
     case 'arduino_nano':
     case 'esp32_s3':
     case 'esp32_c3':
+    case 'esp32_c6':
+    case 'esp32_cam':
+    case 'esp8266_nodemcu':
+    case 'wemos_d1_mini':
+    case 'xiao_esp32c3':
+    case 'teensy_41':
     case 'stm32_bluepill':
     case 'microbit_v2': {
       const wiredCount = Object.values(comp.pinMap).filter(Boolean).length;
@@ -1489,6 +1526,19 @@ export function buildComponentQuickSnippet(
         isWired: wiredCount > 0,
         varDecl: `// Board: ${comp.label} (${COMPONENT_CATALOG[comp.type].specTag ?? 'MCU'})`,
         snippet: `// ${comp.label} — connect UART (TX/RX) or I2C (SDA/SCL) to exchange data with ESP32.\nSerial2.begin(115200, SERIAL_8N1, 16, 17);`,
+      };
+    }
+    case 'cad_glb': {
+      const asset = getGlbAssetById(comp.cadAssetId);
+      const wiredCount = Object.values(comp.pinMap).filter(Boolean).length;
+      return {
+        compId: comp.id,
+        label: comp.label,
+        type: comp.type,
+        wiredSummary: wiredCount > 0 ? `${wiredCount} pins` : asset?.category.toUpperCase() ?? 'CAD 3D',
+        isWired: wiredCount > 0,
+        varDecl: `// KiCad 3D CAD: ${asset?.label ?? comp.label}`,
+        snippet: `// ${asset?.label ?? comp.label} (${asset ? `${asset.footprintMm.width}×${asset.footprintMm.length}×${asset.footprintMm.height}mm` : '3D CAD'})`,
       };
     }
     case 'mosfet_driver': {

@@ -3,6 +3,7 @@ import {
   ESP32_BOARD_DIMS,
   extractGpioNumber,
   findBreadboardSocket,
+  getComponentFootprintMm,
 } from './esp32Pinout';
 import {
   BoardPose,
@@ -194,13 +195,13 @@ export function getEsp32Footprint(boardPose: BoardPose): Footprint2D {
 }
 
 export function getComponentFootprint(comp: PlacedComponent): Footprint2D {
-  const spec = COMPONENT_CATALOG[comp.type];
+  const fp = getComponentFootprintMm(comp);
   const rotX = getEffectiveRotXDeg(comp);
   const rotZ = getEffectiveRotZDeg(comp);
   const metrics = get3DRotatedBoxMetrics(
-    spec.footprintMm.width,
-    spec.footprintMm.height,
-    spec.footprintMm.length,
+    fp.width,
+    fp.height,
+    fp.length,
     rotX,
     comp.rotationDeg,
     rotZ,
@@ -572,12 +573,14 @@ export function findNonOverlappingSpawn(
   boardPresent: boolean,
   components: PlacedComponent[],
   enclosureConfig?: EnclosureConfig | null,
+  cadAssetId?: string,
 ): { xMm: number; zMm: number } {
   const spec = COMPONENT_CATALOG[type];
+  const fp = getComponentFootprintMm({ type, cadAssetId });
   const isProp = spec.category === 'prop';
   const effectiveEnc = isProp ? null : enclosureConfig;
-  const halfW = spec.footprintMm.width / 2;
-  const halfL = spec.footprintMm.length / 2;
+  const halfW = fp.width / 2;
+  const halfL = fp.length / 2;
   const obstacles = collectObstacleFootprints('__new__', boardPose, boardPresent, components);
   if (effectiveEnc) {
     obstacles.push(...getEnclosureScrewBossObstacles(effectiveEnc));
@@ -1240,14 +1243,14 @@ export function compute3DSpatialSensorReadings(
   const clampedWaterPct = Math.max(0, Math.min(100, waterLevelPct));
 
   const getPoseMetrics = (c: PlacedComponent) => {
-    const spec = COMPONENT_CATALOG[c.type];
+    const fp = getComponentFootprintMm(c);
     const rotX = getEffectiveRotXDeg(c);
     const rotZ = getEffectiveRotZDeg(c);
     const n = getRotatedUpNormal(rotX, c.rotationDeg, rotZ);
     const metrics = get3DRotatedBoxMetrics(
-      spec.footprintMm.width,
-      spec.footprintMm.height,
-      spec.footprintMm.length,
+      fp.width,
+      fp.height,
+      fp.length,
       rotX,
       c.rotationDeg,
       rotZ,

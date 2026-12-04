@@ -32,6 +32,12 @@ const MCU_BOARD_TYPES = new Set<ComponentType>([
   'arduino_nano',
   'esp32_s3',
   'esp32_c3',
+  'esp32_c6',
+  'esp32_cam',
+  'esp8266_nodemcu',
+  'wemos_d1_mini',
+  'xiao_esp32c3',
+  'teensy_41',
   'stm32_bluepill',
   'microbit_v2',
 ]);
@@ -2456,6 +2462,387 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         { key: 'smd_res_1', kind: 'res', x: -18.8, z: -6.2, rotY: Math.PI / 2 },
         { key: 'smd_res_2', kind: 'res', x: 10.5, z: 9.2 },
       ]);
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 12. ESP32-C6 DevKitC-1 (Wi-Fi 6 + Zigbee 3.0 + Matter · Dual USB-C)
+    // -----------------------------------------------------------------------
+    case 'esp32_c6': {
+      addDetailedBoardPcb({
+        w: 25.4,
+        l: 51.8,
+        radius: 1.4,
+        baseColor: '#1e242b',
+        traceLight: 'rgba(148, 163, 184, 0.24)',
+        traceDark: 'rgba(15, 23, 42, 0.55)',
+        edgeColor: '#0f172a',
+        titleText: 'ESP32-C6',
+        subText: 'Wi-Fi 6 · Zigbee · Matter',
+        titlePos: [-5.4, 7.6],
+        viaCount: 36,
+        traceCount: 30,
+        headerPadRows: [
+          { x0: -11.43, z0: -16.51, count: 14, pitch: 2.54, along: 'z' },
+          { x0: 11.43, z0: -16.51, count: 14, pitch: 2.54, along: 'z' },
+        ],
+        pin1Pads: [{ xMm: -11.43, zMm: -16.51, sizeMm: 1.85 }],
+        shadowFootprints: [
+          { xMm: -11.43, zMm: 0, wMm: 2.5, dMm: 35.6, hMm: 2.4 },
+          { xMm: 11.43, zMm: 0, wMm: 2.5, dMm: 35.6, hMm: 2.4 },
+          { xMm: 0, zMm: -11.5, wMm: 17.5, dMm: 17.5, hMm: 3.0, silkOutline: true },
+        ],
+        silkLabels: [
+          { text: 'UART', xMm: -5.2, zMm: 20.5, sizeMm: 0.85 },
+          { text: 'USB', xMm: 5.2, zMm: 20.5, sizeMm: 0.85 },
+          { text: 'RGB', xMm: 0, zMm: 2.4, sizeMm: 0.82 },
+          { text: 'RST', xMm: -5.8, zMm: 13.0, sizeMm: 0.82 },
+          { text: 'BOOT', xMm: 5.8, zMm: 13.0, sizeMm: 0.82 },
+        ],
+      });
+      addSingleRowMalePins(14, -11.43, -16.51, 2.54, 'z');
+      addSingleRowMalePins(14, 11.43, -16.51, 2.54, 'z');
+
+      registerSubpart('esp32_c6_wroom', buildRfShield(17.5, 3.0, 17.5, 'ESP32-C6', 'Wi-Fi 6'), 0, -11.5, 3.8);
+      registerSubpart('rgb_ws2812', buildSmd0603('led', matLedBlue), 0, 5.2, 1.8, 0, [3.2, 1.0, 3.2]);
+      registerSubpart('led_pwr', buildSmd0603('led', matLedRed), -5.8, 7.6, 1.8, 0, [1.9, 0.9, 1.1]);
+      registerSubpart('cp2102_bridge', buildIcPackage({ w: 5.0, h: 0.95, d: 5.0, label: 'CP2102' }), -3.8, 12.2, 1.8);
+      registerSubpart('ams1117_reg', buildIcPackage({ w: 6.2, h: 1.5, d: 3.5, label: '1117' }), 4.0, 12.2, 2.2);
+      registerSubpart('diode_d1', buildSmd0603('diode', matBlackPlastic), 5.6, 7.6, 1.8, 0, [2.2, 1.0, 1.3]);
+      registerSubpart('btn_rst', buildTactileBtn(matWhitePlastic, 0.82), -5.8, 17.2, 2.2);
+      registerSubpart('btn_boot', buildTactileBtn(matWhitePlastic, 0.82), 5.8, 17.2, 2.2);
+      registerSubpart('usbc_uart', buildUsbC(), -5.0, 23.6, 3.8);
+      registerSubpart('usbc_otg', buildUsbC(), 5.0, 23.6, 3.8);
+      placeSmdBank([
+        { key: 'smd_cap_1', kind: 'cap', x: -5.5, z: 3.5 },
+        { key: 'smd_cap_2', kind: 'cap', x: 5.5, z: 3.5 },
+        { key: 'smd_res_1', kind: 'res', x: -1.5, z: 9.2 },
+        { key: 'smd_res_2', kind: 'res', x: 1.5, z: 9.2 },
+      ]);
+      registerAllBoardPins('male');
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 13. ESP32-CAM AI-Thinker (OV2640 2MP Camera + MicroSD + Flash LED)
+    // -----------------------------------------------------------------------
+    case 'esp32_cam': {
+      addDetailedBoardPcb({
+        w: 27,
+        l: 40.5,
+        radius: 1.2,
+        baseColor: '#1b1f24',
+        traceLight: 'rgba(148, 163, 184, 0.22)',
+        traceDark: 'rgba(15, 23, 42, 0.52)',
+        edgeColor: '#0f172a',
+        titleText: 'ESP32-CAM',
+        subText: 'OV2640 · MicroSD',
+        titlePos: [-5.5, 16.0],
+        viaCount: 30,
+        traceCount: 24,
+        headerPadRows: [
+          { x0: -11.43, z0: -8.89, count: 8, pitch: 2.54, along: 'z' },
+          { x0: 11.43, z0: -8.89, count: 8, pitch: 2.54, along: 'z' },
+        ],
+        pin1Pads: [{ xMm: -11.43, zMm: -8.89, sizeMm: 1.8 }],
+        shadowFootprints: [
+          { xMm: -11.43, zMm: 0, wMm: 2.5, dMm: 20.4, hMm: 2.4 },
+          { xMm: 11.43, zMm: 0, wMm: 2.5, dMm: 20.4, hMm: 2.4 },
+          { xMm: 0, zMm: -10.5, wMm: 14.5, dMm: 14.0, hMm: 2.2, silkOutline: true },
+        ],
+        silkLabels: [
+          { text: 'OV2640', xMm: 0, zMm: 10.5, sizeMm: 0.9 },
+          { text: 'FLASH', xMm: -6.2, zMm: 13.5, sizeMm: 0.85 },
+          { text: 'SD', xMm: 0, zMm: -17.2, sizeMm: 0.9 },
+        ],
+      });
+      addSingleRowMalePins(8, -11.43, -8.89, 2.54, 'z');
+      addSingleRowMalePins(8, 11.43, -8.89, 2.54, 'z');
+
+      // MicroSD Cage at top
+      const sdCam = new THREE.Group();
+      sdCam.add(makeBox(14.5, 2.0, 14.0, matSilver, 0, 0, 0, disposables));
+      sdCam.add(makeBox(10.8, 0.9, 2.2, matBlackPlastic, 0, 0.55, -6.9, disposables));
+      registerSubpart('microsd_slot', sdCam, 0, -11.5, 2.8);
+
+      // OV2640 Camera Module + Lens Barrel + Recessed Optical Glass
+      const camGrp = new THREE.Group();
+      const lensGlassMat = new THREE.MeshStandardMaterial({
+        color: '#1e3a8a',
+        roughness: 0.08,
+        metalness: 0.45,
+      });
+      disposables.push(lensGlassMat);
+      camGrp.add(makeBox(8.6, 4.4, 8.6, matBlackPlastic, 0, 0, 0, disposables));
+      camGrp.add(makeCyl(3.4, 3.6, 2.8, 22, matBlackPlastic, 0, 4.4, 0, disposables));
+      camGrp.add(makeCyl(2.4, 2.4, 0.4, 20, matSilver, 0, 7.15, 0, disposables));
+      camGrp.add(makeCyl(1.75, 1.75, 0.45, 20, lensGlassMat, 0, 7.25, 0, disposables));
+      // FFC ribbon tail into FPC socket
+      camGrp.add(makeBox(5.2, 0.4, 6.2, matGold, 0, 0.2, 6.6, disposables));
+      registerSubpart('ov2640_camera', camGrp, 0, 3.2, 8.2);
+
+      // High-Power White Flash LED
+      const flashGrp = new THREE.Group();
+      const flashMat = new THREE.MeshStandardMaterial({
+        color: '#fef08a',
+        emissive: '#f59e0b',
+        emissiveIntensity: 0.35,
+        roughness: 0.25,
+      });
+      disposables.push(flashMat);
+      flashGrp.add(makeBox(3.6, 1.1, 3.6, matWhitePlastic, 0, 0, 0, disposables));
+      flashGrp.add(makeCyl(1.25, 1.25, 0.45, 16, flashMat, 0, 1.05, 0, disposables));
+      registerSubpart('flash_led_high', flashGrp, -6.4, 14.5, 2.2);
+
+      registerSubpart('ams1117_reg', buildIcPackage({ w: 5.4, h: 1.4, d: 3.4, label: '1117' }), 5.8, 13.8, 2.2);
+      registerSubpart('ldo_reg', buildIcPackage({ w: 3.0, h: 0.9, d: 2.6, label: '2.8V' }), 6.6, 4.2, 1.8);
+      registerSubpart('flash_qspi', buildIcPackage({ w: 4.0, h: 0.85, d: 3.4, label: 'PSRAM' }), -6.6, 2.0, 1.8);
+      registerSubpart('xtal_40mhz', buildSmdCrystal(3.2, 0.85, 2.5), -6.4, -4.5, 1.8);
+      registerSubpart('q1_auto', buildSmd0603('res', matBlackPlastic), -6.4, 10.6, 1.7, 0, [2.1, 0.9, 1.3]);
+      registerSubpart('led_pwr', buildSmd0603('led', matLedRed), 6.4, -13.2, 1.7, 0, [1.9, 0.9, 1.1]);
+      registerSubpart('btn_rst', buildTactileBtn(matWhitePlastic, 0.78), 6.2, -16.5, 2.0);
+      placeSmdBank([
+        { key: 'smd_cap_1', kind: 'cap', x: -6.5, z: -15.5 },
+        { key: 'smd_cap_2', kind: 'cap', x: -6.5, z: 7.5 },
+        { key: 'smd_res_1', kind: 'res', x: 6.2, z: 8.5 },
+        { key: 'smd_res_2', kind: 'res', x: 6.2, z: -2.5 },
+      ]);
+      registerAllBoardPins('male');
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 14. ESP8266 NodeMCU V2 (Amica · ESP-12E · CP2102)
+    // -----------------------------------------------------------------------
+    case 'esp8266_nodemcu': {
+      addDetailedBoardPcb({
+        w: 25.5,
+        l: 48.5,
+        radius: 1.4,
+        baseColor: '#182b49',
+        traceLight: 'rgba(147, 197, 253, 0.26)',
+        traceDark: 'rgba(15, 23, 42, 0.52)',
+        edgeColor: '#0f1c33',
+        titleText: 'NodeMCU',
+        subText: 'ESP8266 · ESP-12E',
+        titlePos: [-5.5, 6.2],
+        viaCount: 38,
+        traceCount: 34,
+        headerPadRows: [
+          { x0: -11.43, z0: -17.78, count: 15, pitch: 2.54, along: 'z' },
+          { x0: 11.43, z0: -17.78, count: 15, pitch: 2.54, along: 'z' },
+        ],
+        pin1Pads: [{ xMm: -11.43, zMm: -17.78, sizeMm: 1.8 }],
+        shadowFootprints: [
+          { xMm: -11.43, zMm: 0, wMm: 2.5, dMm: 38.1, hMm: 2.4 },
+          { xMm: 11.43, zMm: 0, wMm: 2.5, dMm: 38.1, hMm: 2.4 },
+          { xMm: 0, zMm: -11.0, wMm: 16.0, dMm: 16.0, hMm: 2.8, silkOutline: true },
+        ],
+        silkLabels: [
+          { text: 'RST', xMm: -6.0, zMm: 17.0, sizeMm: 0.85 },
+          { text: 'FLASH', xMm: 6.0, zMm: 17.0, sizeMm: 0.85 },
+          { text: 'Wi-Fi 2.4G', xMm: 0, zMm: -21.8, sizeMm: 0.8 },
+        ],
+      });
+      if (spec.mountingHolesMm) addMountingRings(spec.mountingHolesMm);
+      addSingleRowMalePins(15, -11.43, -17.78, 2.54, 'z');
+      addSingleRowMalePins(15, 11.43, -17.78, 2.54, 'z');
+
+      registerSubpart('esp12e_module', buildRfShield(15.6, 2.8, 16.2, 'ESP-12E', 'Wi-Fi'), 0, -10.0, 3.6);
+      registerSubpart('cp2102_bridge', buildIcPackage({ w: 5.0, h: 0.95, d: 5.0, label: 'CP2102' }), 0, 11.2, 1.8);
+      registerSubpart('ams1117_reg', buildIcPackage({ w: 6.0, h: 1.5, d: 3.5, label: '1117' }), -5.8, 11.2, 2.2);
+      registerSubpart('q1_auto', buildSmd0603('res', matBlackPlastic), -4.5, 16.2, 1.7, 0, [2.1, 0.9, 1.3]);
+      registerSubpart('q2_auto', buildSmd0603('res', matBlackPlastic), 4.5, 16.2, 1.7, 0, [2.1, 0.9, 1.3]);
+      registerSubpart('diode_d1', buildSmd0603('diode', matBlackPlastic), 5.6, 7.6, 1.8, 0, [2.2, 1.0, 1.3]);
+      registerSubpart('btn_rst', buildTactileBtn(matWhitePlastic, 0.82), -6.2, 20.0, 2.2);
+      registerSubpart('btn_boot', buildTactileBtn(matWhitePlastic, 0.82), 6.2, 20.0, 2.2);
+      registerSubpart('micro_usb', buildMicroUsb(), 0, 22.0, 3.4);
+      registerSubpart('led_pwr', buildSmd0603('led', matLedBlue), 5.8, 11.2, 1.8, 0, [2.0, 0.9, 1.1]);
+      placeSmdBank([
+        { key: 'smd_cap_1', kind: 'cap', x: -5.2, z: 3.5 },
+        { key: 'smd_cap_2', kind: 'cap', x: 5.2, z: 3.5 },
+        { key: 'smd_res_1', kind: 'res', x: -2.0, z: 4.5 },
+        { key: 'smd_res_2', kind: 'res', x: 2.0, z: 4.5 },
+      ]);
+      registerAllBoardPins('male');
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 15. Wemos D1 Mini (ESP8266EX · Compact 34×25.6mm · USB-C)
+    // -----------------------------------------------------------------------
+    case 'wemos_d1_mini': {
+      addDetailedBoardPcb({
+        w: 25.6,
+        l: 34.2,
+        radius: 1.4,
+        baseColor: '#1d4ed8',
+        traceLight: 'rgba(191, 219, 254, 0.3)',
+        traceDark: 'rgba(30, 58, 138, 0.5)',
+        edgeColor: '#1e3a8a',
+        titleText: 'D1 mini',
+        subText: 'ESP8266 · 4MB',
+        titlePos: [-5.0, 7.2],
+        viaCount: 28,
+        traceCount: 24,
+        headerPadRows: [
+          { x0: -10.16, z0: -8.89, count: 8, pitch: 2.54, along: 'z' },
+          { x0: 10.16, z0: -8.89, count: 8, pitch: 2.54, along: 'z' },
+        ],
+        pin1Pads: [{ xMm: -10.16, zMm: -8.89, sizeMm: 1.8 }],
+        shadowFootprints: [
+          { xMm: -10.16, zMm: 0, wMm: 2.5, dMm: 20.4, hMm: 2.4 },
+          { xMm: 10.16, zMm: 0, wMm: 2.5, dMm: 20.4, hMm: 2.4 },
+          { xMm: 0, zMm: -4.2, wMm: 15.6, dMm: 15.6, hMm: 2.8, silkOutline: true },
+        ],
+        silkLabels: [
+          { text: 'RST', xMm: -6.5, zMm: 12.6, sizeMm: 0.8 },
+          { text: 'USB-C', xMm: 0, zMm: 12.2, sizeMm: 0.8 },
+        ],
+      });
+      addSingleRowMalePins(8, -10.16, -8.89, 2.54, 'z');
+      addSingleRowMalePins(8, 10.16, -8.89, 2.54, 'z');
+
+      registerSubpart('esp12e_module', buildRfShield(15.6, 2.8, 15.6, 'ESP-12F', 'Wi-Fi'), 0, -4.5, 3.6);
+      registerSubpart('usbc_port', buildUsbC(), 0, 14.8, 3.8);
+      registerSubpart('btn_rst', buildTactileBtn(matWhitePlastic, 0.78), -7.6, 13.8, 2.2, Math.PI / 2);
+      registerSubpart('ch340_usb', buildIcPackage({ w: 4.6, h: 0.9, d: 3.6, label: 'CH340C' }), 5.4, 8.6, 1.8);
+      registerSubpart('ldo_reg', buildIcPackage({ w: 3.2, h: 0.9, d: 2.8, label: 'ME6211' }), -5.4, 8.6, 1.8);
+      registerSubpart('diode_d1', buildSmd0603('diode', matBlackPlastic), 5.6, 12.8, 1.8, 0, [2.2, 1.0, 1.3]);
+      registerSubpart('q1_auto', buildSmd0603('res', matBlackPlastic), -4.6, 5.4, 1.7, 0, [2.0, 0.9, 1.2]);
+      registerSubpart('q2_auto', buildSmd0603('res', matBlackPlastic), 4.6, 5.4, 1.7, 0, [2.0, 0.9, 1.2]);
+      registerSubpart('led_pwr', buildSmd0603('led', matLedBlue), -1.6, 5.4, 1.7, 0, [1.9, 0.85, 1.1]);
+      placeSmdBank([
+        { key: 'smd_cap_1', kind: 'cap', x: -2.2, z: 9.2 },
+        { key: 'smd_cap_2', kind: 'cap', x: 1.6, z: 5.4 },
+        { key: 'smd_res_1', kind: 'res', x: 2.2, z: 9.2 },
+        { key: 'smd_res_2', kind: 'res', x: -5.4, z: 11.4 },
+      ]);
+      registerAllBoardPins('male');
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 16. Seeed Studio XIAO ESP32-C3 (Thumb-sized 17.8×21mm · USB-C)
+    // -----------------------------------------------------------------------
+    case 'xiao_esp32c3': {
+      addDetailedBoardPcb({
+        w: 17.8,
+        l: 21.0,
+        radius: 1.2,
+        baseColor: '#171717',
+        traceLight: 'rgba(163, 163, 163, 0.25)',
+        traceDark: 'rgba(10, 10, 10, 0.55)',
+        edgeColor: '#0a0a0a',
+        titleText: 'XIAO',
+        subText: 'ESP32-C3',
+        titlePos: [-3.5, 3.2],
+        viaCount: 20,
+        traceCount: 16,
+        headerPadRows: [
+          { x0: -7.62, z0: -7.62, count: 7, pitch: 2.54, along: 'z' },
+          { x0: 7.62, z0: -7.62, count: 7, pitch: 2.54, along: 'z' },
+        ],
+        pin1Pads: [{ xMm: -7.62, zMm: -7.62, sizeMm: 1.75 }],
+        shadowFootprints: [
+          { xMm: -7.62, zMm: 0, wMm: 2.5, dMm: 17.8, hMm: 2.4 },
+          { xMm: 7.62, zMm: 0, wMm: 2.5, dMm: 17.8, hMm: 2.4 },
+          { xMm: 0, zMm: 1.5, wMm: 11.2, dMm: 10.8, hMm: 2.0, silkOutline: true },
+        ],
+        silkLabels: [
+          { text: 'B', xMm: -3.6, zMm: -4.2, sizeMm: 0.78 },
+          { text: 'R', xMm: 3.6, zMm: -4.2, sizeMm: 0.78 },
+        ],
+      });
+      addSingleRowMalePins(7, -7.62, -7.62, 2.54, 'z');
+      addSingleRowMalePins(7, 7.62, -7.62, 2.54, 'z');
+
+      registerSubpart('usbc_port', buildUsbC(), 0, -8.8, 3.8, Math.PI);
+      registerSubpart('xiao_shield', buildRfShield(11.0, 2.0, 10.6, 'XIAO', 'ESP32C3'), 0, 2.6, 2.8);
+      registerSubpart('btn_boot', buildTactileBtn(matWhitePlastic, 0.65), -3.6, -4.0, 1.8);
+      registerSubpart('btn_rst', buildTactileBtn(matWhitePlastic, 0.65), 3.6, -4.0, 1.8);
+      registerSubpart('led_pwr', buildSmd0603('led', matLedAmber), -3.8, -6.2, 1.6, 0, [1.8, 0.8, 1.0]);
+      registerSubpart('led_act', buildSmd0603('led', matLedGreen), 3.8, -8.2, 1.6, 0, [1.8, 0.8, 1.0]);
+      registerSubpart('ldo_reg', buildIcPackage({ w: 2.4, h: 0.8, d: 2.2, label: '3V3' }), -3.8, -8.2, 1.6);
+      registerSubpart('xtal_40mhz', buildSmdCrystal(2.4, 0.75, 2.0), -3.2, 9.2, 1.6);
+      const cerAnt = new THREE.Group();
+      cerAnt.add(makeBox(3.4, 1.15, 1.6, matRedCeramic, 0, 0, 0, disposables));
+      cerAnt.add(makeBox(0.55, 1.18, 1.64, matSilver, -1.5, 0, 0, disposables));
+      cerAnt.add(makeBox(0.55, 1.18, 1.64, matSilver, 1.5, 0, 0, disposables));
+      registerSubpart('ceramic_ant', cerAnt, 3.2, 9.2, 1.8);
+      placeSmdBank([
+        { key: 'smd_cap_1', kind: 'cap', x: 3.8, z: -6.2 },
+        { key: 'smd_cap_2', kind: 'cap', x: -1.2, z: -5.6 },
+        { key: 'smd_res_1', kind: 'res', x: 0, z: -4.2 },
+        { key: 'smd_res_2', kind: 'res', x: 1.2, z: -5.6 },
+      ]);
+      registerAllBoardPins('male');
+      break;
+    }
+
+    // -----------------------------------------------------------------------
+    // 17. Teensy 4.1 (ARM Cortex-M7 600MHz · MicroSD · 48 Pins)
+    // -----------------------------------------------------------------------
+    case 'teensy_41': {
+      addDetailedBoardPcb({
+        w: 18.0,
+        l: 61.0,
+        radius: 1.2,
+        baseColor: '#14532d',
+        traceLight: 'rgba(134, 239, 172, 0.28)',
+        traceDark: 'rgba(5, 46, 22, 0.52)',
+        edgeColor: '#052e16',
+        titleText: 'Teensy 4.1',
+        subText: '600MHz Cortex-M7',
+        titlePos: [-4.5, 6.0],
+        viaCount: 44,
+        traceCount: 38,
+        headerPadRows: [
+          { x0: -7.62, z0: -29.21, count: 24, pitch: 2.54, along: 'z' },
+          { x0: 7.62, z0: -29.21, count: 24, pitch: 2.54, along: 'z' },
+        ],
+        pin1Pads: [{ xMm: -7.62, zMm: -29.21, sizeMm: 1.75 }],
+        shadowFootprints: [
+          { xMm: -7.62, zMm: 0, wMm: 2.5, dMm: 60.5, hMm: 2.4 },
+          { xMm: 7.62, zMm: 0, wMm: 2.5, dMm: 60.5, hMm: 2.4 },
+          { xMm: 0, zMm: -5.5, wMm: 10.2, dMm: 10.2, hMm: 1.3, silkOutline: true },
+        ],
+        silkLabels: [
+          { text: 'SD', xMm: 0, zMm: 22.0, sizeMm: 0.9 },
+          { text: 'PGM', xMm: 0, zMm: 10.5, sizeMm: 0.82 },
+        ],
+      });
+      addSingleRowMalePins(24, -7.62, -29.21, 2.54, 'z');
+      addSingleRowMalePins(24, 7.62, -29.21, 2.54, 'z');
+
+      registerSubpart('micro_usb', buildMicroUsb(), 0, -28.0, 3.4, Math.PI);
+      registerSubpart(
+        'imxrt1062_mcu',
+        buildIcPackage({ w: 10.0, h: 1.3, d: 10.0, label: 'RT1062', subLabel: '600MHz' }),
+        0,
+        -5.5,
+        2.2,
+      );
+      registerSubpart('flash_qspi', buildIcPackage({ w: 4.8, h: 0.95, d: 4.0, label: '8MB' }), 0, -16.2, 1.8);
+      registerSubpart('ldo_reg', buildIcPackage({ w: 3.4, h: 0.9, d: 3.0, label: 'TLV757' }), -3.4, -20.0, 1.8);
+      registerSubpart('inductor_1', buildInductor(2.6, 1.35, '4R7'), 3.4, -19.8, 2.2);
+      registerSubpart('xtal_16mhz', buildSmdCrystal(3.0, 0.85, 2.4), -3.2, 7.6, 1.8);
+      registerSubpart('xtal_32khz', buildSmdCrystal(2.4, 0.8, 1.6), 3.2, 7.6, 1.8);
+      registerSubpart('btn_boot', buildTactileBtn(matWhitePlastic, 0.82), 0, 12.2, 2.2);
+
+      const sdTeensy = new THREE.Group();
+      sdTeensy.add(makeBox(11.8, 1.9, 13.8, matSilver, 0, 0, 0, disposables));
+      sdTeensy.add(makeBox(9.6, 0.85, 2.0, matBlackPlastic, 0, 0.55, 6.8, disposables));
+      registerSubpart('microsd_slot', sdTeensy, 0, 23.0, 2.8);
+
+      registerSubpart('led_pwr', buildSmd0603('led', matLedAmber), -3.8, -22.5, 1.8, 0, [1.9, 0.9, 1.1]);
+      placeSmdBank([
+        { key: 'smd_cap_1', kind: 'cap', x: -3.5, z: 3.5 },
+        { key: 'smd_cap_2', kind: 'cap', x: 3.5, z: 3.5 },
+        { key: 'smd_res_1', kind: 'res', x: 3.5, z: -22.5 },
+        { key: 'smd_res_2', kind: 'res', x: -3.5, z: -13.0 },
+      ]);
+      registerAllBoardPins('male');
       break;
     }
 

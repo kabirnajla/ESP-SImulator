@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { COMPONENT_CATALOG, ESP32_BOARD_DIMS } from './esp32Pinout';
+import { COMPONENT_CATALOG, ESP32_BOARD_DIMS, getComponentFootprintMm } from './esp32Pinout';
 import {
   BoardPose,
   CustomCutout,
@@ -639,8 +639,9 @@ function buildPrintableMountsGeometry(
         z: cz - lx * sin + lz * cos,
       });
 
-      const halfW = spec.footprintMm.width / 2;
-      const halfL = spec.footprintMm.length / 2;
+      const fp = getComponentFootprintMm(comp);
+      const halfW = fp.width / 2;
+      const halfL = fp.length / 2;
       if (Math.abs(cx) > innerW / 2 - 2 || Math.abs(cz) > innerL / 2 - 2) continue;
 
       if (bracketStyle === 'pcb_screw_holes') {
@@ -695,7 +696,7 @@ function buildPrintableMountsGeometry(
 
       if (bracketStyle === 'clip_pillars') {
         // Universal 4-corner spring clip pillars + overhang retention hooks for tool-less snap-in
-        const postH = Math.min(standoffH + 3.2, Math.max(5.5, spec.footprintMm.height * 0.45 + 3));
+        const postH = Math.min(standoffH + 3.2, Math.max(5.5, fp.height * 0.45 + 3));
         for (const sx of [-1, 1]) {
           for (const sz of [-1, 1]) {
             const p = toLocal(sx * (halfW + 0.9), sz * (halfL - 2.0));
@@ -759,8 +760,8 @@ function buildPrintableMountsGeometry(
           }
         }
       } else {
-        const cradleW = Math.max(6, spec.footprintMm.width + 2.4);
-        const cradleL = Math.max(6, spec.footprintMm.length + 2.4);
+        const cradleW = Math.max(6, fp.width + 2.4);
+        const cradleL = Math.max(6, fp.length + 2.4);
         for (const sx of [-1, 1]) {
           const p = toLocal(sx * (cradleW / 2), 0);
           if (Math.abs(p.x) < innerW / 2 - 1.2 && Math.abs(p.z) < innerL / 2 - 1.2) {

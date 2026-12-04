@@ -123,6 +123,7 @@ export async function renderCatalogThumbnails(
       const camera = new THREE.PerspectiveCamera(34, 1, 0.5, 450);
 
       for (const type of missing) {
+        if (type === 'cad_glb') continue;
         const stub: PlacedComponent = {
           id: `thumb-${type}`,
           type,

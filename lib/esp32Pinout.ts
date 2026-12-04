@@ -1,5 +1,6 @@
 import { MCU_BOARD_PINOUTS, toCatalogPins } from './boardPinouts';
-import { ComponentCatalogItem, ComponentType } from './types';
+import { getGlbAssetById, getGlbFootprintMm, getGlbPins } from './glbCatalog';
+import { ComponentCatalogItem, ComponentPinDef, ComponentType, PlacedComponent } from './types';
 
 export interface Esp32PinDef {
   label: string;
@@ -340,6 +341,78 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     footprintMm: { width: 18, length: 22.5, height: 10 },
     pins: toCatalogPins(MCU_BOARD_PINOUTS.esp32_c3),
   },
+  esp32_c6: {
+    type: 'esp32_c6',
+    nameTh: 'ESP32-C6 DevKitC-1 (Wi-Fi 6 + Zigbee)',
+    nameEn: 'ESP32-C6 DevKitC-1',
+    descTh: 'บอร์ด Smart Home รุ่นใหม่รองรับ Wi-Fi 6, Zigbee 3.0, Thread & Matter · USB-C คู่ · 28 ขาครบ',
+    descEn: 'Next-gen Wi-Fi 6, Zigbee 3.0, Thread & Matter RISC-V board with dual USB-C & 28 pins.',
+    specTag: 'Wi-Fi 6 · Zigbee · Matter',
+    category: 'mcu',
+    footprintMm: { width: 25.4, length: 51.8, height: 11.5 },
+    pins: toCatalogPins(MCU_BOARD_PINOUTS.esp32_c6),
+  },
+  esp32_cam: {
+    type: 'esp32_cam',
+    nameTh: 'ESP32-CAM (กล้อง OV2640 + MicroSD)',
+    nameEn: 'ESP32-CAM AI-Thinker',
+    descTh: 'บอร์ดกล้อง Wi-Fi พร้อมเลนส์ OV2640 2MP, ช่อง MicroSD และไฟแฟลช LED กำลังสูง · 16 ขาครบ',
+    descEn: 'Wi-Fi camera board with OV2640 2MP lens, MicroSD slot, high-power flash LED & 16 pins.',
+    specTag: 'OV2640 2MP · MicroSD · Flash',
+    category: 'mcu',
+    footprintMm: { width: 27, length: 40.5, height: 12.5 },
+    pins: toCatalogPins(MCU_BOARD_PINOUTS.esp32_cam),
+  },
+  esp8266_nodemcu: {
+    type: 'esp8266_nodemcu',
+    nameTh: 'NodeMCU ESP8266 V2 (ESP-12E)',
+    nameEn: 'NodeMCU ESP8266 V2',
+    descTh: 'บอร์ด IoT Wi-Fi ยอดนิยมตลอดกาล · โมดูล ESP-12E · ชิป CP2102 · 30 ขาเสียบ Breadboard ได้',
+    descEn: 'Classic Wi-Fi IoT development board with ESP-12E RF shield, CP2102 bridge & 30 pins.',
+    specTag: 'ESP-12E · Wi-Fi · 30-Pin',
+    category: 'mcu',
+    footprintMm: { width: 25.5, length: 48.5, height: 11.5 },
+    pins: toCatalogPins(MCU_BOARD_PINOUTS.esp8266_nodemcu),
+    mountingHolesMm: [
+      { xMm: -10.2, zMm: -21.8, holeDiaMm: 2.5 },
+      { xMm: 10.2, zMm: -21.8, holeDiaMm: 2.5 },
+      { xMm: -10.2, zMm: 21.8, holeDiaMm: 2.5 },
+      { xMm: 10.2, zMm: 21.8, holeDiaMm: 2.5 },
+    ],
+  },
+  wemos_d1_mini: {
+    type: 'wemos_d1_mini',
+    nameTh: 'Wemos D1 Mini (ESP8266 USB-C)',
+    nameEn: 'Wemos D1 Mini',
+    descTh: 'บอร์ด ESP8266 ขนาดกะทัดรัด 34×25.6 มม. · โมดูล ESP-12F 4MB · พอร์ต USB-C · 16 ขาครบ',
+    descEn: 'Compact 34×25.6mm ESP8266 board with ESP-12F shield, USB-C & 16 header pins.',
+    specTag: 'ESP-12F · Compact · 16-Pin',
+    category: 'mcu',
+    footprintMm: { width: 25.6, length: 34.2, height: 11 },
+    pins: toCatalogPins(MCU_BOARD_PINOUTS.wemos_d1_mini),
+  },
+  xiao_esp32c3: {
+    type: 'xiao_esp32c3',
+    nameTh: 'Seeed XIAO ESP32-C3 (บอร์ดจิ๋ว LiPo)',
+    nameEn: 'Seeed XIAO ESP32-C3',
+    descTh: 'บอร์ดจิ๋วพิเศษขนาด 17.8×21 มม. · RISC-V · ชาร์จแบต LiPo ในตัว · พอร์ต USB-C · 14 ขาครบ',
+    descEn: 'Ultra-compact 17.8×21mm Seeed XIAO ESP32-C3 with EMI shield, USB-C & 14 pins.',
+    specTag: '21×17.8mm · LiPo · 14-Pin',
+    category: 'mcu',
+    footprintMm: { width: 17.8, length: 21, height: 10 },
+    pins: toCatalogPins(MCU_BOARD_PINOUTS.xiao_esp32c3),
+  },
+  teensy_41: {
+    type: 'teensy_41',
+    nameTh: 'Teensy 4.1 (ARM Cortex-M7 600MHz)',
+    nameEn: 'Teensy 4.1 (600MHz)',
+    descTh: 'บอร์ดความเร็วสูงพิเศษ 600MHz ARM Cortex-M7 · ช่อง MicroSD ในตัว · 48 ขา GPIO สำหรับ DSP & หุ่นยนต์',
+    descEn: 'Blazing-fast 600MHz ARM Cortex-M7 MCU with native MicroSD slot & 48 I/O pins.',
+    specTag: '600MHz M7 · MicroSD · 48-Pin',
+    category: 'mcu',
+    footprintMm: { width: 18, length: 61, height: 11 },
+    pins: toCatalogPins(MCU_BOARD_PINOUTS.teensy_41),
+  },
   stm32_bluepill: {
     type: 'stm32_bluepill',
     nameTh: 'STM32F103 Blue Pill (ARM)',
@@ -361,6 +434,17 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     category: 'mcu',
     footprintMm: { width: 52, length: 42, height: 9 },
     pins: toCatalogPins(MCU_BOARD_PINOUTS.microbit_v2),
+  },
+  cad_glb: {
+    type: 'cad_glb',
+    nameTh: 'โมเดล 3D CAD (KiCad GLB)',
+    nameEn: 'KiCad 3D CAD Model (GLB)',
+    descTh: 'ชิ้นส่วน 3D CAD ขนาดจริงจากคลัง KiCad STEP/GLB รองรับการจัดวางและออกแบบกล่อง 3 มิติ',
+    descEn: 'Real-scale KiCad STEP/GLB 3D CAD component for mechanical layout and enclosure design.',
+    specTag: 'KiCad 3D · Draco GLB',
+    category: 'board',
+    footprintMm: { width: 20, length: 20, height: 8 },
+    pins: [],
   },
   breadboard: {
     type: 'breadboard',
@@ -1004,3 +1088,45 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     cutoutHint: { shape: 'circle', widthMm: 19, lengthMm: 19, diameterMm: 19 },
   },
 };
+
+/**
+ * Returns the true physical footprint (mm) of any placed component, dynamically
+ * resolving KiCad/GLB dimensions when `comp.type === 'cad_glb'`.
+ */
+export function getComponentFootprintMm(
+  comp: Pick<PlacedComponent, 'type' | 'cadAssetId'>,
+): { width: number; length: number; height: number } {
+  if (comp.type === 'cad_glb' && comp.cadAssetId) {
+    return getGlbFootprintMm(comp.cadAssetId);
+  }
+  return COMPONENT_CATALOG[comp.type]?.footprintMm ?? { width: 20, length: 20, height: 10 };
+}
+
+/**
+ * Returns the electrical/visual pin list for any placed component, dynamically
+ * resolving KiCad/GLB pin layouts when `comp.type === 'cad_glb'`.
+ */
+export function getComponentPinDefs(
+  comp: Pick<PlacedComponent, 'type' | 'cadAssetId'>,
+): ComponentPinDef[] {
+  if (comp.type === 'cad_glb' && comp.cadAssetId) {
+    return getGlbPins(comp.cadAssetId);
+  }
+  return COMPONENT_CATALOG[comp.type]?.pins ?? [];
+}
+
+/**
+ * Returns localized display title for any placed component (including KiCad GLB models).
+ */
+export function getComponentDisplayName(
+  comp: Pick<PlacedComponent, 'type' | 'cadAssetId'>,
+  lang: 'th' | 'en',
+): string {
+  if (comp.type === 'cad_glb' && comp.cadAssetId) {
+    const asset = getGlbAssetById(comp.cadAssetId);
+    if (asset) return lang === 'th' ? asset.nameTh : asset.nameEn;
+  }
+  const item = COMPONENT_CATALOG[comp.type];
+  return lang === 'th' ? item.nameTh : item.nameEn;
+}
+

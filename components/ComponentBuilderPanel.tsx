@@ -41,8 +41,20 @@ import {
   Zap,
   Gauge,
   Activity,
+  Layers,
 } from 'lucide-react';
-import { COMPONENT_CATALOG, SELECTABLE_GPIO_PINS } from '@/lib/esp32Pinout';
+import {
+  COMPONENT_CATALOG,
+  getComponentPinDefs,
+  SELECTABLE_GPIO_PINS,
+} from '@/lib/esp32Pinout';
+import {
+  GLB_CATALOG,
+  GLB_CATEGORY_COUNTS,
+  GLB_CATEGORY_ORDER,
+  GlbCategory,
+  getGlbAssetById,
+} from '@/lib/glbCatalog';
 import type { UiCopy } from '@/lib/i18n/index';
 import { getEffectiveRotXDeg, getEffectiveRotZDeg } from '@/lib/layoutPhysics';
 import { renderCatalogThumbnails } from '@/lib/thumbnailRenderer';
@@ -72,6 +84,7 @@ interface ComponentBuilderPanelProps {
   onFocusSelected: () => void;
   onDeleteSelected: () => void;
   onAddComponent: (type: ComponentType) => void;
+  onAddCadAsset: (assetId: string) => void;
   onUpdateComponent: (id: string, patch: Partial<PlacedComponent>) => void;
   onRemoveComponent: (id: string) => void;
   onDisconnectWire: (compId: string, pinKey: string) => void;
@@ -176,11 +189,22 @@ function getPartVisualBadge(type: ComponentType): {
       return { icon: CircuitBoard, bg: 'bg-teal-50 border-teal-200', fg: 'text-teal-700' };
     case 'esp32_s3':
     case 'esp32_c3':
+    case 'esp32_c6':
+    case 'esp32_cam':
       return { icon: Cpu, bg: 'bg-orange-50 border-orange-200', fg: 'text-orange-700' };
+    case 'esp8266_nodemcu':
+    case 'wemos_d1_mini':
+      return { icon: CircuitBoard, bg: 'bg-sky-50 border-sky-200', fg: 'text-sky-700' };
+    case 'xiao_esp32c3':
+      return { icon: Cpu, bg: 'bg-emerald-50 border-emerald-200', fg: 'text-emerald-700' };
+    case 'teensy_41':
+      return { icon: CircuitBoard, bg: 'bg-green-50 border-green-200', fg: 'text-green-700' };
     case 'stm32_bluepill':
       return { icon: Cpu, bg: 'bg-blue-50 border-blue-200', fg: 'text-blue-700' };
     case 'microbit_v2':
       return { icon: CircuitBoard, bg: 'bg-violet-50 border-violet-200', fg: 'text-violet-700' };
+    case 'cad_glb':
+      return { icon: Layers, bg: 'bg-emerald-50 border-emerald-200', fg: 'text-emerald-700' };
     case 'breadboard':
       return { icon: Grid3X3, bg: 'bg-stone-100 border-stone-300', fg: 'text-stone-700' };
     case 'microsd':
@@ -278,6 +302,7 @@ export default function ComponentBuilderPanel({
   onFocusSelected,
   onDeleteSelected,
   onAddComponent,
+  onAddCadAsset,
   onUpdateComponent,
   onRemoveComponent,
   onDisconnectWire,
@@ -286,20 +311,26 @@ export default function ComponentBuilderPanel({
   onChangeTool,
   pendingWireFrom,
 }: ComponentBuilderPanelProps) {
+  const [catalogSource, setCatalogSource] = useState<'sim' | 'glb'>('sim');
   const [catFilter, setCatFilter] = useState<CatalogCategoryId>('all');
+  const [glbCatFilter, setGlbCatFilter] = useState<'all' | GlbCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [thumbnails, setThumbnails] = useState<Partial<Record<ComponentType, string>>>({});
 
+  const allCatalogTypes = useMemo(
+    () => (Object.keys(COMPONENT_CATALOG) as ComponentType[]).filter((t) => t !== 'cad_glb'),
+    [],
+  );
+
   useEffect(() => {
     let active = true;
-    const types = Object.keys(COMPONENT_CATALOG) as ComponentType[];
-    void renderCatalogThumbnails(types).then((urls) => {
+    void renderCatalogThumbnails(allCatalogTypes).then((urls) => {
       if (active && urls) setThumbnails(urls);
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [allCatalogTypes]);
 
   const isBoardSelected = selection?.kind === 'esp32';
   const isWireSelected = selection?.kind === 'wire';
@@ -315,7 +346,22 @@ export default function ComponentBuilderPanel({
       ? components.find((c) => c.id === selection.id) ?? null
       : null;
 
-  const allCatalogTypes = useMemo(() => Object.keys(COMPONENT_CATALOG) as ComponentType[], []);
+  const filteredGlbCatalog = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return GLB_CATALOG.filter((asset) => {
+      if (glbCatFilter !== 'all' && asset.category !== glbCatFilter) return false;
+      if (!q) return true;
+      return (
+        asset.nameTh.toLowerCase().includes(q) ||
+        asset.nameEn.toLowerCase().includes(q) ||
+        asset.label.toLowerCase().includes(q) ||
+        asset.id.toLowerCase().includes(q) ||
+        asset.category.toLowerCase().includes(q) ||
+        asset.descTh.toLowerCase().includes(q) ||
+        asset.descEn.toLowerCase().includes(q)
+      );
+    });
+  }, [glbCatFilter, searchQuery]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: allCatalogTypes.length };
@@ -629,8 +675,41 @@ export default function ComponentBuilderPanel({
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-bold text-stone-800">{t.addComponent}</h3>
           <span className="text-[10.5px] font-mono text-stone-500">
-            {filteredCatalog.length}/{allCatalogTypes.length}
+            {catalogSource === 'sim'
+              ? `${filteredCatalog.length}/${allCatalogTypes.length}`
+              : `${filteredGlbCatalog.length}/${GLB_CATALOG.length}`}
           </span>
+        </div>
+
+        {/* Source Switcher: Interactive Sim Parts (54) vs KiCad 3D CAD GLB Library (100) */}
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#EFECE3] border border-[#E5E0D5]">
+          <button
+            type="button"
+            data-testid="catalog-source-sim"
+            onClick={() => setCatalogSource('sim')}
+            className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              catalogSource === 'sim'
+                ? 'bg-white text-stone-900 shadow-sm'
+                : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            {lang === 'th' ? `จำลองวงจร (${allCatalogTypes.length})` : `Interactive (${allCatalogTypes.length})`}
+          </button>
+          <button
+            type="button"
+            data-testid="catalog-source-glb"
+            onClick={() => setCatalogSource('glb')}
+            className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
+              catalogSource === 'glb'
+                ? 'bg-[#EA580C] text-white shadow-sm'
+                : 'text-stone-700 hover:text-stone-900'
+            }`}
+          >
+            <Layers className="w-3 h-3 shrink-0" />
+            <span>
+              {lang === 'th' ? `3D CAD KiCad (${GLB_CATALOG.length})` : `KiCad 3D CAD (${GLB_CATALOG.length})`}
+            </span>
+          </button>
         </div>
 
         {/* Instant Search Input */}
@@ -642,9 +721,13 @@ export default function ComponentBuilderPanel({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={
-              lang === 'th'
-                ? 'ค้นหา Raspberry Pi, Arduino, เซนเซอร์, ปั๊มน้ำ...'
-                : 'Search Raspberry Pi, Arduino, sensors, motors...'
+              catalogSource === 'glb'
+                ? lang === 'th'
+                  ? 'ค้นหา Pico W, ESP32-WROOM, Omron, LQFP, USB-C...'
+                  : 'Search Pico W, ESP32-WROOM, Omron, LQFP, USB-C...'
+                : lang === 'th'
+                  ? 'ค้นหา Raspberry Pi, ESP32-CAM, Teensy, เซนเซอร์...'
+                  : 'Search Raspberry Pi, ESP32-CAM, Teensy, sensors...'
             }
             className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#EA580C]"
           />
@@ -660,100 +743,204 @@ export default function ComponentBuilderPanel({
           )}
         </div>
 
-        {/* Clean Multi-Row Category Tabs with Counts */}
-        <div className="flex flex-wrap gap-1" data-testid="catalog-category-tabs">
-          {CATEGORIES.map((c) => {
-            const count = categoryCounts[c.id] ?? 0;
-            const active = catFilter === c.id;
-            return (
+        {catalogSource === 'sim' ? (
+          <>
+            {/* Clean Multi-Row Category Tabs with Counts */}
+            <div className="flex flex-wrap gap-1" data-testid="catalog-category-tabs">
+              {CATEGORIES.map((c) => {
+                const count = categoryCounts[c.id] ?? 0;
+                const active = catFilter === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    data-testid={`cat-tab-${c.id}`}
+                    onClick={() => setCatFilter(c.id)}
+                    className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-stone-900 text-white'
+                        : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5] hover:text-stone-900'
+                    }`}
+                  >
+                    {lang === 'th' ? c.th : c.en}{' '}
+                    <span className={active ? 'text-stone-300' : 'text-stone-500'}>({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Grouped, Scannable 1-Column Hardware Cards */}
+            <div className="max-h-[340px] overflow-y-auto space-y-3 pr-1">
+              {filteredCatalog.length === 0 ? (
+                <div className="p-4 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
+                  {lang === 'th'
+                    ? 'ไม่พบอุปกรณ์ที่ตรงกับคำค้นหา — ลองสลับไปแท็บ 3D CAD KiCad หรือเปลี่ยนคำค้นหา'
+                    : 'No matching hardware found — try the KiCad 3D CAD tab or clear search.'}
+                </div>
+              ) : (
+                groupedSections.map((sec) => (
+                  <div key={sec.id} className="space-y-1.5">
+                    <div className="flex items-center justify-between px-0.5 pt-1 border-b border-[#EFECE3] pb-1">
+                      <span className="text-[11px] font-bold text-stone-700">{sec.title}</span>
+                      <span className="text-[10px] font-mono text-stone-400">{sec.items.length}</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {sec.items.map((type) => {
+                        const spec = COMPONENT_CATALOG[type];
+                        const thumb = thumbnails[type];
+                        const visual = getPartVisualBadge(type);
+                        const PartIcon = visual.icon;
+                        return (
+                          <button
+                            key={type}
+                            type="button"
+                            data-testid={`add-part-${type}`}
+                            onClick={() => onAddComponent(type)}
+                            className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-[#FFF9F5] text-left transition-colors cursor-pointer"
+                          >
+                            {thumb ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={thumb}
+                                alt={spec.nameEn}
+                                className="w-11 h-11 object-contain rounded-lg bg-[#FAF8F3] border border-[#EFECE3] shrink-0"
+                              />
+                            ) : (
+                              <div
+                                className={`w-11 h-11 rounded-lg border flex items-center justify-center shrink-0 ${visual.bg}`}
+                              >
+                                <PartIcon className={`w-5 h-5 ${visual.fg}`} />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors">
+                                {lang === 'th' ? spec.nameTh : spec.nameEn}
+                              </div>
+                              <div className="text-[11px] text-stone-600 leading-snug line-clamp-1 mt-0.5">
+                                {lang === 'th' ? spec.descTh : spec.descEn}
+                              </div>
+                              <div className="text-[10px] font-mono text-stone-500 mt-0.5 truncate">
+                                {spec.specTag ? `${spec.specTag} · ` : ''}
+                                {spec.footprintMm.width}×{spec.footprintMm.length}mm
+                                {spec.pins.length > 0
+                                  ? ` · ${spec.pins.length} ${lang === 'th' ? 'ขา' : 'pins'}`
+                                  : ''}
+                              </div>
+                            </div>
+                            <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
+                              <Plus className="w-3 h-3" />
+                              <span>{lang === 'th' ? 'เพิ่ม' : 'Add'}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            {/* KiCad 3D CAD (.glb) Category Chips */}
+            <div className="flex flex-wrap gap-1" data-testid="glb-category-tabs">
               <button
-                key={c.id}
                 type="button"
-                data-testid={`cat-tab-${c.id}`}
-                onClick={() => setCatFilter(c.id)}
+                data-testid="glb-cat-all"
+                onClick={() => setGlbCatFilter('all')}
                 className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  active
+                  glbCatFilter === 'all'
                     ? 'bg-stone-900 text-white'
-                    : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5] hover:text-stone-900'
+                    : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5]'
                 }`}
               >
-                {lang === 'th' ? c.th : c.en}{' '}
-                <span className={active ? 'text-stone-300' : 'text-stone-500'}>({count})</span>
+                {lang === 'th' ? 'ทั้งหมด' : 'All'}{' '}
+                <span className={glbCatFilter === 'all' ? 'text-stone-300' : 'text-stone-500'}>
+                  ({GLB_CATALOG.length})
+                </span>
               </button>
-            );
-          })}
-        </div>
-
-        {/* Grouped, Scannable 1-Column Hardware Cards */}
-        <div className="max-h-[340px] overflow-y-auto space-y-3 pr-1">
-          {filteredCatalog.length === 0 ? (
-            <div className="p-4 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
-              {lang === 'th'
-                ? 'ไม่พบอุปกรณ์ที่ตรงกับคำค้นหา — ลองเปลี่ยนหมวดหรือล้างคำค้นหา'
-                : 'No matching hardware found — try clearing your search.'}
+              {GLB_CATEGORY_ORDER.map((cat) => {
+                const count = GLB_CATEGORY_COUNTS[cat.id] ?? 0;
+                const active = glbCatFilter === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    data-testid={`glb-cat-${cat.id}`}
+                    onClick={() => setGlbCatFilter(cat.id)}
+                    className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-stone-900 text-white'
+                        : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5]'
+                    }`}
+                  >
+                    {lang === 'th' ? cat.labelTh : cat.labelEn}{' '}
+                    <span className={active ? 'text-stone-300' : 'text-stone-500'}>({count})</span>
+                  </button>
+                );
+              })}
             </div>
-          ) : (
-            groupedSections.map((sec) => (
-              <div key={sec.id} className="space-y-1.5">
-                <div className="flex items-center justify-between px-0.5 pt-1 border-b border-[#EFECE3] pb-1">
-                  <span className="text-[11px] font-bold text-stone-700">{sec.title}</span>
-                  <span className="text-[10px] font-mono text-stone-400">{sec.items.length}</span>
+
+            {/* 100 KiCad Draco GLB Models List */}
+            <div className="max-h-[340px] overflow-y-auto space-y-1.5 pr-1" data-testid="glb-catalog-list">
+              {filteredGlbCatalog.length === 0 ? (
+                <div className="p-4 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
+                  {lang === 'th'
+                    ? 'ไม่พบโมเดล 3D CAD ที่ตรงกับคำค้นหา'
+                    : 'No matching KiCad 3D CAD model found.'}
                 </div>
-                <div className="space-y-1.5">
-                  {sec.items.map((type) => {
-                    const spec = COMPONENT_CATALOG[type];
-                    const thumb = thumbnails[type];
-                    const visual = getPartVisualBadge(type);
-                    const PartIcon = visual.icon;
-                    return (
-                      <button
-                        key={type}
-                        type="button"
-                        data-testid={`add-part-${type}`}
-                        onClick={() => onAddComponent(type)}
-                        className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-[#FFF9F5] text-left transition-colors cursor-pointer"
-                      >
-                        {thumb ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={thumb}
-                            alt={spec.nameEn}
-                            className="w-11 h-11 object-contain rounded-lg bg-[#FAF8F3] border border-[#EFECE3] shrink-0"
-                          />
-                        ) : (
-                          <div
-                            className={`w-11 h-11 rounded-lg border flex items-center justify-center shrink-0 ${visual.bg}`}
-                          >
-                            <PartIcon className={`w-5 h-5 ${visual.fg}`} />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors">
-                            {lang === 'th' ? spec.nameTh : spec.nameEn}
-                          </div>
-                          <div className="text-[11px] text-stone-600 leading-snug line-clamp-1 mt-0.5">
-                            {lang === 'th' ? spec.descTh : spec.descEn}
-                          </div>
-                          <div className="text-[10px] font-mono text-stone-500 mt-0.5 truncate">
-                            {spec.specTag ? `${spec.specTag} · ` : ''}
-                            {spec.footprintMm.width}×{spec.footprintMm.length}mm
-                            {spec.pins.length > 0
-                              ? ` · ${spec.pins.length} ${lang === 'th' ? 'ขา' : 'pins'}`
-                              : ''}
-                          </div>
-                        </div>
-                        <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
-                          <Plus className="w-3 h-3" />
-                          <span>{lang === 'th' ? 'เพิ่ม' : 'Add'}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+              ) : (
+                filteredGlbCatalog.map((asset) => (
+                  <button
+                    key={asset.id}
+                    type="button"
+                    data-testid={`add-glb-${asset.id}`}
+                    onClick={() => onAddCadAsset(asset.id)}
+                    className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-[#FFF9F5] text-left transition-colors cursor-pointer"
+                  >
+                    <div
+                      className={`w-10 h-10 rounded-lg border flex flex-col items-center justify-center shrink-0 ${
+                        asset.isBoard
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {asset.isBoard ? (
+                        <CircuitBoard className="w-4 h-4" />
+                      ) : (
+                        <Layers className="w-4 h-4" />
+                      )}
+                      <span className="text-[8px] font-mono font-bold uppercase leading-none mt-0.5">
+                        GLB
+                      </span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors truncate">
+                        {lang === 'th' ? asset.nameTh : asset.nameEn}
+                      </div>
+                      <div className="text-[10.5px] text-stone-600 leading-snug line-clamp-1 mt-0.5">
+                        {lang === 'th' ? asset.descTh : asset.descEn}
+                      </div>
+                      <div className="text-[10px] font-mono text-stone-500 mt-0.5 truncate">
+                        {asset.footprintMm.width}×{asset.footprintMm.length}×{asset.footprintMm.height}mm
+                        {asset.pins.length > 0
+                          ? ` · ${asset.pins.length} ${lang === 'th' ? 'ขา' : 'pins'}`
+                          : ''}
+                        {asset.selectableCount > 0
+                          ? ` · ${asset.selectableCount} ${lang === 'th' ? 'ชิ้นย่อย' : 'parts'}`
+                          : ''}
+                      </div>
+                    </div>
+                    <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
+                      <Plus className="w-3 h-3" />
+                      <span>{lang === 'th' ? 'เพิ่ม' : 'Add'}</span>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       {/* Placed Hardware & Wires List */}
@@ -1308,17 +1495,31 @@ export default function ComponentBuilderPanel({
               </div>
             ) : (
               <div className="space-y-3">
-                {COMPONENT_CATALOG[selectedComp.type].pins.length > 0 && (
+                {selectedComp.type === 'cad_glb' && selectedComp.cadAssetId && (() => {
+                  const cadAsset = getGlbAssetById(selectedComp.cadAssetId);
+                  if (!cadAsset) return null;
+                  return (
+                    <div className="p-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 text-[11px] text-emerald-950 space-y-1">
+                      <div className="font-bold">
+                        {lang === 'th' ? cadAsset.nameTh : cadAsset.nameEn}
+                      </div>
+                      <div className="font-mono text-[10px] text-emerald-800">
+                        {cadAsset.footprintMm.width}×{cadAsset.footprintMm.length}×{cadAsset.footprintMm.height}mm · {cadAsset.license}
+                      </div>
+                    </div>
+                  );
+                })()}
+                {getComponentPinDefs(selectedComp).length > 0 && (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-stone-700">{t.pinWiring}</span>
                       <span className="text-[10px] font-mono text-stone-500">
-                        {COMPONENT_CATALOG[selectedComp.type].pins.length}{' '}
+                        {getComponentPinDefs(selectedComp).length}{' '}
                         {lang === 'th' ? 'ขา' : 'pins'}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
-                      {COMPONENT_CATALOG[selectedComp.type].pins.map((p) => {
+                      {getComponentPinDefs(selectedComp).map((p) => {
                         const currentPin = selectedComp.pinMap[p.key] ?? '';
                         return (
                           <label key={p.key} className="block space-y-1">

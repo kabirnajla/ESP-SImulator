@@ -577,13 +577,20 @@ export function buildSmartInsertForComponent(
     case 'arduino_nano':
     case 'esp32_s3':
     case 'esp32_c3':
+    case 'esp32_c6':
+    case 'esp32_cam':
+    case 'esp8266_nodemcu':
+    case 'wemos_d1_mini':
+    case 'xiao_esp32c3':
+    case 'teensy_41':
     case 'stm32_bluepill':
-    case 'microbit_v2': {
+    case 'microbit_v2':
+    case 'cad_glb': {
       return {
         includes: ['#include <Wire.h>'],
         setupLines: ['Serial.begin(115200);', 'Wire.begin(21, 22);'],
         loopLines: [`Serial.println("Link active -> ${comp.label}");`, 'delay(1000);'],
-        cursorSnippet: `// Connected board: ${comp.label}`,
+        cursorSnippet: `// Connected hardware: ${comp.label}`,
         summaryTh: `สร้างโค้ดเชื่อมต่อสื่อสารกับ ${comp.label}`,
         summaryEn: `Add I2C/Serial link code for ${comp.label}`,
       };

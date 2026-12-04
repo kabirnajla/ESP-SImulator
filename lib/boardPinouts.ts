@@ -16,6 +16,12 @@ export type McuBoardType =
   | 'arduino_nano'
   | 'esp32_s3'
   | 'esp32_c3'
+  | 'esp32_c6'
+  | 'esp32_cam'
+  | 'esp8266_nodemcu'
+  | 'wemos_d1_mini'
+  | 'xiao_esp32c3'
+  | 'teensy_41'
   | 'stm32_bluepill'
   | 'microbit_v2';
 
@@ -636,6 +642,230 @@ function buildRpi4bPins(): BoardPinSpec[] {
   ];
 }
 
+function buildNodeMcuPins(): BoardPinSpec[] {
+  const yTip = PCB_T + 2.5;
+  const leftDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: 'a0', label: 'A0 (ADC0)', kind: 'gpio', defaultGpio: 'D34' },
+    { key: 'rsv1', label: 'RSV', kind: 'gpio' },
+    { key: 'rsv2', label: 'RSV', kind: 'gpio' },
+    { key: 'sd3', label: 'SD3 (GPIO10)', kind: 'gpio' },
+    { key: 'sd2', label: 'SD2 (GPIO9)', kind: 'gpio' },
+    { key: 'sd1', label: 'SD1 (MOSI)', kind: 'gpio' },
+    { key: 'cmd', label: 'CMD (CS)', kind: 'gpio' },
+    { key: 'sd0', label: 'SD0 (MISO)', kind: 'gpio' },
+    { key: 'clk', label: 'CLK (SCLK)', kind: 'gpio' },
+    { key: 'gnd_l1', label: 'GND (Left 1)', kind: 'gnd' },
+    { key: '3v3_l1', label: '3V3 (Left 1)', kind: 'power3v3' },
+    { key: 'en', label: 'EN (CH_PD)', kind: 'gpio' },
+    { key: 'rst', label: 'RST', kind: 'gpio' },
+    { key: 'gnd_l2', label: 'GND (Left 2)', kind: 'gnd' },
+    { key: 'vin', label: 'VIN (5V)', kind: 'power5v', defaultGpio: 'VIN' },
+  ];
+  const rightDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: 'd0', label: 'D0 (GPIO16)', kind: 'gpio' },
+    { key: 'd1', label: 'D1 (GPIO5/SCL)', kind: 'i2c_scl', defaultGpio: 'D22' },
+    { key: 'd2', label: 'D2 (GPIO4/SDA)', kind: 'i2c_sda', defaultGpio: 'D21' },
+    { key: 'd3', label: 'D3 (GPIO0)', kind: 'gpio' },
+    { key: 'd4', label: 'D4 (GPIO2/LED)', kind: 'gpio', defaultGpio: 'D2' },
+    { key: '3v3', label: '3V3', kind: 'power3v3', defaultGpio: '3V3' },
+    { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+    { key: 'd5', label: 'D5 (GPIO14/SCK)', kind: 'gpio' },
+    { key: 'd6', label: 'D6 (GPIO12/MISO)', kind: 'gpio' },
+    { key: 'd7', label: 'D7 (GPIO13/MOSI)', kind: 'gpio' },
+    { key: 'd8', label: 'D8 (GPIO15/CS)', kind: 'gpio' },
+    { key: 'rx', label: 'RX (GPIO3)', kind: 'gpio' },
+    { key: 'tx', label: 'TX (GPIO1)', kind: 'gpio' },
+    { key: 'gnd_r2', label: 'GND (Right 2)', kind: 'gnd' },
+    { key: '3v3_r2', label: '3V3 (Right 2)', kind: 'power3v3' },
+  ];
+  const out: BoardPinSpec[] = [];
+  leftDefs.forEach((p, i) => out.push({ ...p, xMm: -11.43, yMm: yTip, zMm: Number((-17.78 + i * 2.54).toFixed(3)) }));
+  rightDefs.forEach((p, i) => out.push({ ...p, xMm: 11.43, yMm: yTip, zMm: Number((-17.78 + i * 2.54).toFixed(3)) }));
+  return out;
+}
+
+function buildEsp32CamPins(): BoardPinSpec[] {
+  const yTip = PCB_T + 2.5;
+  const leftDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: '5v', label: '5V IN', kind: 'power5v', defaultGpio: 'VIN' },
+    { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+    { key: 'io12', label: 'IO12 (HS2_D2)', kind: 'gpio' },
+    { key: 'io13', label: 'IO13 (HS2_D3)', kind: 'gpio' },
+    { key: 'io15', label: 'IO15 (HS2_CMD)', kind: 'gpio' },
+    { key: 'io14', label: 'IO14 (HS2_CLK)', kind: 'gpio' },
+    { key: 'io2', label: 'IO2 (HS2_D0)', kind: 'gpio' },
+    { key: 'io4', label: 'IO4 (Flash LED)', kind: 'gpio', defaultGpio: 'D4' },
+  ];
+  const rightDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: '3v3', label: '3V3', kind: 'power3v3', defaultGpio: '3V3' },
+    { key: 'io16', label: 'IO16 (U2RXD)', kind: 'gpio' },
+    { key: 'io0', label: 'IO0 (Flash Mode)', kind: 'gpio' },
+    { key: 'gnd_r1', label: 'GND (R1)', kind: 'gnd' },
+    { key: 'vcc_out', label: 'VCC (3V3/5V)', kind: 'power3v3' },
+    { key: 'u0r', label: 'U0R (RX0)', kind: 'gpio', defaultGpio: 'RX2' },
+    { key: 'u0t', label: 'U0T (TX0)', kind: 'gpio', defaultGpio: 'TX2' },
+    { key: 'gnd_r2', label: 'GND (R2)', kind: 'gnd' },
+  ];
+  const out: BoardPinSpec[] = [];
+  leftDefs.forEach((p, i) => out.push({ ...p, xMm: -11.43, yMm: yTip, zMm: Number((-8.89 + i * 2.54).toFixed(3)) }));
+  rightDefs.forEach((p, i) => out.push({ ...p, xMm: 11.43, yMm: yTip, zMm: Number((-8.89 + i * 2.54).toFixed(3)) }));
+  return out;
+}
+
+function buildWemosD1MiniPins(): BoardPinSpec[] {
+  const yTip = PCB_T + 2.5;
+  const leftDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: 'rst', label: 'RST', kind: 'gpio' },
+    { key: 'a0', label: 'A0 (ADC)', kind: 'gpio', defaultGpio: 'D34' },
+    { key: 'd0', label: 'D0 (GPIO16)', kind: 'gpio' },
+    { key: 'd5', label: 'D5 (SCK)', kind: 'gpio' },
+    { key: 'd6', label: 'D6 (MISO)', kind: 'gpio' },
+    { key: 'd7', label: 'D7 (MOSI)', kind: 'gpio' },
+    { key: 'd8', label: 'D8 (CS)', kind: 'gpio' },
+    { key: '3v3', label: '3V3', kind: 'power3v3', defaultGpio: '3V3' },
+  ];
+  const rightDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: 'tx', label: 'TX (GPIO1)', kind: 'gpio' },
+    { key: 'rx', label: 'RX (GPIO3)', kind: 'gpio' },
+    { key: 'd1', label: 'D1 (SCL)', kind: 'i2c_scl', defaultGpio: 'D22' },
+    { key: 'd2', label: 'D2 (SDA)', kind: 'i2c_sda', defaultGpio: 'D21' },
+    { key: 'd3', label: 'D3 (GPIO0)', kind: 'gpio' },
+    { key: 'd4', label: 'D4 (LED)', kind: 'gpio', defaultGpio: 'D2' },
+    { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+    { key: '5v', label: '5V', kind: 'power5v', defaultGpio: 'VIN' },
+  ];
+  const out: BoardPinSpec[] = [];
+  leftDefs.forEach((p, i) => out.push({ ...p, xMm: -10.16, yMm: yTip, zMm: Number((-8.89 + i * 2.54).toFixed(3)) }));
+  rightDefs.forEach((p, i) => out.push({ ...p, xMm: 10.16, yMm: yTip, zMm: Number((-8.89 + i * 2.54).toFixed(3)) }));
+  return out;
+}
+
+function buildXiaoEsp32C3Pins(): BoardPinSpec[] {
+  const yTip = PCB_T + 2.5;
+  const leftDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: 'd0', label: 'D0 (A0/GPIO2)', kind: 'gpio' },
+    { key: 'd1', label: 'D1 (A1/GPIO3)', kind: 'gpio' },
+    { key: 'd2', label: 'D2 (A2/GPIO4)', kind: 'gpio', defaultGpio: 'D4' },
+    { key: 'd3', label: 'D3 (GPIO5)', kind: 'gpio' },
+    { key: 'd4', label: 'D4 (SDA/GPIO6)', kind: 'i2c_sda', defaultGpio: 'D21' },
+    { key: 'd5', label: 'D5 (SCL/GPIO7)', kind: 'i2c_scl', defaultGpio: 'D22' },
+    { key: 'd6', label: 'D6 (TX/GPIO21)', kind: 'gpio' },
+  ];
+  const rightDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: '5v', label: '5V (VBUS)', kind: 'power5v', defaultGpio: 'VIN' },
+    { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+    { key: '3v3', label: '3V3', kind: 'power3v3', defaultGpio: '3V3' },
+    { key: 'd10', label: 'D10 (MOSI)', kind: 'gpio' },
+    { key: 'd9', label: 'D9 (MISO)', kind: 'gpio' },
+    { key: 'd8', label: 'D8 (SCK)', kind: 'gpio' },
+    { key: 'd7', label: 'D7 (RX/GPIO20)', kind: 'gpio' },
+  ];
+  const out: BoardPinSpec[] = [];
+  leftDefs.forEach((p, i) => out.push({ ...p, xMm: -7.62, yMm: yTip, zMm: Number((-7.62 + i * 2.54).toFixed(3)) }));
+  rightDefs.forEach((p, i) => out.push({ ...p, xMm: 7.62, yMm: yTip, zMm: Number((-7.62 + i * 2.54).toFixed(3)) }));
+  return out;
+}
+
+function buildTeensy41Pins(): BoardPinSpec[] {
+  const yTip = PCB_T + 2.5;
+  const leftDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+    { key: 'd0', label: '0 (RX1)', kind: 'gpio' },
+    { key: 'd1', label: '1 (TX1)', kind: 'gpio' },
+    { key: 'd2', label: '2 (PWM)', kind: 'gpio' },
+    { key: 'd3', label: '3 (PWM)', kind: 'gpio' },
+    { key: 'd4', label: '4 (PWM)', kind: 'gpio' },
+    { key: 'd5', label: '5 (PWM)', kind: 'gpio' },
+    { key: 'd6', label: '6 (PWM)', kind: 'gpio' },
+    { key: 'd7', label: '7 (RX2)', kind: 'gpio' },
+    { key: 'd8', label: '8 (TX2)', kind: 'gpio' },
+    { key: 'd9', label: '9 (PWM)', kind: 'gpio' },
+    { key: 'd10', label: '10 (CS)', kind: 'gpio' },
+    { key: 'd11', label: '11 (MOSI)', kind: 'gpio' },
+    { key: 'd12', label: '12 (MISO)', kind: 'gpio' },
+    { key: '3v3_l', label: '3V3 (Left)', kind: 'power3v3' },
+    { key: 'd24', label: '24 (A10/TX6)', kind: 'gpio' },
+    { key: 'd25', label: '25 (A11/RX6)', kind: 'gpio' },
+    { key: 'd26', label: '26 (A12)', kind: 'gpio' },
+    { key: 'd27', label: '27 (A13)', kind: 'gpio' },
+    { key: 'd28', label: '28 (RX7)', kind: 'gpio' },
+    { key: 'd29', label: '29 (TX7)', kind: 'gpio' },
+    { key: 'd30', label: '30 (CRX3)', kind: 'gpio' },
+    { key: 'd31', label: '31 (CTX3)', kind: 'gpio' },
+    { key: 'd32', label: '32', kind: 'gpio' },
+  ];
+  const rightDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: 'vin', label: 'VIN (5V)', kind: 'power5v', defaultGpio: 'VIN' },
+    { key: 'gnd_r', label: 'GND (Right)', kind: 'gnd' },
+    { key: '3v3', label: '3V3', kind: 'power3v3', defaultGpio: '3V3' },
+    { key: 'd23', label: '23 (A9/PWM)', kind: 'gpio' },
+    { key: 'd22', label: '22 (A8/PWM)', kind: 'gpio' },
+    { key: 'd21', label: '21 (A7/RX5)', kind: 'gpio' },
+    { key: 'd20', label: '20 (A6/TX5)', kind: 'gpio' },
+    { key: 'd19', label: '19 (A5/SCL0)', kind: 'i2c_scl', defaultGpio: 'D22' },
+    { key: 'd18', label: '18 (A4/SDA0)', kind: 'i2c_sda', defaultGpio: 'D21' },
+    { key: 'd17', label: '17 (A3/TX4)', kind: 'gpio' },
+    { key: 'd16', label: '16 (A2/RX4)', kind: 'gpio' },
+    { key: 'd15', label: '15 (A1)', kind: 'gpio' },
+    { key: 'd14', label: '14 (A0)', kind: 'gpio' },
+    { key: 'd13', label: '13 (SCK/LED)', kind: 'gpio', defaultGpio: 'D2' },
+    { key: 'gnd_r2', label: 'GND (Mid R)', kind: 'gnd' },
+    { key: 'd41', label: '41 (A17)', kind: 'gpio' },
+    { key: 'd40', label: '40 (A16)', kind: 'gpio' },
+    { key: 'd39', label: '39 (A15)', kind: 'gpio' },
+    { key: 'd38', label: '38 (A14)', kind: 'gpio' },
+    { key: 'd37', label: '37 (PWM)', kind: 'gpio' },
+    { key: 'd36', label: '36 (PWM)', kind: 'gpio' },
+    { key: 'd35', label: '35 (TX8)', kind: 'gpio' },
+    { key: 'd34', label: '34 (RX8)', kind: 'gpio' },
+    { key: 'd33', label: '33 (PWM)', kind: 'gpio' },
+  ];
+  const out: BoardPinSpec[] = [];
+  leftDefs.forEach((p, i) => out.push({ ...p, xMm: -7.62, yMm: yTip, zMm: Number((-29.21 + i * 2.54).toFixed(3)) }));
+  rightDefs.forEach((p, i) => out.push({ ...p, xMm: 7.62, yMm: yTip, zMm: Number((-29.21 + i * 2.54).toFixed(3)) }));
+  return out;
+}
+
+function buildEsp32C6Pins(): BoardPinSpec[] {
+  const yTip = PCB_T + 2.5;
+  const leftDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: '3v3', label: '3V3', kind: 'power3v3', defaultGpio: '3V3' },
+    { key: 'rst', label: 'RST', kind: 'gpio' },
+    { key: 'io0', label: 'IO0 (ADC0)', kind: 'gpio' },
+    { key: 'io1', label: 'IO1 (ADC1)', kind: 'gpio' },
+    { key: 'io2', label: 'IO2 (ADC2)', kind: 'gpio' },
+    { key: 'io3', label: 'IO3 (ADC3)', kind: 'gpio' },
+    { key: 'io4', label: 'IO4 (MTMS)', kind: 'gpio', defaultGpio: 'D4' },
+    { key: 'io5', label: 'IO5 (MTDI)', kind: 'gpio' },
+    { key: 'io6', label: 'IO6 (SDA)', kind: 'i2c_sda', defaultGpio: 'D21' },
+    { key: 'io7', label: 'IO7 (SCL)', kind: 'i2c_scl', defaultGpio: 'D22' },
+    { key: 'io8', label: 'IO8 (RGB LED)', kind: 'gpio', defaultGpio: 'D26' },
+    { key: 'io9', label: 'IO9 (BOOT)', kind: 'gpio' },
+    { key: '5v', label: '5V (VBUS)', kind: 'power5v', defaultGpio: 'VIN' },
+    { key: 'gnd_l', label: 'GND (Left)', kind: 'gnd' },
+  ];
+  const rightDefs: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; defaultGpio?: string }> = [
+    { key: 'gnd_r1', label: 'GND (Top R)', kind: 'gnd' },
+    { key: 'tx', label: 'TX (IO16)', kind: 'gpio' },
+    { key: 'rx', label: 'RX (IO17)', kind: 'gpio' },
+    { key: 'io15', label: 'IO15', kind: 'gpio' },
+    { key: 'io18', label: 'IO18 (SDIO)', kind: 'gpio' },
+    { key: 'io19', label: 'IO19 (SDIO)', kind: 'gpio' },
+    { key: 'io20', label: 'IO20 (SDIO)', kind: 'gpio' },
+    { key: 'io21', label: 'IO21 (SDIO)', kind: 'gpio' },
+    { key: 'io22', label: 'IO22 (SDIO)', kind: 'gpio' },
+    { key: 'io23', label: 'IO23 (SDIO)', kind: 'gpio' },
+    { key: 'io10', label: 'IO10 (SPI)', kind: 'gpio' },
+    { key: 'io11', label: 'IO11 (SPI)', kind: 'gpio' },
+    { key: 'gnd', label: 'GND', kind: 'gnd', defaultGpio: 'GND' },
+    { key: 'gnd_r3', label: 'GND (Bot R)', kind: 'gnd' },
+  ];
+  const out: BoardPinSpec[] = [];
+  leftDefs.forEach((p, i) => out.push({ ...p, xMm: -11.43, yMm: yTip, zMm: Number((-16.51 + i * 2.54).toFixed(3)) }));
+  rightDefs.forEach((p, i) => out.push({ ...p, xMm: 11.43, yMm: yTip, zMm: Number((-16.51 + i * 2.54).toFixed(3)) }));
+  return out;
+}
+
 export const MCU_BOARD_PINOUTS: Record<McuBoardType, BoardPinSpec[]> = {
   rpi_5: buildRpi40Pins(-10, -24.5),
   rpi_4b: buildRpi4bPins(),
@@ -646,6 +876,12 @@ export const MCU_BOARD_PINOUTS: Record<McuBoardType, BoardPinSpec[]> = {
   arduino_nano: buildArduinoNanoPins(),
   esp32_s3: buildEsp32S3Pins(),
   esp32_c3: buildEsp32C3Pins(),
+  esp32_c6: buildEsp32C6Pins(),
+  esp32_cam: buildEsp32CamPins(),
+  esp8266_nodemcu: buildNodeMcuPins(),
+  wemos_d1_mini: buildWemosD1MiniPins(),
+  xiao_esp32c3: buildXiaoEsp32C3Pins(),
+  teensy_41: buildTeensy41Pins(),
   stm32_bluepill: buildStm32BluePillPins(),
   microbit_v2: buildMicrobitV2Pins(),
 };

@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as THREE from 'three';
 import { createSimulatorRuntime, stepSimulation } from './simulatorEngine';
+import {
+  GLB_CATALOG,
+  GLB_CATEGORY_COUNTS,
+  getGlbAssetById,
+  getGlbFootprintMm,
+  getGlbPins,
+} from './glbCatalog';
 import {
   buildEnclosureGeometries,
   computeAutoFitEnclosurePatch,
@@ -1119,11 +1128,11 @@ test('360° 3-axis rotation keeps any tilted/sideways/inverted board flush on y=
   assert.ok(r.ultrasonicCm !== null && r.ultrasonicCm <= 20, `Expected tilted sensor to detect +X prop, got ${r.ultrasonicCm}`);
 });
 
-test('all 11 new Raspberry Pi / Arduino / ESP32-S3 / C3 / STM32 / micro:bit 3D boards build, expose pins, and dispose cleanly', () => {
+test('all 17 Raspberry Pi / Arduino / ESP32 / ESP8266 / STM32 / Teensy / micro:bit 3D boards build, expose pins, and dispose cleanly', () => {
   const mcuTypes = (Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>).filter(
     (k) => COMPONENT_CATALOG[k].category === 'mcu',
   );
-  assert.equal(mcuTypes.length, 11, `Expected 11 new MCU/SBC boards, found ${mcuTypes.length}`);
+  assert.equal(mcuTypes.length, 17, `Expected 17 MCU/SBC boards, found ${mcuTypes.length}`);
 
   for (const type of mcuTypes) {
     assert.equal(isMcuBoardType(type), true, `${type} must be recognized by isMcuBoardType`);
@@ -1153,9 +1162,9 @@ test('all 11 new Raspberry Pi / Arduino / ESP32-S3 / C3 / STM32 / micro:bit 3D b
     visual.dispose();
   }
 
-  // Verify entire 48-part catalog has clean Thai & English copy
+  // Verify entire 55-part catalog (54 interactive + cad_glb dynamic entry) has clean Thai & English copy
   const allTypes = Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>;
-  assert.equal(allTypes.length, 48, `Expected 48 total catalog parts, got ${allTypes.length}`);
+  assert.equal(allTypes.length, 55, `Expected 55 total catalog parts, got ${allTypes.length}`);
   for (const t of allTypes) {
     assert.ok(COMPONENT_CATALOG[t].descTh.length > 8, `Missing descTh on ${t}`);
     assert.ok(COMPONENT_CATALOG[t].descEn.length > 8, `Missing descEn on ${t}`);
@@ -1237,7 +1246,7 @@ test('every ESP32 pin, all 11 MCU boards, and all breakout modules expose non-ov
   // 2. Every catalog component with pins (all 11 MCU boards + all 17 wired breakout modules)
   const allTypes = Object.keys(COMPONENT_CATALOG) as Array<keyof typeof COMPONENT_CATALOG>;
   for (const type of allTypes) {
-    if (type === 'breadboard' || COMPONENT_CATALOG[type].category === 'prop') continue;
+    if (type === 'breadboard' || type === 'cad_glb' || COMPONENT_CATALOG[type].category === 'prop') continue;
     const spec = COMPONENT_CATALOG[type];
     assert.ok(spec.pins.length > 0, `${type} expected to have pins`);
 
@@ -2037,4 +2046,125 @@ test('all 8 starter templates keep every jumper wire strictly below closed & slo
 
     for (const v of visuals.values()) v.dispose();
   }
+});
+
+test('all 100 public KiCad GLB models & local Draco decoder files exist with valid mm bounds and pins', () => {
+  assert.equal(GLB_CATALOG.length, 100, `Expected 100 KiCad GLB assets, got ${GLB_CATALOG.length}`);
+  const publicDir = path.resolve(process.cwd(), 'public');
+
+  // Verify local Draco WASM decoder files exist so offline/sandboxed clients never hit external CDN
+  for (const file of ['draco_decoder.js', 'draco_decoder.wasm', 'draco_wasm_wrapper.js']) {
+    const fullPath = path.join(publicDir, 'draco', file);
+    assert.equal(fs.existsSync(fullPath), true, `Missing local Draco decoder file: ${fullPath}`);
+  }
+
+  let totalCategoryCount = 0;
+  for (const count of Object.values(GLB_CATEGORY_COUNTS)) {
+    totalCategoryCount += count;
+  }
+  assert.equal(totalCategoryCount, 100, 'Category counts must sum to 100');
+
+  for (const asset of GLB_CATALOG) {
+    const relPath = asset.modelUrl.replace(/^\//, '');
+    const fullPath = path.join(publicDir, relPath);
+    assert.equal(fs.existsSync(fullPath), true, `Missing GLB file on disk: ${fullPath}`);
+    assert.ok(asset.footprintMm.width > 0 && asset.footprintMm.length > 0 && asset.footprintMm.height > 0, `Invalid mm footprint for ${asset.id}`);
+    assert.ok(asset.nameTh.length > 1 && asset.nameEn.length > 1, `Missing localized names for ${asset.id}`);
+    assert.ok(asset.pins.length >= 2, `Expected >= 2 pins on ${asset.id}, got ${asset.pins.length}`);
+  }
+
+  // Spot-check key boards & modules
+  const picoW = getGlbAssetById('raspberrypi-pico-w');
+  assert.ok(picoW, 'raspberrypi-pico-w must exist');
+  assert.equal(picoW.isBoard, true);
+  assert.equal(getGlbPins('raspberrypi-pico-w').length, 40);
+
+  const esp32Glb = getGlbAssetById('esp32-devkit-30pin-visual');
+  assert.ok(esp32Glb, 'esp32-devkit-30pin-visual must exist');
+  assert.equal(getGlbPins('esp32-devkit-30pin-visual').length, 30);
+});
+
+test('6 newly added interactive MCU boards + cad_glb items build visuals, avoid overlaps, and fit Enclosure CAD', () => {
+  const newBoards = [
+    'esp32_c6',
+    'esp32_cam',
+    'esp8266_nodemcu',
+    'wemos_d1_mini',
+    'xiao_esp32c3',
+    'teensy_41',
+  ] as const;
+
+  const placedAll: PlacedComponent[] = [];
+  for (const bType of newBoards) {
+    assert.equal(isMcuBoardType(bType), true, `${bType} must be recognized as MCU board`);
+    const pins = getMcuBoardPinout(bType);
+    assert.ok(pins && pins.length >= 14, `${bType} should expose >= 14 pins`);
+    const spawn = findNonOverlappingSpawn(bType, DEFAULT_BOARD_POSE, true, placedAll, null);
+    const comp: PlacedComponent = {
+      id: `new-${bType}`,
+      type: bType,
+      label: COMPONENT_CATALOG[bType].nameEn,
+      xMm: spawn.xMm,
+      zMm: spawn.zMm,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    };
+    const visual = buildComponentVisual(comp);
+    assert.ok(Object.keys(visual.pinOffsets).length === pins.length, `${bType} visual pin offset count mismatch`);
+    visual.dispose();
+    placedAll.push(comp);
+  }
+
+  // Spawn diverse KiCad GLB models (large board, RF module, relay, ultra-tiny 0201 SMD)
+  const glbIds = [
+    'raspberrypi-pico-w',
+    'esp32-s3-wroom-1',
+    'relay-dpdt-omron-g2rl',
+    'r-0201-0603metric',
+  ];
+  const glbComps: PlacedComponent[] = [];
+  for (const assetId of glbIds) {
+    const asset = getGlbAssetById(assetId)!;
+    const spawn = findNonOverlappingSpawn('cad_glb', DEFAULT_BOARD_POSE, true, glbComps, null, assetId);
+    const comp: PlacedComponent = {
+      id: `glb-${assetId}`,
+      type: 'cad_glb',
+      cadAssetId: assetId,
+      label: asset.nameEn,
+      xMm: spawn.xMm,
+      zMm: spawn.zMm,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    };
+    const visual = buildComponentVisual(comp);
+    assert.equal(Object.keys(visual.pinOffsets).length, asset.pins.length, `Pin offset count mismatch for ${assetId}`);
+    const fp = getGlbFootprintMm(assetId);
+    assert.ok(fp.width > 0 && fp.length > 0);
+    visual.dispose();
+    glbComps.push(comp);
+  }
+
+  // Verify zero pairwise overlap among spawned GLB components
+  for (let i = 0; i < glbComps.length; i++) {
+    for (let j = i + 1; j < glbComps.length; j++) {
+      const a = getComponentFootprint(glbComps[i]);
+      const b = getComponentFootprint(glbComps[j]);
+      assert.equal(footprintsOverlap(a, b, 0.5), false, `Spawned GLB parts overlap: ${glbComps[i].cadAssetId} & ${glbComps[j].cadAssetId}`);
+    }
+  }
+
+  // Verify auto-fit Enclosure CAD accommodates GLB components with zero protrusion warnings
+  const cfg = clampEnclosureConfigToHardware(
+    { ...DEFAULT_ENCLOSURE_CONFIG, style: 'snap_fit' },
+    DEFAULT_BOARD_POSE,
+    true,
+    glbComps,
+  );
+  const built = buildEnclosureGeometries(cfg, glbComps, DEFAULT_BOARD_POSE, true);
+  assert.equal(built.warnings.length, 0, `Unexpected enclosure warnings for GLB parts: ${built.warnings.join('; ')}`);
+  built.baseGeometry.dispose();
+  built.lidGeometry.dispose();
+  built.mountsGeometry.dispose();
 });

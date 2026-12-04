@@ -36,6 +36,7 @@ import {
   ESP32_BOARD_DIMS,
   findNearestBreadboardSocket,
   findPinByLabel,
+  getComponentFootprintMm,
 } from '@/lib/esp32Pinout';
 import {
   areWireEndpointsEqual,
@@ -556,7 +557,8 @@ export default function Workbench3D({
 
     let activeDragBoardPose: BoardPose | null = null;
     let activeDragComp: PlacedComponent | null = null;
-    const compTopologyKey = (c: PlacedComponent) => `${c.id}|${c.type}|${c.color ?? ''}`;
+    const compTopologyKey = (c: PlacedComponent) =>
+      `${c.id}|${c.type}|${c.cadAssetId ?? ''}|${c.color ?? ''}`;
     const getEffectiveBoardPose = (): BoardPose =>
       activeDragBoardPose ?? liveStateRef.current.boardPose;
     const getEffectiveComponents = (): PlacedComponent[] => {
@@ -938,13 +940,13 @@ export default function Workbench3D({
     }
 
     function applyCompTransform(group: THREE.Object3D, comp: PlacedComponent, liftY = 0) {
-      const spec = COMPONENT_CATALOG[comp.type];
+      const fp = getComponentFootprintMm(comp);
       const rotX = getEffectiveRotXDeg(comp);
       const rotZ = getEffectiveRotZDeg(comp);
       const metrics = get3DRotatedBoxMetrics(
-        spec.footprintMm.width,
-        spec.footprintMm.height,
-        spec.footprintMm.length,
+        fp.width,
+        fp.height,
+        fp.length,
         rotX,
         comp.rotationDeg,
         rotZ,
@@ -1761,7 +1763,13 @@ export default function Workbench3D({
           applyCompTransform(existing.handle.group, comp, hoverLifts.get(comp.id) ?? 0);
           existing.handle.group.updateMatrix();
         } else {
-          const handle = buildComponentVisual(comp);
+          const handle = buildComponentVisual(comp, () => {
+            if (disposed) return;
+            const curSt = liveStateRef.current;
+            rebuildWiresOnly(curSt.boardPose, curSt.boardPresent, curSt.components, curSt.extraWires);
+            updateSelectionVisuals();
+            requestRender();
+          });
           applyCompTransform(handle.group, comp, 0);
           handle.group.updateMatrix();
           circuitRoot.add(handle.group);
@@ -3145,8 +3153,8 @@ export default function Workbench3D({
             hoveredIsEsp32 = false;
             hoveredSubpartId = null;
             hoveredCompSubpart = null;
-            const spec = COMPONENT_CATALOG[comp.type];
-            const effH = comp.standVertical ? spec.footprintMm.length : spec.footprintMm.height;
+            const fp = getComponentFootprintMm(comp);
+            const effH = comp.standVertical ? fp.length : fp.height;
             _tmpVecC.set(
               comp.xMm,
               circuitRoot.position.y + comp.yMm + Math.min(26, effH * 0.85) + 2.6,

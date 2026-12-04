@@ -34,6 +34,7 @@ import EnclosureCadPanel from './EnclosureCadPanel';
 import PinoutPanel from './PinoutPanel';
 import TemplateLibraryView from './TemplateLibraryView';
 import { COMPONENT_CATALOG } from '@/lib/esp32Pinout';
+import { getGlbAssetById } from '@/lib/glbCatalog';
 import {
   BuiltEnclosureGeometries,
   DEFAULT_ENCLOSURE_CONFIG,
@@ -663,6 +664,45 @@ export default function Esp32StudioApp() {
       rotZDeg: 0,
       pinMap,
       color: type === 'led' ? '#EF4444' : undefined,
+    };
+
+    const nextComps = [...components, newComp];
+    setComponents(nextComps);
+    setEnclosureConfig((prev) =>
+      clampEnclosureConfigToHardware(prev, boardPose, boardPresent, nextComps),
+    );
+    setSelection({ kind: 'comp', id: newComp.id });
+    triggerFocus({ kind: 'comp', id: newComp.id });
+  };
+
+  const handleAddCadAsset = (assetId: string) => {
+    const asset = getGlbAssetById(assetId);
+    if (!asset) return;
+    const spawn = findNonOverlappingSpawn(
+      'cad_glb',
+      boardPose,
+      boardPresent,
+      components,
+      enclosureActive ? enclosureConfig : null,
+      asset.id,
+    );
+
+    const sameCount = components.filter(
+      (c) => c.type === 'cad_glb' && c.cadAssetId === asset.id,
+    ).length;
+
+    const newComp: PlacedComponent = {
+      id: `glb-${asset.id}-${Date.now()}`,
+      type: 'cad_glb',
+      cadAssetId: asset.id,
+      label: `${asset.nameEn} #${sameCount + 1}`,
+      xMm: spawn.xMm,
+      zMm: spawn.zMm,
+      yMm: 0,
+      rotationDeg: 0,
+      rotXDeg: 0,
+      rotZDeg: 0,
+      pinMap: {},
     };
 
     const nextComps = [...components, newComp];
@@ -1628,6 +1668,7 @@ export default function Esp32StudioApp() {
                   onFocusSelected={() => triggerFocus(selection)}
                   onDeleteSelected={handleDeleteSelected}
                   onAddComponent={handleAddComponent}
+                  onAddCadAsset={handleAddCadAsset}
                   onUpdateComponent={handleUpdateComponent}
                   onRemoveComponent={handleRemoveComponent}
                   onDisconnectWire={handleDisconnectWire}

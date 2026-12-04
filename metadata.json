@@ -2,5 +2,7 @@
   "name": "ESP32 Studio & Case CAD",
   "description": "Interactive 3D ESP32 circuit simulator, firmware sandbox, and parametric 3D-printable enclosure designer with STL export.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

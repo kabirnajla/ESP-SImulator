@@ -12,8 +12,15 @@ export type ComponentType =
   | 'arduino_nano'
   | 'esp32_s3'
   | 'esp32_c3'
+  | 'esp32_c6'
+  | 'esp32_cam'
+  | 'esp8266_nodemcu'
+  | 'wemos_d1_mini'
+  | 'xiao_esp32c3'
+  | 'teensy_41'
   | 'stm32_bluepill'
   | 'microbit_v2'
+  | 'cad_glb'
   | 'breadboard'
   | 'led'
   | 'button'
@@ -107,6 +114,8 @@ export interface PlacedComponent {
   /** Map of component pin key -> ESP32 pin label (e.g. 'D4', '3V3', 'GND', 'GND_R') */
   pinMap: Record<string, string>;
   color?: string;
+  /** Asset ID in public/catalog.json when type === 'cad_glb' */
+  cadAssetId?: string;
 }
 
 export type WireEndpointRef =

@@ -7,7 +7,10 @@ import {
   ESP32_BOARD_DIMS,
   ESP32_PINS,
   findPinByLabel,
+  getComponentFootprintMm,
 } from './esp32Pinout';
+import { getGlbAssetById, getGlbPins } from './glbCatalog';
+import { instantiateGlbModel } from './glbLoader';
 import type { Esp32SubpartId } from './hardwareSnippets';
 import { BoardSubpartHandle, buildMcuBoardVisual, isMcuBoardType } from './boardModels';
 import { get3DRotatedBoxMetrics, getEffectiveRotXDeg, getEffectiveRotZDeg } from './layoutPhysics';
@@ -1256,9 +1259,118 @@ function buildInlineResistor(disposables: Array<{ dispose: () => void }>): THREE
   return g;
 }
 
-export function buildComponentVisual(comp: PlacedComponent): ComponentVisualHandle {
+export function buildComponentVisual(
+  comp: PlacedComponent,
+  onAsyncLoaded?: () => void,
+): ComponentVisualHandle {
   if (isMcuBoardType(comp.type)) {
     return buildMcuBoardVisual(comp);
+  }
+
+  if (comp.type === 'cad_glb') {
+    const group = new THREE.Group();
+    group.name = `COMP_${comp.id}`;
+    const disposables: Array<{ dispose: () => void }> = [];
+    const pinOffsets: Record<string, THREE.Vector3> = {};
+    const pinNormals: Record<string, THREE.Vector3> = {};
+    const asset = getGlbAssetById(comp.cadAssetId);
+    const fp = getComponentFootprintMm(comp);
+
+    // Immediate crisp placeholder box until Draco GLB resolves (also acts as SSR/Node test geometry)
+    const phGeo = new THREE.BoxGeometry(
+      Math.max(1.2, fp.width),
+      Math.max(0.8, fp.height),
+      Math.max(1.2, fp.length),
+    );
+    const phMat = new THREE.MeshStandardMaterial({
+      color: asset?.isBoard ? '#1e6b3a' : '#64748b',
+      roughness: 0.45,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const phMesh = new THREE.Mesh(phGeo, phMat);
+    phMesh.position.y = Math.max(0.8, fp.height) / 2;
+    phMesh.userData.compId = comp.id;
+    group.add(phMesh);
+    disposables.push(phGeo, phMat);
+
+    // Invisible minimum pick proxy so ultra-tiny 0201/0402 SMD parts stay easy to click & drag
+    if (fp.width < 6 || fp.length < 6 || fp.height < 3.5) {
+      const hitW = Math.max(6.5, fp.width + 1.2);
+      const hitH = Math.max(4.0, fp.height + 1.2);
+      const hitL = Math.max(6.5, fp.length + 1.2);
+      const hitGeo = new THREE.BoxGeometry(hitW, hitH, hitL);
+      const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+      const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+      hitMesh.position.y = hitH / 2;
+      hitMesh.userData.compId = comp.id;
+      group.add(hitMesh);
+      disposables.push(hitGeo, hitMat);
+    }
+
+    // Register clickable pin colliders for wiring
+    const glbPins = getGlbPins(comp.cadAssetId);
+    const pinHitGeo = new THREE.CylinderGeometry(1.05, 1.05, 4.4, 10);
+    const pinHitMat = new THREE.MeshBasicMaterial({ visible: false });
+    disposables.push(pinHitGeo, pinHitMat);
+    const pinColliderMeshes = new Map<string, THREE.Mesh>();
+
+    for (const p of glbPins) {
+      const pos = new THREE.Vector3(p.xMm, p.yMm, p.zMm);
+      pinOffsets[p.key] = pos;
+      pinNormals[p.key] = new THREE.Vector3(0, 1, 0);
+      const hit = new THREE.Mesh(pinHitGeo, pinHitMat);
+      hit.position.copy(pos);
+      hit.userData = {
+        compId: comp.id,
+        pinTarget: { kind: 'comp', compId: comp.id, pinKey: p.key },
+        pinLabel: p.label,
+      };
+      group.add(hit);
+      pinColliderMeshes.set(p.key, hit);
+    }
+
+    let disposed = false;
+    let glbInstanceDispose: (() => void) | null = null;
+
+    if (asset && typeof window !== 'undefined') {
+      instantiateGlbModel(asset.modelUrl, comp.id, { castShadow: true })
+        .then((inst) => {
+          if (disposed) {
+            inst.dispose();
+            return;
+          }
+          group.remove(phMesh);
+          group.add(inst.group);
+          glbInstanceDispose = inst.dispose;
+
+          // Refine pin anchor coordinates using exact GLB Pin_* marker nodes when available
+          for (const [markerName, markerPos] of Object.entries(inst.pinMarkerPositions)) {
+            if (pinOffsets[markerName]) {
+              pinOffsets[markerName].copy(markerPos);
+              const collider = pinColliderMeshes.get(markerName);
+              if (collider) collider.position.copy(markerPos);
+            }
+          }
+          onAsyncLoaded?.();
+        })
+        .catch(() => {
+          // Keep placeholder box if a model fails to load
+        });
+    }
+
+    return {
+      group,
+      pinOffsets,
+      pinNormals,
+      updateVisual: () => {},
+      dispose: () => {
+        disposed = true;
+        glbInstanceDispose?.();
+        disposables.forEach((d) => d.dispose());
+      },
+    };
   }
 
   const group = new THREE.Group();
@@ -4848,10 +4960,11 @@ export function buildCircuitWireObstacles(
   for (const c of components) {
     const spec = COMPONENT_CATALOG[c.type];
     if (!spec) continue;
+    const fp = getComponentFootprintMm(c);
     const m = get3DRotatedBoxMetrics(
-      spec.footprintMm.width,
-      spec.footprintMm.height,
-      spec.footprintMm.length,
+      fp.width,
+      fp.height,
+      fp.length,
       getEffectiveRotXDeg(c),
       c.rotationDeg,
       getEffectiveRotZDeg(c),
