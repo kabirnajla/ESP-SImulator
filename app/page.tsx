@@ -1,5 +1,5 @@
-import Esp32StudioApp from '@/components/Esp32StudioApp';
+import ClientAppLoader from '@/components/ClientAppLoader';
 
 export default function HomePage() {
-  return <Esp32StudioApp />;
+  return <ClientAppLoader />;
 }

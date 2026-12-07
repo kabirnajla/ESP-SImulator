@@ -1,4 +1,5 @@
 import {
+  ElectricalTelemetry,
   EnvironmentInputs,
   OledCommand,
   PinRuntimeState,
@@ -7,6 +8,7 @@ import {
   SimulationState,
   WireConnection,
 } from './types';
+import { evaluateHardwareBus } from './hardwareBus';
 import {
   getEffectiveRotXDeg,
   getEffectiveRotZDeg,
@@ -932,6 +934,7 @@ export interface SimulatorRuntime {
   serialLogs: SerialLogEntry[];
   serialCounter: number;
   serialBuffer: string;
+  serialInputQueue: string;
   buzzerFreq: number;
   buzzerUntilMs: number;
   waterLevelPct: number;
@@ -951,6 +954,8 @@ export interface SimulatorRuntime {
   boardPresent: boolean;
   netlist: CircuitNetlist;
   hardwareWarnings: string[];
+  burnedIds: Set<string>;
+  electrical?: ElectricalTelemetry;
   envInputs: EnvironmentInputs;
   // Networking & Multi-board simulation
   boardId: string;
@@ -1141,6 +1146,7 @@ export function createSimulatorRuntime(
     serialLogs: [],
     serialCounter: 1,
     serialBuffer: '',
+    serialInputQueue: '',
     buzzerFreq: 0,
     buzzerUntilMs: 0,
     waterLevelPct: envInputs.waterLevelPct ?? 25,
@@ -1160,6 +1166,7 @@ export function createSimulatorRuntime(
     boardPresent,
     netlist,
     hardwareWarnings: initialWarnings,
+    burnedIds: new Set<string>(),
     envInputs,
     boardId: options?.boardId ?? 'esp32',
     boardLabel: options?.boardLabel ?? 'ESP32 DevKit V1 (Main)',
@@ -1643,9 +1650,9 @@ function evalCall(
     return { __type: callee.replace('__ctor_', ''), args };
   }
 
-  // Serial
+  // Serial (TX + Two-Way RX)
   if (obj === 'Serial') {
-    if (callee === 'begin') return 0;
+    if (callee === 'begin' || callee === 'setTimeout' || callee === 'flush') return 0;
     if (callee === 'print') {
       runtime.serialBuffer += formatPrintCallArgs(args, argExprs);
       return 0;
@@ -1660,6 +1667,63 @@ function evalCall(
       });
       if (runtime.serialLogs.length > 80) runtime.serialLogs.shift();
       return 0;
+    }
+    if (callee === 'available') {
+      return runtime.serialInputQueue.length;
+    }
+    if (callee === 'peek') {
+      return runtime.serialInputQueue.length > 0 ? runtime.serialInputQueue.charCodeAt(0) : -1;
+    }
+    if (callee === 'read') {
+      if (runtime.serialInputQueue.length === 0) return -1;
+      const code = runtime.serialInputQueue.charCodeAt(0);
+      runtime.serialInputQueue = runtime.serialInputQueue.slice(1);
+      return code;
+    }
+    if (callee === 'readString') {
+      const out = runtime.serialInputQueue;
+      runtime.serialInputQueue = '';
+      return out;
+    }
+    if (callee === 'readStringUntil') {
+      const delimArg = args[0];
+      const delim =
+        typeof delimArg === 'number'
+          ? String.fromCharCode(delimArg)
+          : String(delimArg ?? '\n').charAt(0) || '\n';
+      const idx = runtime.serialInputQueue.indexOf(delim);
+      if (idx === -1) {
+        const out = runtime.serialInputQueue;
+        runtime.serialInputQueue = '';
+        return out;
+      }
+      const out = runtime.serialInputQueue.slice(0, idx);
+      runtime.serialInputQueue = runtime.serialInputQueue.slice(idx + 1);
+      return out;
+    }
+    if (callee === 'parseInt') {
+      const m = runtime.serialInputQueue.match(/^\s*([+-]?\d+)/);
+      if (!m) {
+        runtime.serialInputQueue = '';
+        return 0;
+      }
+      runtime.serialInputQueue = runtime.serialInputQueue.slice(m[0].length);
+      return parseInt(m[1], 10);
+    }
+    if (callee === 'parseFloat') {
+      const m = runtime.serialInputQueue.match(/^\s*([+-]?(?:\d+\.?\d*|\.\d+))/);
+      if (!m) {
+        runtime.serialInputQueue = '';
+        return 0;
+      }
+      runtime.serialInputQueue = runtime.serialInputQueue.slice(m[0].length);
+      return parseFloat(m[1]);
+    }
+    if (callee === 'write') {
+      const b = args[0];
+      const ch = typeof b === 'number' ? String.fromCharCode(b & 0xff) : String(b ?? '');
+      runtime.serialBuffer += ch;
+      return ch.length;
     }
   }
 
@@ -3161,7 +3225,9 @@ export function stepSimulation(
     return snapshotState(runtime);
   }
 
-  let opsBudget = 2500;
+  const childCount = runtime.boardRuntimes ? Object.keys(runtime.boardRuntimes).length : 0;
+  const totalBoards = 1 + childCount;
+  let opsBudget = totalBoards > 4 ? Math.max(450, Math.floor(4200 / totalBoards)) : 2500;
   let loopSpins = 0;
 
   while (opsBudget > 0 && runtime.elapsedMs >= runtime.waitUntilMs) {
@@ -3381,6 +3447,24 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
       };
     }
   }
+  if (runtime.boardId === 'esp32') {
+    const bus = evaluateHardwareBus({
+      boardPresent: runtime.boardPresent,
+      components: runtime.components,
+      extraWires: runtime.extraWires,
+      pins: runtime.pins,
+      envInputs: runtime.envInputs,
+      wireSdaPin: runtime.wireSdaPin,
+      wireSclPin: runtime.wireSclPin,
+      prevBurnedIds: runtime.burnedIds,
+      netlist: runtime.netlist,
+    });
+    for (const [id, st] of Object.entries(bus.electrical.components)) {
+      if (st.burned) runtime.burnedIds.add(id);
+    }
+    runtime.electrical = bus.electrical;
+  }
+
   return {
     running: runtime.phase !== 'error',
     elapsedMs: Math.round(runtime.elapsedMs),
@@ -3408,6 +3492,8 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
     boardStates,
     espNowPackets: [...runtime.espNowPacketsLog],
     currentLine: runtime.currentLine,
+    engineMode: 'cpp_interpret',
+    electrical: runtime.electrical,
     error: runtime.error,
     hardwareWarnings: [...runtime.hardwareWarnings],
   };

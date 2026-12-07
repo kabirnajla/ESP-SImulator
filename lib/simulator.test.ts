@@ -1805,7 +1805,9 @@ test('6 new real-world components build/simulate, all 8 templates are electrical
 
   const greenhousePreset = STARTER_PRESETS.find((p) => p.id === 'smart-greenhouse-irrigation');
   assert.ok(greenhousePreset, 'smart-greenhouse-irrigation must exist');
-  assert.equal(STARTER_PRESETS.length, 8, 'Expected 8 starter templates');
+  const pianoPreset = STARTER_PRESETS.find((p) => p.id === 'mini-piano-touch');
+  assert.ok(pianoPreset, 'mini-piano-touch must exist');
+  assert.equal(STARTER_PRESETS.length, 9, 'Expected 9 starter templates');
 
   // 4. Every single one of the 8 templates executes cleanly in simulatorEngine AND has zero wire-obstacle interior clipping
   for (const preset of STARTER_PRESETS) {
@@ -2514,8 +2516,8 @@ test('realism audit fixes: multi-board Wi-Fi/ESP-NOW, SD seek/persist, C++ int t
   const rtSdWrite = createSimulatorRuntime(sdWriteCode, [sdComp], defaultEnv);
   const stSdWrite = stepSimulation(rtSdWrite, 100, defaultEnv);
   assert.equal(stSdWrite.error, null);
-  assert.equal(stSdWrite.sdFiles['/a.txt'], 'DATA_A7\n');
-  assert.equal(stSdWrite.sdFiles['/b.txt'], 'JQ7\n');
+  assert.equal(stSdWrite.sdFiles?.['/a.txt'], 'DATA_A7\n');
+  assert.equal(stSdWrite.sdFiles?.['/b.txt'], 'JQ7\n');
 
   const sdReadCode = `
     #include <SD.h>
@@ -2648,8 +2650,8 @@ test('realism audit fixes: multi-board Wi-Fi/ESP-NOW, SD seek/persist, C++ int t
       color: '#f97316',
     },
   ];
-  const pinsOff = { 26: { gpio: 26, mode: 'OUTPUT' as const, digital: 0, pwmDuty: 0, toneFreq: 0 } };
-  const pinsOn = { 26: { gpio: 26, mode: 'OUTPUT' as const, digital: 1, pwmDuty: 0, toneFreq: 0 } };
+  const pinsOff = { 26: { gpio: 26, mode: 'OUTPUT' as const, digital: 0 as const, pwmDuty: 0, toneFreq: 0 } };
+  const pinsOn = { 26: { gpio: 26, mode: 'OUTPUT' as const, digital: 1 as const, pwmDuty: 0, toneFreq: 0 } };
   const netRelay = buildCircuitNetlist(true, [relayComp, noLed, ncLed], relayWires);
   assert.equal(evaluateRelaySwitchedPower(netRelay, pinsOff, 'led-no', 'anode').energized, false);
   assert.equal(evaluateRelaySwitchedPower(netRelay, pinsOff, 'led-nc', 'anode').energized, true);
@@ -2961,8 +2963,8 @@ test('FIX-01..FIX-16: Wire I2C, uint8 wrap, pulseIn timeout, WiFi AP/scan/config
     void loop() { delay(300); }
   `;
   const stSdSrv = stepSimulation(createSimulatorRuntime(sdSrvCode, [sdComp2, srvComp2], baseEnv), 60, baseEnv);
-  assert.equal(stSdSrv.sdFiles['/b.txt'], 'HI');
-  assert.equal(stSdSrv.sdFiles['/a.txt'], undefined);
+  assert.equal(stSdSrv.sdFiles?.['/b.txt'], 'HI');
+  assert.equal(stSdSrv.sdFiles?.['/a.txt'], undefined);
   assert.equal(stSdSrv.serialLogs[0]?.text, '1,0|1,2000,1,0');
 
   // FIX-11 Cross-board wired GPIO digitalRead requires common GND + GPIO wire

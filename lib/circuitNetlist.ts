@@ -801,6 +801,85 @@ export function buildCircuitNetlist(
   };
 }
 
+export interface CircuitNetlistCache {
+  get: (
+    boardPresent: boolean,
+    components: PlacedComponent[],
+    extraWires: WireConnection[],
+  ) => CircuitNetlist;
+  invalidate: () => void;
+}
+
+/**
+ * Computes a deterministic structural signature for netlist topology so repeated
+ * 60Hz ticks reuse the exact same CircuitNetlist unless wiring/components changed.
+ */
+export function computeNetlistTopologySignature(
+  boardPresent: boolean,
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+): string {
+  let sig = boardPresent ? '1|' : '0|';
+  for (let i = 0; i < components.length; i++) {
+    const c = components[i];
+    sig += `${c.id}:${c.type}:${c.cadAssetId ?? ''}:${c.resistanceOhm ?? ''}:{`;
+    const entries = Object.entries(c.pinMap);
+    for (let j = 0; j < entries.length; j++) {
+      sig += `${entries[j][0]}=${entries[j][1] ?? ''},`;
+    }
+    sig += '};';
+  }
+  sig += '|';
+  for (let i = 0; i < extraWires.length; i++) {
+    const w = extraWires[i];
+    const f = w.from.kind === 'esp32' ? `E:${w.from.pinLabel}` : `C:${w.from.compId}:${w.from.pinKey}`;
+    const t = w.to.kind === 'esp32' ? `E:${w.to.pinLabel}` : `C:${w.to.compId}:${w.to.pinKey}`;
+    sig += `${w.id}:${f}->${t};`;
+  }
+  return sig;
+}
+
+export function createNetlistCache(): CircuitNetlistCache {
+  let cachedBp: boolean | null = null;
+  let cachedComps: PlacedComponent[] | null = null;
+  let cachedWires: WireConnection[] | null = null;
+  let cachedSig = '';
+  let cachedNetlist: CircuitNetlist | null = null;
+
+  return {
+    get(boardPresent, components, extraWires = []) {
+      if (
+        cachedNetlist &&
+        cachedBp === boardPresent &&
+        cachedComps === components &&
+        cachedWires === extraWires
+      ) {
+        return cachedNetlist;
+      }
+      const nextSig = computeNetlistTopologySignature(boardPresent, components, extraWires);
+      if (cachedNetlist && nextSig === cachedSig) {
+        cachedBp = boardPresent;
+        cachedComps = components;
+        cachedWires = extraWires;
+        return cachedNetlist;
+      }
+      cachedBp = boardPresent;
+      cachedComps = components;
+      cachedWires = extraWires;
+      cachedSig = nextSig;
+      cachedNetlist = buildCircuitNetlist(boardPresent, components, extraWires);
+      return cachedNetlist;
+    },
+    invalidate() {
+      cachedBp = null;
+      cachedComps = null;
+      cachedWires = null;
+      cachedSig = '';
+      cachedNetlist = null;
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Netlist Query Helpers (Consumed by Simulator, 3D Stage, and Pinout/Schematic)
 // ---------------------------------------------------------------------------

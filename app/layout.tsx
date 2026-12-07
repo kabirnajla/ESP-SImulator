@@ -24,10 +24,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="th">
       <body
         suppressHydrationWarning
-        className="bg-[#FAF8F3] text-[#1C1917] antialiased selection:bg-orange-200 selection:text-orange-950"
+        className="bg-[#F2E8DA] text-[#1C1917] antialiased selection:bg-orange-200 selection:text-orange-950"
       >
         {children}
       </body>
     </html>
   );
 }
+

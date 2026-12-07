@@ -198,11 +198,11 @@ export default function TemplateLibraryView({
   return (
     <section
       aria-label={t.templatesTitle}
-      className="flex-1 overflow-y-auto bg-[#FAF8F3] px-5 lg:px-8 py-6"
+      className="flex-1 overflow-y-auto bg-[#F2E8DA] px-5 lg:px-8 py-6"
     >
       <div className="max-w-6xl mx-auto space-y-6">
         {/* Header Bar */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E5E0D5] pb-5">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#D6C6AF] pb-5">
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#EA580C]">
               <Layers className="w-4 h-4" />
@@ -221,7 +221,7 @@ export default function TemplateLibraryView({
               type="button"
               data-testid="template-blank-btn"
               onClick={() => onCreateFromTemplate('__blank__')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-dashed border-[#D6D0C4] bg-white hover:border-[#EA580C] text-xs font-semibold text-stone-900 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-dashed border-[#CDBEAA] bg-[#FAF3E6] hover:border-[#EA580C] text-xs font-semibold text-stone-900 cursor-pointer transition-colors"
             >
               <Cpu className="w-3.5 h-3.5 text-[#EA580C]" />
               <span>{t.blankWorkbenchBtn}</span>
@@ -229,7 +229,7 @@ export default function TemplateLibraryView({
             <button
               type="button"
               onClick={onBackToSimulator}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D6D0C4] bg-[#F5F2EA] hover:bg-white text-xs font-semibold text-stone-800 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#CDBEAA] bg-[#EAE0D0] hover:bg-[#FAF3E6] text-xs font-semibold text-stone-800 cursor-pointer transition-colors"
             >
               <span>
                 {lang === 'th'
@@ -270,11 +270,11 @@ export default function TemplateLibraryView({
               <article
                 key={preset.id}
                 data-testid={`template-card-${preset.id}`}
-                className="flex flex-col justify-between rounded-xl border border-[#D6D0C4] bg-white overflow-hidden shadow-sm hover:border-[#EA580C]/70 transition-colors"
+                className="flex flex-col justify-between rounded-xl border border-[#CDBEAA] bg-[#FAF3E6] overflow-hidden shadow-sm hover:border-[#EA580C]/70 transition-colors"
               >
                 <div>
                   {/* Visual 3D Circuit Preview / Scaled CAD Schematic */}
-                  <div className="relative h-52 w-full bg-[#EFE7D8] border-b border-[#E5E0D5] drafting-grid flex items-center justify-center p-1.5 overflow-hidden">
+                  <div className="relative h-52 w-full bg-[#EAE0D0] border-b border-[#D6C6AF] drafting-grid flex items-center justify-center p-1.5 overflow-hidden">
                     {previewUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
@@ -286,7 +286,7 @@ export default function TemplateLibraryView({
                     ) : (
                       <TemplateSchematicFallback preset={preset} />
                     )}
-                    <span className="absolute bottom-2 right-2 text-[10px] font-mono font-semibold text-stone-700 bg-white/90 px-1.5 py-0.5 border border-[#D6D0C4]">
+                    <span className="absolute bottom-2 right-2 text-[10px] font-mono font-semibold text-stone-800 bg-[#FAF3E6]/95 px-1.5 py-0.5 border border-[#CDBEAA]">
                       {caseLabel}
                     </span>
                   </div>
@@ -305,14 +305,14 @@ export default function TemplateLibraryView({
                       {lang === 'th' ? preset.descTh : preset.descEn}
                     </p>
 
-                    <p className="text-[11px] text-stone-500 leading-snug border-t border-[#F0ECE2] pt-2">
+                    <p className="text-[11px] text-stone-500 leading-snug border-t border-[#E2D4C0] pt-2">
                       {partNames}
                     </p>
                   </div>
                 </div>
 
                 {/* Two Explicit Actions: Replace/Create vs Merge/Add */}
-                <div className="px-4 pb-4 pt-2 border-t border-[#EFECE3] flex flex-col gap-2">
+                <div className="px-4 pb-4 pt-2 border-t border-[#E2D4C0] flex flex-col gap-2">
                   <button
                     type="button"
                     data-testid={`create-template-${preset.id}`}
@@ -326,7 +326,7 @@ export default function TemplateLibraryView({
                     type="button"
                     data-testid={`add-template-${preset.id}`}
                     onClick={() => onAddToSimulator(preset.id)}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-[#F5F2EA] hover:border-[#EA580C] text-stone-800 text-xs font-semibold cursor-pointer transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] hover:border-[#EA580C] text-stone-800 text-xs font-semibold cursor-pointer transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5 text-[#EA580C]" />
                     <span>{t.addToCurrentSim}</span>

@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { COMPONENT_CATALOG } from './esp32Pinout';
 import { getMcuBoardPinout } from './boardPinouts';
+import {
+  getSharedBoxGeometry,
+  getSharedCanvasTexture,
+  getSharedCylGeometry,
+  isSharedAsset,
+} from './modelAssetCache';
 import { ComponentType, PlacedComponent } from './types';
 
 export interface BoardSubpartHandle {
@@ -11,11 +17,19 @@ export interface BoardSubpartHandle {
   anchorHeight: number;
 }
 
+export interface BoardButtonPlungerHandle {
+  id: string;
+  mesh: THREE.Mesh;
+  restY: number;
+  travel: number;
+}
+
 export interface BoardVisualResult {
   group: THREE.Group;
   pinOffsets: Record<string, THREE.Vector3>;
   pinNormals?: Record<string, THREE.Vector3>;
   subparts: Record<string, BoardSubpartHandle>;
+  buttonPlungers?: BoardButtonPlungerHandle[];
   updateVisual: (params: { digitalVal?: number; pwmDuty?: number }) => void;
   tickVisual?: (dt: number, elapsedSec: number) => void;
   setPumpTarget?: (targetInCompLocal: THREE.Vector3 | null, waterSurfaceLocalY?: number) => void;
@@ -111,7 +125,11 @@ function makeBoardTex(
   h: number,
   draw: (ctx: CanvasRenderingContext2D, cw: number, ch: number) => void,
   disposables: Array<{ dispose: () => void }>,
+  cacheKey?: string,
 ): THREE.Texture {
+  if (cacheKey) {
+    return getSharedCanvasTexture(cacheKey, w, h, 8, draw);
+  }
   if (typeof document === 'undefined') {
     const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
     tex.needsUpdate = true;
@@ -146,16 +164,15 @@ function makeBox(
   x: number,
   yBottom: number,
   z: number,
-  disposables: Array<{ dispose: () => void }>,
+  _disposables: Array<{ dispose: () => void }>,
   rotY = 0,
 ): THREE.Mesh {
-  const geo = new THREE.BoxGeometry(w, h, d);
+  const geo = getSharedBoxGeometry(w, h, d);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(x, yBottom + h / 2, z);
   mesh.rotation.y = rotY;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
-  disposables.push(geo);
   return mesh;
 }
 
@@ -168,14 +185,13 @@ function makeCyl(
   x: number,
   yBottom: number,
   z: number,
-  disposables: Array<{ dispose: () => void }>,
+  _disposables: Array<{ dispose: () => void }>,
 ): THREE.Mesh {
-  const geo = new THREE.CylinderGeometry(rTop, rBot, h, seg);
+  const geo = getSharedCylGeometry(rTop, rBot, h, seg);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(x, yBottom + h / 2, z);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
-  disposables.push(geo);
   return mesh;
 }
 
@@ -211,6 +227,71 @@ interface ShadowFootprintSpec {
 // ESP32-Grade Detailed Composite Builder for All 11 MCU & SBC Boards
 // ---------------------------------------------------------------------------
 
+// Persistent shared PBR material & hit collider pool across all MCU board instances
+let sharedBoardPalette: ReturnType<typeof createSharedBoardPalette> | null = null;
+function createSharedBoardPalette() {
+  return {
+    matBlackPlastic: new THREE.MeshStandardMaterial({ color: '#1b1f27', roughness: 0.56, metalness: 0.06 }),
+    matHole: new THREE.MeshStandardMaterial({ color: '#090b10', roughness: 0.92, metalness: 0.02 }),
+    matChip: new THREE.MeshStandardMaterial({ color: '#21252f', roughness: 0.42, metalness: 0.14 }),
+    matSilver: new THREE.MeshStandardMaterial({ color: '#d0d6df', roughness: 0.24, metalness: 0.88 }),
+    matBrushed: new THREE.MeshStandardMaterial({ color: '#c4cbd6', roughness: 0.30, metalness: 0.82 }),
+    matPinSilver: new THREE.MeshStandardMaterial({ color: '#dadfe6', roughness: 0.22, metalness: 0.90 }),
+    matGold: new THREE.MeshStandardMaterial({ color: '#dfb147', roughness: 0.24, metalness: 0.88 }),
+    matUsbBlue: new THREE.MeshStandardMaterial({ color: '#1d6ce0', roughness: 0.38, metalness: 0.06 }),
+    matWhitePlastic: new THREE.MeshStandardMaterial({ color: '#eeebe2', roughness: 0.48, metalness: 0.04 }),
+    matBtnBody: new THREE.MeshStandardMaterial({ color: '#2d323e', roughness: 0.52, metalness: 0.1 }),
+    matYellow: new THREE.MeshStandardMaterial({ color: '#f5b800', roughness: 0.42, metalness: 0.06 }),
+    matRedCeramic: new THREE.MeshStandardMaterial({ color: '#c4322a', roughness: 0.40, metalness: 0.1 }),
+    matResBody: new THREE.MeshStandardMaterial({ color: '#1b1e28', roughness: 0.50, metalness: 0.08 }),
+    matCapTan: new THREE.MeshStandardMaterial({ color: '#a87d4b', roughness: 0.36, metalness: 0.12 }),
+    matFerrite: new THREE.MeshStandardMaterial({ color: '#2c303a', roughness: 0.58, metalness: 0.18 }),
+    matStripe: new THREE.MeshStandardMaterial({ color: '#d7dbe4', roughness: 0.35, metalness: 0.45 }),
+    matLedBase: new THREE.MeshStandardMaterial({ color: '#e5e0d4', roughness: 0.45, metalness: 0.04 }),
+    matPolyfuse: new THREE.MeshStandardMaterial({ color: '#c29c2c', roughness: 0.34, metalness: 0.62 }),
+    matLedGreen: new THREE.MeshStandardMaterial({
+      color: '#22c55e',
+      emissive: '#22c55e',
+      emissiveIntensity: 1.45,
+      roughness: 0.22,
+    }),
+    matLedRed: new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      emissive: '#ef4444',
+      emissiveIntensity: 1.45,
+      roughness: 0.22,
+    }),
+    matLedAmber: new THREE.MeshStandardMaterial({
+      color: '#f59e0b',
+      emissive: '#f59e0b',
+      emissiveIntensity: 1.15,
+      roughness: 0.22,
+    }),
+    matLedBlue: new THREE.MeshStandardMaterial({
+      color: '#3b82f6',
+      emissive: '#3b82f6',
+      emissiveIntensity: 1.5,
+      roughness: 0.22,
+    }),
+    matLedPurple: new THREE.MeshStandardMaterial({
+      color: '#a855f7',
+      emissive: '#a855f7',
+      emissiveIntensity: 1.75,
+      roughness: 0.2,
+    }),
+    matHit: new THREE.MeshBasicMaterial({ visible: false }),
+    // Tight non-overlapping pin colliders (< 2.54mm pitch diameter) so every adjacent pin is individually clickable
+    hitMalePinGeo: new THREE.CylinderGeometry(1.12, 1.12, 6.4, 10),
+    hitFemaleSockGeo: new THREE.CylinderGeometry(1.16, 1.16, 3.8, 10),
+    hitRingGeo: new THREE.CylinderGeometry(1.75, 1.75, 2.6, 12),
+    hitEdgePinGeo: new THREE.BoxGeometry(1.06, 2.6, 2.4),
+  };
+}
+function getSharedBoardPalette() {
+  if (!sharedBoardPalette) sharedBoardPalette = createSharedBoardPalette();
+  return sharedBoardPalette;
+}
+
 export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
   const group = new THREE.Group();
   group.name = `COMP_${comp.id}`;
@@ -218,70 +299,15 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
   const pinOffsets: Record<string, THREE.Vector3> = {};
   const pinNormals: Record<string, THREE.Vector3> = {};
   const subparts: Record<string, BoardSubpartHandle> = {};
+  const buttonPlungers: BoardButtonPlungerHandle[] = [];
 
-  // Shared high-contrast PBR material palette (matching ESP32 DevKit V1)
-  const matBlackPlastic = new THREE.MeshStandardMaterial({ color: '#1b1f27', roughness: 0.56, metalness: 0.06 });
-  const matHole = new THREE.MeshStandardMaterial({ color: '#090b10', roughness: 0.92, metalness: 0.02 });
-  const matChip = new THREE.MeshStandardMaterial({ color: '#21252f', roughness: 0.42, metalness: 0.14 });
-  const matSilver = new THREE.MeshStandardMaterial({ color: '#d0d6df', roughness: 0.24, metalness: 0.88 });
-  const matBrushed = new THREE.MeshStandardMaterial({ color: '#c4cbd6', roughness: 0.30, metalness: 0.82 });
-  const matPinSilver = new THREE.MeshStandardMaterial({ color: '#dadfe6', roughness: 0.22, metalness: 0.90 });
-  const matGold = new THREE.MeshStandardMaterial({ color: '#dfb147', roughness: 0.24, metalness: 0.88 });
-  const matUsbBlue = new THREE.MeshStandardMaterial({ color: '#1d6ce0', roughness: 0.38, metalness: 0.06 });
-  const matWhitePlastic = new THREE.MeshStandardMaterial({ color: '#eeebe2', roughness: 0.48, metalness: 0.04 });
-  const matBtnBody = new THREE.MeshStandardMaterial({ color: '#2d323e', roughness: 0.52, metalness: 0.1 });
-  const matYellow = new THREE.MeshStandardMaterial({ color: '#f5b800', roughness: 0.42, metalness: 0.06 });
-  const matRedCeramic = new THREE.MeshStandardMaterial({ color: '#c4322a', roughness: 0.40, metalness: 0.1 });
-  const matResBody = new THREE.MeshStandardMaterial({ color: '#1b1e28', roughness: 0.50, metalness: 0.08 });
-  const matCapTan = new THREE.MeshStandardMaterial({ color: '#a87d4b', roughness: 0.36, metalness: 0.12 });
-  const matFerrite = new THREE.MeshStandardMaterial({ color: '#2c303a', roughness: 0.58, metalness: 0.18 });
-  const matStripe = new THREE.MeshStandardMaterial({ color: '#d7dbe4', roughness: 0.35, metalness: 0.45 });
-  const matLedBase = new THREE.MeshStandardMaterial({ color: '#e5e0d4', roughness: 0.45, metalness: 0.04 });
-  const matPolyfuse = new THREE.MeshStandardMaterial({ color: '#c29c2c', roughness: 0.34, metalness: 0.62 });
-  const matLedGreen = new THREE.MeshStandardMaterial({
-    color: '#22c55e',
-    emissive: '#22c55e',
-    emissiveIntensity: 1.45,
-    roughness: 0.22,
-  });
-  const matLedRed = new THREE.MeshStandardMaterial({
-    color: '#ef4444',
-    emissive: '#ef4444',
-    emissiveIntensity: 1.45,
-    roughness: 0.22,
-  });
-  const matLedAmber = new THREE.MeshStandardMaterial({
-    color: '#f59e0b',
-    emissive: '#f59e0b',
-    emissiveIntensity: 1.15,
-    roughness: 0.22,
-  });
-  const matLedBlue = new THREE.MeshStandardMaterial({
-    color: '#3b82f6',
-    emissive: '#3b82f6',
-    emissiveIntensity: 1.5,
-    roughness: 0.22,
-  });
-  const matLedPurple = new THREE.MeshStandardMaterial({
-    color: '#a855f7',
-    emissive: '#a855f7',
-    emissiveIntensity: 1.75,
-    roughness: 0.2,
-  });
-  const matHit = new THREE.MeshBasicMaterial({ visible: false });
-  // Tight non-overlapping pin colliders (< 2.54mm pitch diameter) so every adjacent pin is individually clickable
-  const hitMalePinGeo = new THREE.CylinderGeometry(1.12, 1.12, 6.4, 10);
-  const hitFemaleSockGeo = new THREE.CylinderGeometry(1.16, 1.16, 3.8, 10);
-  const hitRingGeo = new THREE.CylinderGeometry(1.75, 1.75, 2.6, 12);
-  const hitEdgePinGeo = new THREE.BoxGeometry(1.42, 2.6, 2.2);
-
-  disposables.push(
+  const {
     matBlackPlastic, matHole, matChip, matSilver, matBrushed, matPinSilver, matGold,
     matUsbBlue, matWhitePlastic, matBtnBody, matYellow, matRedCeramic, matResBody,
     matCapTan, matFerrite, matStripe, matLedBase, matPolyfuse,
     matLedGreen, matLedRed, matLedAmber, matLedBlue, matLedPurple,
     matHit, hitMalePinGeo, hitFemaleSockGeo, hitRingGeo, hitEdgePinGeo,
-  );
+  } = getSharedBoardPalette();
 
   const pcbT = 1.6;
   const spec = COMPONENT_CATALOG[comp.type];
@@ -367,7 +393,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
           p.key,
           p.xMm,
           p.yMm + 0.08,
-          Math.max(p.zMm, 20.1),
+          Math.max(p.zMm, 20.3),
           'edge',
           edgeNormal,
           new THREE.Vector3(p.xMm, p.yMm + 0.65, p.zMm),
@@ -397,12 +423,31 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     }
     subGroup.userData.compId = comp.id;
     subGroup.userData.compSubpartKey = key;
+    let hasPlunger = false;
     subGroup.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         child.userData.compId = comp.id;
         child.userData.compSubpartKey = key;
+        if (child.userData.isTactilePlunger) {
+          hasPlunger = true;
+          const btnId = `${comp.id}:${key}`;
+          buttonPlungers.push({
+            id: btnId,
+            mesh: child as THREE.Mesh,
+            restY: typeof child.userData.plungerRestY === 'number' ? child.userData.plungerRestY : child.position.y,
+            travel: typeof child.userData.plungerTravel === 'number' ? child.userData.plungerTravel : 0.42,
+          });
+        }
       }
     });
+    if (hasPlunger) {
+      const btnId = `${comp.id}:${key}`;
+      subGroup.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh && (child as THREE.Mesh).material !== matHit) {
+          child.userData.interactiveBoardBtnId = btnId;
+        }
+      });
+    }
     group.add(subGroup);
     subparts[key] = {
       key,
@@ -643,7 +688,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         ctx.font = `600 ${Math.max(9, Math.min(15, 1.15 * pxPerMm))}px monospace`;
         ctx.fillText(subText, tx(tX), ty(tZ + 2.4));
       }
-    }, disposables);
+    }, disposables, `board_pcb:${comp.type}:${cw}x${ch}`);
 
     const matTop = new THREE.MeshStandardMaterial({
       color: tex ? '#ffffff' : baseColor,
@@ -831,7 +876,10 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     const g = new THREE.Group();
     const b1 = makeBox(4.2 * scale, 1.15 * scale, 3.4 * scale, matBtnBody, 0, 0, 0, disposables);
     const b2 = makeBox(3.9 * scale, 0.14 * scale, 3.1 * scale, matSilver, 0, 1.15 * scale, 0, disposables);
-    const cap = makeCyl(0.95 * scale, 1.0 * scale, 0.7 * scale, 14, capMat, 0, 1.28 * scale, 0, disposables);
+    const cap = makeCyl(0.95 * scale, 1.0 * scale, 0.72 * scale, 14, capMat, 0, 1.28 * scale, 0, disposables);
+    cap.userData.isTactilePlunger = true;
+    cap.userData.plungerRestY = cap.position.y;
+    cap.userData.plungerTravel = 0.42 * scale;
     g.add(b1, b2, cap);
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
@@ -854,9 +902,15 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
 
   const buildSot23 = (): THREE.Group => {
     const g = new THREE.Group();
-    g.add(makeBox(2.9, 1.0, 1.4, matChip, 0, 0.12, 0, disposables));
-    for (const [lx, lz] of [[-0.95, 0.98], [0.95, 0.98], [0, -0.98]]) {
-      g.add(makeBox(0.42, 0.18, 0.68, matPinSilver, lx, 0, lz, disposables));
+    g.add(makeBox(2.9, 1.0, 1.4, matChip, 0, 0.22, 0, disposables));
+    for (const [lx, lz, side] of [
+      [-0.95, 1.02, 1],
+      [0.95, 1.02, 1],
+      [0, -1.02, -1],
+    ] as const) {
+      g.add(makeBox(0.45, 0.14, 0.62, matPinSilver, lx, 0.04, lz, disposables));
+      g.add(makeBox(0.42, 0.42, 0.22, matPinSilver, lx, 0.16, lz - side * 0.28, disposables));
+      g.add(makeBox(0.62, 0.06, 0.8, matGold, lx, 0, lz + side * 0.06, disposables));
     }
     return g;
   };
@@ -901,7 +955,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         ctx.font = '600 22px monospace';
         ctx.fillText(subLabel, cw / 2, ch * 0.68);
       }
-    }, disposables);
+    }, disposables, `ic_top:${label}:${subLabel ?? ''}:${metallicTop ? 'm' : 'p'}`);
 
     const sideMat = metallicTop ? matBrushed : matChip;
     const topMat = new THREE.MeshStandardMaterial({
@@ -964,7 +1018,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       ctx.fillStyle = '#94a3b8';
       ctx.font = '600 20px monospace';
       ctx.fillText('ATMEL · AVR 16MHz', cw * 0.53, ch * 0.74);
-    }, disposables);
+    }, disposables, `dip28_top:${label}`);
     const topMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: topTex ?? undefined, roughness: 0.45, metalness: 0.1 });
     disposables.push(topMat);
     const ic = makeBox(34.2, 2.8, 7.2, [matChip, matChip, topMat, matChip, matChip, matChip], 0, 2.8, 0, disposables);
@@ -1022,7 +1076,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       ctx.fillText(sub, cw / 2, 330);
       ctx.font = '600 24px monospace';
       ctx.fillText('FCC · CE · 2.4/5GHz', cw / 2, 420);
-    }, disposables);
+    }, disposables, `rf_shield:${title}:${sub}`);
     const topMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: tex ?? undefined, roughness: 0.28, metalness: 0.8 });
     disposables.push(topMat);
     g.add(makeBox(w, h, d, [matBrushed, matBrushed, topMat, matBrushed, matBrushed, matBrushed], 0, 0, 0, disposables));
@@ -1047,7 +1101,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       ctx.moveTo(86, 42);
       ctx.lineTo(42, 86);
       ctx.stroke();
-    }, disposables);
+    }, disposables, 'elec_cap_top');
     const topMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: topTex ?? undefined, roughness: 0.25, metalness: 0.85 });
     disposables.push(topMat);
     const cyl = makeCyl(r, r, h, 18, [matSilver, topMat, matSilver], 0, 0.55, 0, disposables);
@@ -1066,7 +1120,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(freqText, cw / 2, ch / 2);
-    }, disposables);
+    }, disposables, `xtal_can:${freqText}`);
     const topMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: topTex ?? undefined, roughness: 0.24, metalness: 0.88 });
     disposables.push(topMat);
     const can = makeBox(w, h, d, [matSilver, matSilver, topMat, matSilver, matSilver, matSilver], 0, 0.45, 0, disposables);
@@ -1096,7 +1150,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(label, 64, 64);
-    }, disposables);
+    }, disposables, `ind_top:${label}`);
     const topMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: tex ?? undefined, roughness: 0.52, metalness: 0.2 });
     disposables.push(topMat);
     g.add(makeBox(size, h, size, [matFerrite, matFerrite, topMat, matFerrite, matFerrite, matFerrite], 0, 0, 0, disposables));
@@ -2053,7 +2107,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
           ctx.lineTo(cx, up ? 24 : 98);
         }
         ctx.stroke();
-      }, disposables);
+      }, disposables, 'esp32_s3_wroom_mod');
       const modTopMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: modTex ?? undefined, roughness: 0.44, metalness: 0.14 });
       disposables.push(modTopMat);
       s3Mod.add(makeBox(18.0, 0.8, 25.5, [matChip, matChip, modTopMat, matChip, matChip, matChip], 0, 0, 0, disposables));
@@ -2354,13 +2408,13 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       edgeGroup.add(makeBox(49.0, 0.12, 6.2, matBlackPlastic, 0, 0.02, 0, disposables));
       const ringXs = [-19.5, -9.8, 0, 9.8, 19.5];
       const ringShape = new THREE.Shape();
-      ringShape.absarc(0, 0, 3.65, 0, Math.PI * 2, false);
+      ringShape.absarc(0, 0, 2.88, 0, Math.PI * 2, false);
       const ringHolePath = new THREE.Path();
-      ringHolePath.absarc(0, 0, 2.05, 0, Math.PI * 2, true);
+      ringHolePath.absarc(0, 0, 1.95, 0, Math.PI * 2, true);
       ringShape.holes.push(ringHolePath);
       const ringCollarGeo = new THREE.ExtrudeGeometry(ringShape, { depth: 0.32, bevelEnabled: false, curveSegments: 22 });
       ringCollarGeo.rotateX(-Math.PI / 2);
-      const holeGeo = new THREE.CylinderGeometry(2.0, 2.0, pcbT + 0.24, 16);
+      const holeGeo = new THREE.CylinderGeometry(1.9, 1.9, pcbT + 0.24, 16);
       disposables.push(ringCollarGeo, holeGeo);
 
       const ringsInst = new THREE.InstancedMesh(ringCollarGeo, matGold, ringXs.length);
@@ -2385,24 +2439,17 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
         (ep) => ep.key !== 'p0' && ep.key !== 'p1' && ep.key !== 'p2' && ep.key !== '3v' && ep.key !== 'gnd',
       );
       if (smallEdgePins.length > 0) {
-        const fingerGeo = new THREE.BoxGeometry(1.22, 0.24, 2.15);
-        const gapGeo = new THREE.BoxGeometry(0.28, 0.16, 2.2);
+        const fingerGeo = new THREE.BoxGeometry(0.94, 0.24, 3.2);
         const fingerInst = new THREE.InstancedMesh(fingerGeo, matGold, smallEdgePins.length);
-        const gapInst = new THREE.InstancedMesh(gapGeo, matHole, smallEdgePins.length);
         smallEdgePins.forEach((ep, idx) => {
-          edgeDummy.position.set(ep.xMm, 0.14, ep.zMm - 17.2);
+          edgeDummy.position.set(ep.xMm, 0.14, 19.3 - 17.2);
           edgeDummy.updateMatrix();
           fingerInst.setMatrixAt(idx, edgeDummy.matrix);
-          edgeDummy.position.set(ep.xMm - 0.75, 0.06, ep.zMm - 17.2);
-          edgeDummy.updateMatrix();
-          gapInst.setMatrixAt(idx, edgeDummy.matrix);
         });
         fingerInst.instanceMatrix.needsUpdate = true;
         fingerInst.computeBoundingSphere();
-        gapInst.instanceMatrix.needsUpdate = true;
-        gapInst.computeBoundingSphere();
-        edgeGroup.add(fingerInst, gapInst);
-        disposables.push(fingerGeo, gapGeo);
+        edgeGroup.add(fingerInst);
+        disposables.push(fingerGeo);
       }
       registerSubpart('edge_gold', edgeGroup, 0, 17.2, 2.2);
       registerMicrobitPins();
@@ -2635,7 +2682,7 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       registerSubpart('ldo_reg', buildIcPackage({ w: 3.0, h: 0.9, d: 2.6, label: '2.8V' }), 6.6, 4.2, 1.8);
       registerSubpart('flash_qspi', buildIcPackage({ w: 4.0, h: 0.85, d: 3.4, label: 'PSRAM' }), -6.6, 2.0, 1.8);
       registerSubpart('xtal_40mhz', buildSmdCrystal(3.2, 0.85, 2.5), -6.4, -4.5, 1.8);
-      registerSubpart('q1_auto', buildSmd0603('res', matBlackPlastic), -6.4, 10.6, 1.7, 0, [2.1, 0.9, 1.3]);
+      registerSubpart('q1_auto', buildSot23(), -6.4, 10.6, 1.7, 0, [3.0, 1.15, 2.2]);
       registerSubpart('led_pwr', buildSmd0603('led', matLedRed), 6.4, -13.2, 1.7, 0, [1.9, 0.9, 1.1]);
       registerSubpart('btn_rst', buildTactileBtn(matWhitePlastic, 0.78), 6.2, -16.5, 2.0);
       placeSmdBank([
@@ -2688,8 +2735,8 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       registerSubpart('esp12e_module', buildRfShield(15.6, 2.8, 16.2, 'ESP-12E', 'Wi-Fi'), 0, -10.0, 3.6);
       registerSubpart('cp2102_bridge', buildIcPackage({ w: 5.0, h: 0.95, d: 5.0, label: 'CP2102' }), 0, 11.2, 1.8);
       registerSubpart('ams1117_reg', buildIcPackage({ w: 6.0, h: 1.5, d: 3.5, label: '1117' }), -5.8, 11.2, 2.2);
-      registerSubpart('q1_auto', buildSmd0603('res', matBlackPlastic), -4.5, 16.2, 1.7, 0, [2.1, 0.9, 1.3]);
-      registerSubpart('q2_auto', buildSmd0603('res', matBlackPlastic), 4.5, 16.2, 1.7, 0, [2.1, 0.9, 1.3]);
+      registerSubpart('q1_auto', buildSot23(), -4.5, 16.2, 1.7, 0, [3.0, 1.15, 2.2]);
+      registerSubpart('q2_auto', buildSot23(), 4.5, 16.2, 1.7, 0, [3.0, 1.15, 2.2]);
       registerSubpart('diode_d1', buildSmd0603('diode', matBlackPlastic), 5.6, 7.6, 1.8, 0, [2.2, 1.0, 1.3]);
       registerSubpart('btn_rst', buildTactileBtn(matWhitePlastic, 0.82), -6.2, 20.0, 2.2);
       registerSubpart('btn_boot', buildTactileBtn(matWhitePlastic, 0.82), 6.2, 20.0, 2.2);
@@ -2746,8 +2793,8 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
       registerSubpart('ch340_usb', buildIcPackage({ w: 4.6, h: 0.9, d: 3.6, label: 'CH340C' }), 5.4, 8.6, 1.8);
       registerSubpart('ldo_reg', buildIcPackage({ w: 3.2, h: 0.9, d: 2.8, label: 'ME6211' }), -5.4, 8.6, 1.8);
       registerSubpart('diode_d1', buildSmd0603('diode', matBlackPlastic), 5.6, 12.8, 1.8, 0, [2.2, 1.0, 1.3]);
-      registerSubpart('q1_auto', buildSmd0603('res', matBlackPlastic), -4.6, 5.4, 1.7, 0, [2.0, 0.9, 1.2]);
-      registerSubpart('q2_auto', buildSmd0603('res', matBlackPlastic), 4.6, 5.4, 1.7, 0, [2.0, 0.9, 1.2]);
+      registerSubpart('q1_auto', buildSot23(), -4.6, 5.4, 1.7, 0, [3.0, 1.15, 2.2]);
+      registerSubpart('q2_auto', buildSot23(), 4.6, 5.4, 1.7, 0, [3.0, 1.15, 2.2]);
       registerSubpart('led_pwr', buildSmd0603('led', matLedBlue), -1.6, 5.4, 1.7, 0, [1.9, 0.85, 1.1]);
       placeSmdBank([
         { key: 'smd_cap_1', kind: 'cap', x: -2.2, z: 9.2 },
@@ -2892,7 +2939,12 @@ export function buildMcuBoardVisual(comp: PlacedComponent): BoardVisualResult {
     pinOffsets,
     pinNormals,
     subparts,
+    ...(buttonPlungers.length > 0 ? { buttonPlungers } : {}),
     updateVisual: () => {},
-    dispose: () => disposables.forEach((d) => d.dispose()),
+    dispose: () => {
+      disposables.forEach((d) => {
+        if (!isSharedAsset(d)) d.dispose();
+      });
+    },
   };
 }

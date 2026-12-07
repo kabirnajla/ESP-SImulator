@@ -1,0 +1,234 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated member profile for ESP32 Studio.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["member", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "role", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin allowlist document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "StudioProject": {
+      "title": "StudioProject",
+      "description": "Saved ESP32 3D circuit, firmware code, enclosure CAD config, and lab metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["project", "lab", "template"]
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["private", "public"]
+        },
+        "boardPresent": {
+          "type": "boolean"
+        },
+        "boardPose": {
+          "type": "object"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "boardCodes": {
+          "type": "object"
+        },
+        "components": {
+          "type": "array"
+        },
+        "extraWires": {
+          "type": "array"
+        },
+        "enclosureConfig": {
+          "type": "object"
+        },
+        "tags": {
+          "type": "array"
+        },
+        "labNote": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "title",
+        "description",
+        "kind",
+        "visibility",
+        "boardPresent",
+        "boardPose",
+        "code",
+        "boardCodes",
+        "components",
+        "extraWires",
+        "enclosureConfig",
+        "tags",
+        "labNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectSnapshot": {
+      "title": "ProjectSnapshot",
+      "description": "Lab submission or version checkpoint stored under a parent project.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "submitted", "reviewed"]
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "components": {
+          "type": "array"
+        },
+        "extraWires": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "projectId",
+        "ownerId",
+        "label",
+        "note",
+        "status",
+        "code",
+        "components",
+        "extraWires",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private member profile documents (PII isolated to owner or admin)."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin allowlist records."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/StudioProject" },
+      "description": "User-saved ESP32 hardware projects, labs, and public shareable templates."
+    },
+    "/projects/{projectId}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/ProjectSnapshot" },
+      "description": "Lab checkpoints and submissions scoped to a parent project."
+    }
+  }
+}

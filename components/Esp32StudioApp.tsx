@@ -25,14 +25,27 @@ import {
   ChevronUp,
   GripVertical,
   Eye,
+  EyeOff,
+  Gauge,
   Info,
+  Cloud,
 } from 'lucide-react';
-import type { CameraPreset, InteractionTool, WireEndpoint } from './Workbench3D';
+import type {
+  CameraPreset,
+  InteractionTool,
+  WireEndpoint,
+  WireOpacityMode,
+  WorkbenchQualityMode,
+} from './Workbench3D';
+import CloudProjectsDrawer from './CloudProjectsDrawer';
+import { useFirebaseAuth } from './FirebaseProvider';
 import CodeSimulatorPanel from './CodeSimulatorPanel';
 import ComponentBuilderPanel from './ComponentBuilderPanel';
 import EnclosureCadPanel from './EnclosureCadPanel';
 import PinoutPanel from './PinoutPanel';
 import TemplateLibraryView from './TemplateLibraryView';
+import { getCloudProjectById } from '@/lib/cloudProjects';
+import type { CloudProjectRecord, CloudSnapshotRecord } from '@/lib/firebaseSchemas';
 import { autoAssignComponentPinMap, COMPONENT_CATALOG } from '@/lib/esp32Pinout';
 import { getGlbAssetById } from '@/lib/glbCatalog';
 import {
@@ -59,10 +72,16 @@ import {
 import { piezoSynth } from '@/lib/audioBuzzer';
 import {
   createInitialSimulationState,
-  createSimulatorRuntime,
-  SimulatorRuntime,
-  stepSimulation,
 } from '@/lib/simulatorEngine';
+import {
+  CompileServerProbeResult,
+  probeCompileServerHealth,
+  resolveCompileServerEndpoints,
+} from '@/lib/compileServerContract';
+import { buildHalSimConfigFromBus } from '@/lib/hardwareBus';
+import type { HalTraceEvent } from '@/lib/cppTraceRuntime';
+import { createSimLiveStore } from '@/lib/simLiveStore';
+import { WorkerSimClient } from '@/lib/workerSimClient';
 import { exportPartsToBinaryStl, triggerStlDownload } from '@/lib/stlExporter';
 import {
   buildSmartInsertForComponent,
@@ -85,6 +104,7 @@ import {
   Language,
   PlacedComponent,
   SelectionTarget,
+  SimEngineMode,
   SimulationState,
   ViewPresentation,
   WireConnection,
@@ -108,8 +128,18 @@ const SD_FILES_KEY = 'esp32_studio_sd_files_v1';
 
 const INITIAL_BOARD_POSE: BoardPose = { xMm: 0, zMm: 0, rotationDeg: 0 };
 
-export default function Esp32StudioApp() {
-  const [lang, setLang] = useState<Language>('th');
+export interface Esp32StudioAppProps {
+  initialLang?: Language;
+  initialPresetId?: string | null;
+  onBackToHome?: () => void;
+}
+
+export default function Esp32StudioApp({
+  initialLang = 'th',
+  initialPresetId = null,
+  onBackToHome,
+}: Esp32StudioAppProps) {
+  const [lang, setLang] = useState<Language>(initialLang);
   const [t, setT] = useState<UiCopy>(DEFAULT_LOCALE_DICT);
   const [activeSection, setActiveSection] = useState<ActiveSection>('simulator');
   const [projectName, setProjectName] = useState<string>('โปรเจกต์ใหม่');
@@ -129,6 +159,9 @@ export default function Esp32StudioApp() {
   const [highlightedCompId, setHighlightedCompId] = useState<string | null>(null);
   const [codeFeedback, setCodeFeedback] = useState<string | null>(null);
   const [boardInfoOpen, setBoardInfoOpen] = useState<boolean>(false);
+  const [cloudDrawerOpen, setCloudDrawerOpen] = useState<boolean>(false);
+  const [activeCloudProjectId, setActiveCloudProjectId] = useState<string | null>(null);
+  const { user: cloudUser } = useFirebaseAuth();
 
   const [enclosureConfig, setEnclosureConfig] = useState<EnclosureConfig>(() =>
     clampEnclosureConfigToHardware(
@@ -147,10 +180,17 @@ export default function Esp32StudioApp() {
   const [showEnclosureInSim, setShowEnclosureInSim] = useState<boolean>(false);
   const [viewPresentation, setViewPresentation] = useState<ViewPresentation>('assembled');
   const [explodeAmount, setExplodeAmount] = useState<number>(0);
+  const [qualityMode, setQualityMode] = useState<WorkbenchQualityMode>('auto');
+  const [wireOpacityMode, setWireOpacityMode] = useState<WireOpacityMode>('solid');
   const [enclosureMetrics, setEnclosureMetrics] = useState<EnclosureMetrics | null>(null);
   const [lastExportMessage, setLastExportMessage] = useState<string | null>(null);
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
+  const [isCompilingRun, setIsCompilingRun] = useState<boolean>(false);
+  const [engineMode, setEngineMode] = useState<SimEngineMode>('cpp_interpret');
+  const [compileServerProbe, setCompileServerProbe] = useState<CompileServerProbeResult | null>(
+    null,
+  );
   const [muted, setMuted] = useState<boolean>(false);
   const [simState, setSimState] = useState<SimulationState>(() =>
     createInitialSimulationState(),
@@ -205,7 +245,8 @@ export default function Esp32StudioApp() {
     seq: number;
   } | null>(null);
 
-  const runtimeRef = useRef<SimulatorRuntime | null>(null);
+  const [simLiveStore] = useState(() => createSimLiveStore());
+  const workerClientRef = useRef<WorkerSimClient | null>(null);
   const lastSavedSdJsonRef = useRef<string>('{}');
   const sdPersistRef = useRef<boolean>(sdPersist);
   useEffect(() => {
@@ -214,7 +255,16 @@ export default function Esp32StudioApp() {
   const envInputsRef = useRef(effectiveEnvInputs);
   useEffect(() => {
     envInputsRef.current = effectiveEnvInputs;
-  }, [effectiveEnvInputs]);
+    if (isRunning) {
+      workerClientRef.current?.updateEnv(effectiveEnvInputs);
+    }
+  }, [effectiveEnvInputs, isRunning]);
+
+  useEffect(() => {
+    if (isRunning) {
+      workerClientRef.current?.updateTopology(components, extraWires, boardPresent);
+    }
+  }, [components, extraWires, boardPresent, isRunning]);
 
   const builtEnclosureRef = useRef<BuiltEnclosureGeometries | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -254,6 +304,27 @@ export default function Esp32StudioApp() {
           }
         }
 
+        if (initialPresetId) {
+          const preset = STARTER_PRESETS.find((p) => p.id === initialPresetId);
+          if (preset) {
+            setProjectName(initialLang === 'th' ? preset.titleTh : preset.titleEn);
+            setBoardPresent(true);
+            setBoardPose(preset.boardPose);
+            setCode(preset.code);
+            setComponents(preset.components);
+            setExtraWires(preset.extraWires ?? []);
+            setEnclosureConfig((prev) =>
+              clampEnclosureConfigToHardware(
+                { ...prev, ...preset.enclosureOverrides, customCutouts: [] },
+                preset.boardPose,
+                true,
+                preset.components,
+              ),
+            );
+            return;
+          }
+        }
+
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw);
@@ -285,7 +356,7 @@ export default function Esp32StudioApp() {
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [initialPresetId, initialLang]);
 
   useEffect(() => {
     const payload = {
@@ -331,35 +402,54 @@ export default function Esp32StudioApp() {
     }
   }, []);
 
+  // Probe /health on mount to auto-detect Studio vs External Compile Server vs Browser-Only Static
+  const handleRefreshCompileServer = useCallback(async () => {
+    const res = await probeCompileServerHealth();
+    setCompileServerProbe(res);
+    return res;
+  }, []);
+
   useEffect(() => {
-    if (!isRunning) {
-      piezoSynth.stop();
-      return;
-    }
+    let active = true;
+    void probeCompileServerHealth().then((res) => {
+      if (active) setCompileServerProbe(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-    let lastTick = performance.now();
-    const timer = window.setInterval(() => {
-      const rt = runtimeRef.current;
-      if (!rt) return;
-      const now = performance.now();
-      const dt = Math.min(100, now - lastTick);
-      lastTick = now;
-
-      const next = stepSimulation(rt, dt, envInputsRef.current);
-      syncPersistedSdFiles(next.sdFiles);
-      setSimState(next);
-      piezoSynth.updateFrequency(next.buzzerFreq);
-      if (next.error) {
+  // Initialize off-main-thread Simulation Worker client (shared across all 4 engines)
+  useEffect(() => {
+    const client = new WorkerSimClient({
+      liveStore: simLiveStore,
+      onState: (next) => {
+        syncPersistedSdFiles(next.sdFiles);
+        setSimState(next);
+        piezoSynth.updateFrequency(next.buzzerFreq);
+        if (next.error) {
+          setIsRunning(false);
+          piezoSynth.stop();
+        }
+      },
+      onError: (errMsg) => {
+        setSimState((prev) => ({
+          ...prev,
+          running: false,
+          error: errMsg,
+        }));
         setIsRunning(false);
         piezoSynth.stop();
-      }
-    }, 45);
-
+      },
+    });
+    workerClientRef.current = client;
+    client.warmUp();
     return () => {
-      window.clearInterval(timer);
+      client.dispose();
+      workerClientRef.current = null;
       piezoSynth.stop();
     };
-  }, [isRunning, syncPersistedSdFiles]);
+  }, [syncPersistedSdFiles, simLiveStore]);
 
   useEffect(() => {
     piezoSynth.setMuted(muted);
@@ -512,7 +602,7 @@ export default function Esp32StudioApp() {
   const handleAutoGenerateSketch = useCallback(() => {
     setIsRunning(false);
     piezoSynth.stop();
-    runtimeRef.current = null;
+    workerClientRef.current?.stop();
     setSimState(createInitialSimulationState());
     const generated = generateCircuitStarterSketch(components, extraWires, lang);
     setCode(generated);
@@ -551,51 +641,146 @@ export default function Esp32StudioApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selection, handleDeleteSelected]);
 
-  const handleRunSimulation = useCallback(() => {
-    try {
-      const rt = createSimulatorRuntime(
+  const handleChangeEngineMode = useCallback(
+    (nextMode: SimEngineMode) => {
+      setIsRunning(false);
+      piezoSynth.stop();
+      workerClientRef.current?.stop();
+      setEngineMode(nextMode);
+      setSimState((prev) => ({
+        ...createInitialSimulationState(),
+        engineMode: nextMode,
+        sdFiles: prev.sdFiles,
+      }));
+    },
+    [],
+  );
+
+  const handleRunSimulation = useCallback(async () => {
+    const client = workerClientRef.current;
+    if (!client) return;
+
+    const startWorkerWithMode = (mode: SimEngineMode, traceEvents?: HalTraceEvent[]) => {
+      setIsRunning(true);
+      client.start({
+        mode,
         code,
+        traceEvents,
         components,
-        envInputsRef.current,
         extraWires,
+        envInputs: envInputsRef.current,
         boardPresent,
-        {
-          initialSdFiles: sdPersist ? persistedSdFiles : {},
-          boardCodes,
-        },
-      );
-      runtimeRef.current = rt;
-      const initialStep = stepSimulation(rt, 16, envInputsRef.current);
-      syncPersistedSdFiles(initialStep.sdFiles);
-      setSimState(initialStep);
-      if (!initialStep.error) {
-        setIsRunning(true);
+        initialSdFiles: sdPersist ? persistedSdFiles : {},
+        boardCodes,
+      });
+    };
+
+    if (engineMode === 'cpp_gcc_hal') {
+      const endpoints = resolveCompileServerEndpoints();
+      if (!endpoints.cppRunUrl) {
+        showCodeFeedback(
+          lang === 'th'
+            ? 'ยังไม่ตั้งค่า Compile Server — สลับไปใช้ Arduino Fast TS อัตโนมัติ'
+            : 'No Compile Server configured — switched to Arduino Fast TS',
+        );
+        setEngineMode('cpp_interpret');
+        startWorkerWithMode('cpp_interpret');
+        return;
       }
+
+      setIsCompilingRun(true);
+      try {
+        const simConfig = buildHalSimConfigFromBus({
+          boardPresent,
+          components,
+          extraWires,
+          envInputs: envInputsRef.current,
+        });
+        const res = await fetch(endpoints.cppRunUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ code, simConfig }),
+        });
+
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+
+        if (res.status === 422 && data && data.ok === false) {
+          const diagMsg =
+            Array.isArray(data.diagnostics) && data.diagnostics.length > 0
+              ? data.diagnostics.join('\n')
+              : data.error || 'C++ compilation failed';
+          setSimState({
+            ...createInitialSimulationState(),
+            engineMode: 'cpp_gcc_hal',
+            error: diagMsg,
+          });
+          setIsRunning(false);
+          return;
+        }
+
+        if (!res.ok || !data || data.ok !== true || !Array.isArray(data.events)) {
+          throw new Error(data?.error || `Compile server returned HTTP ${res.status}`);
+        }
+
+        startWorkerWithMode('cpp_gcc_hal', data.events as HalTraceEvent[]);
+      } catch (err: unknown) {
+        void handleRefreshCompileServer();
+        const reason = err instanceof Error ? err.message : 'Compile server unreachable';
+        showCodeFeedback(
+          lang === 'th'
+            ? `เชื่อมต่อ Compile Server ไม่ได้ (${reason}) — สลับไปรัน Fast TS แทน`
+            : `Compile Server unreachable (${reason}) — falling back to Fast TS`,
+        );
+        startWorkerWithMode('cpp_interpret');
+      } finally {
+        setIsCompilingRun(false);
+      }
+      return;
+    }
+
+    try {
+      startWorkerWithMode(engineMode);
     } catch (err: unknown) {
       const message =
-        err instanceof Error ? err.message : 'Failed to parse ESP32 sketch';
+        err instanceof Error ? err.message : 'Failed to start ESP32 simulation';
       setSimState({
         ...createInitialSimulationState(),
+        engineMode,
         error: message,
       });
       setIsRunning(false);
     }
-  }, [code, components, extraWires, boardPresent, sdPersist, persistedSdFiles, boardCodes, syncPersistedSdFiles]);
+  }, [
+    engineMode,
+    code,
+    components,
+    extraWires,
+    boardPresent,
+    sdPersist,
+    persistedSdFiles,
+    boardCodes,
+    lang,
+    showCodeFeedback,
+    handleRefreshCompileServer,
+  ]);
 
   const handleStopSimulation = useCallback(() => {
     setIsRunning(false);
+    workerClientRef.current?.stop();
     piezoSynth.stop();
   }, []);
 
   const handleResetSimulation = useCallback(() => {
     setIsRunning(false);
     piezoSynth.stop();
-    runtimeRef.current = null;
+    workerClientRef.current?.reset();
     setSimState({
       ...createInitialSimulationState(),
+      engineMode,
       sdFiles: sdPersist ? { ...persistedSdFiles } : {},
     });
-  }, [sdPersist, persistedSdFiles]);
+  }, [engineMode, sdPersist, persistedSdFiles]);
 
   const handleToggleSdPersist = useCallback(() => {
     setSdPersist((prev) => {
@@ -623,16 +808,13 @@ export default function Esp32StudioApp() {
     } catch {
       // Ignore storage error
     }
-    if (runtimeRef.current) {
-      runtimeRef.current.sdFiles = {};
-    }
     setSimState((st) => ({ ...st, sdFiles: {} }));
   }, []);
 
   const handleLoadPreset = (presetId: string) => {
     setIsRunning(false);
     piezoSynth.stop();
-    runtimeRef.current = null;
+    workerClientRef.current?.stop();
     setBoardCodes({});
     setSimState({
       ...createInitialSimulationState(),
@@ -697,7 +879,7 @@ export default function Esp32StudioApp() {
     if (!preset) return;
     setIsRunning(false);
     piezoSynth.stop();
-    runtimeRef.current = null;
+    workerClientRef.current?.stop();
     setSimState(createInitialSimulationState());
     setPendingWireFrom(null);
     setLastExportMessage(null);
@@ -1172,7 +1354,7 @@ export default function Esp32StudioApp() {
         if (parsed.code && Array.isArray(parsed.components)) {
           setIsRunning(false);
           piezoSynth.stop();
-          runtimeRef.current = null;
+          workerClientRef.current?.stop();
           setSimState({
             ...createInitialSimulationState(),
             sdFiles: sdPersist ? { ...persistedSdFiles } : {},
@@ -1208,21 +1390,102 @@ export default function Esp32StudioApp() {
     e.target.value = '';
   };
 
+  const handleLoadCloudProject = useCallback(
+    (proj: CloudProjectRecord) => {
+      setIsRunning(false);
+      piezoSynth.stop();
+      workerClientRef.current?.stop();
+      setSimState({
+        ...createInitialSimulationState(),
+        sdFiles: sdPersistRef.current ? { ...persistedSdFiles } : {},
+      });
+      setProjectName(proj.title);
+      setBoardPresent(proj.boardPresent);
+      setBoardPose(proj.boardPose);
+      setCode(proj.code);
+      setBoardCodes(proj.boardCodes ?? {});
+      setComponents(proj.components);
+      setExtraWires(proj.extraWires ?? []);
+      if (proj.enclosureConfig && typeof proj.enclosureConfig === 'object') {
+        setEnclosureConfig((prev) =>
+          clampEnclosureConfigToHardware(
+            { ...prev, ...proj.enclosureConfig },
+            proj.boardPose,
+            proj.boardPresent,
+            proj.components,
+          ),
+        );
+      }
+      setActiveSection('simulator');
+    },
+    [persistedSdFiles],
+  );
+
+  const handleRestoreCloudSnapshot = useCallback(
+    (snap: CloudSnapshotRecord) => {
+      setIsRunning(false);
+      piezoSynth.stop();
+      workerClientRef.current?.stop();
+      setSimState({
+        ...createInitialSimulationState(),
+        sdFiles: sdPersistRef.current ? { ...persistedSdFiles } : {},
+      });
+      setCode(snap.code);
+      setComponents(snap.components);
+      setExtraWires(snap.extraWires ?? []);
+      setActiveSection('simulator');
+    },
+    [persistedSdFiles],
+  );
+
+  const handleSendSerial = useCallback((text: string) => {
+    workerClientRef.current?.sendSerial(text);
+  }, []);
+
+  // Load shared public/owned cloud project when URL includes ?project=<id>
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedId = params.get('project');
+    if (!sharedId) return;
+    let active = true;
+    void getCloudProjectById(sharedId)
+      .then((proj) => {
+        if (active && proj) {
+          handleLoadCloudProject(proj);
+          if (cloudUser && proj.ownerId === cloudUser.uid) {
+            setActiveCloudProjectId(proj.id);
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore private/missing shared link errors gracefully
+      });
+    return () => {
+      active = false;
+    };
+  }, [cloudUser, handleLoadCloudProject]);
+
   const triggerCamera = (preset: CameraPreset) => {
     setCameraPresetTrigger((prev) => ({ preset, seq: (prev?.seq ?? 0) + 1 }));
   };
 
   return (
-    <div className="min-h-screen lg:h-screen flex flex-col bg-[#FAF8F3] text-[#1C1917] overflow-x-hidden">
+    <div className="min-h-screen lg:h-screen flex flex-col bg-[#F2E8DA] text-[#1C1917] overflow-x-hidden">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="flex items-center justify-between gap-8 px-5 lg:px-7 py-3.5 border-b border-[#E5E0D5] bg-[#FAF8F3] shrink-0">
+      <header className="flex items-center justify-between gap-8 px-5 lg:px-7 py-3.5 border-b border-[#D6C6AF] bg-[#F2E8DA] shrink-0">
         {/* Zone 1: Brand Wordmark */}
         <a
           href="#"
           onClick={(e) => {
             e.preventDefault();
-            setActiveSection('simulator');
+            if (onBackToHome) {
+              onBackToHome();
+            } else {
+              setActiveSection('simulator');
+            }
           }}
+          title={onBackToHome ? (lang === 'th' ? 'กลับไปหน้าแรก' : 'Back to Home') : 'ESP32 Studio'}
           className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-stone-900 whitespace-nowrap shrink-0"
         >
           <Cpu className="w-5 h-5 text-[#EA580C]" />
@@ -1278,7 +1541,7 @@ export default function Esp32StudioApp() {
       </header>
 
       {/* Mobile Navigation Tabs */}
-      <div className="flex md:hidden items-center gap-1 px-3 py-2 border-b border-[#E5E0D5] bg-[#F5F2EA] overflow-x-auto shrink-0">
+      <div className="flex md:hidden items-center gap-1 px-3 py-2 border-b border-[#D6C6AF] bg-[#EAE0D0] overflow-x-auto shrink-0">
         {(
           [
             { id: 'simulator', label: t.navSimulator },
@@ -1294,8 +1557,8 @@ export default function Esp32StudioApp() {
             onClick={() => setActiveSection(item.id)}
             className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
               activeSection === item.id
-                ? 'bg-white text-stone-900 font-semibold shadow-sm'
-                : 'text-stone-600'
+                ? 'bg-[#FAF3E6] text-stone-900 font-semibold shadow-sm'
+                : 'text-stone-700'
             }`}
           >
             {item.label}
@@ -1319,7 +1582,7 @@ export default function Esp32StudioApp() {
         {/* Left/Center 3D CAD & Hardware Stage */}
         <section
           aria-label="3D Hardware and Enclosure Viewport"
-          className="relative flex-1 min-h-[380px] lg:min-h-0 drafting-grid border-b lg:border-b-0 lg:border-r border-[#E5E0D5] overflow-hidden"
+          className="relative flex-1 min-h-[380px] lg:min-h-0 drafting-grid border-b lg:border-b-0 lg:border-r border-[#D6C6AF] overflow-hidden"
         >
           {/* Floating Top Bar Inside Stage */}
           <div className="pointer-events-none absolute top-4 left-4 right-4 flex items-start justify-between gap-4 z-10">
@@ -1345,8 +1608,8 @@ export default function Esp32StudioApp() {
                     onClick={() => setBoardInfoOpen((o) => !o)}
                     className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer transition-colors ${
                       boardInfoOpen
-                        ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
-                        : 'border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white text-stone-700'
+                        ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
+                        : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-700'
                     }`}
                   >
                     <Info className="w-3 h-3 text-[#EA580C]" />
@@ -1358,9 +1621,9 @@ export default function Esp32StudioApp() {
               {boardInfoOpen && boardPresent && (
                 <div
                   data-testid="board-info-popover"
-                  className="mt-2 w-72 sm:w-80 rounded-xl border border-[#D6D0C4] bg-[#FAF8F3] shadow-lg p-3 space-y-2 text-xs"
+                  className="mt-2 w-72 sm:w-80 rounded-xl border border-[#CDBEAA] bg-[#FAF3E6] shadow-lg p-3 space-y-2 text-xs"
                 >
-                  <div className="flex items-center justify-between border-b border-[#E5E0D5] pb-1.5">
+                  <div className="flex items-center justify-between border-b border-[#D6C6AF] pb-1.5">
                     <div className="flex items-center gap-1.5 font-bold text-stone-900">
                       <Cpu className="w-3.5 h-3.5 text-[#EA580C]" />
                       <span>ESP32 DevKit V1 (30-Pin)</span>
@@ -1393,7 +1656,7 @@ export default function Esp32StudioApp() {
                     <div>
                       <span className="font-semibold text-stone-900">SPI:</span> D5, D18, D19, D23
                     </div>
-                    <div className="col-span-2 text-stone-500 pt-1 border-t border-[#E5E0D5]">
+                    <div className="col-span-2 text-stone-500 pt-1 border-t border-[#D6C6AF]">
                       {lang === 'th'
                         ? 'เอาเมาส์ชี้ชิ้นส่วน SMD บนบอร์ด (ชิป, ทรานซิสเตอร์, R, C, ปุ่ม) เพื่อยกดูคำอธิบายทีละชิ้นได้โดยตรง'
                         : 'Hover individual SMD components on the PCB (ICs, transistors, R, C, buttons) to lift & inspect each part.'}
@@ -1406,10 +1669,31 @@ export default function Esp32StudioApp() {
             <div className="pointer-events-auto flex items-center gap-1.5">
               <button
                 type="button"
+                data-testid="cloud-projects-btn"
+                onClick={() => setCloudDrawerOpen(true)}
+                aria-label={lang === 'th' ? 'บัญชีสมาชิกและคลังโปรเจกต์ Cloud' : 'Cloud Account & Projects'}
+                title={lang === 'th' ? 'บันทึก/เปิดโปรเจกต์บน Cloud (Firebase)' : 'Cloud Projects & Labs (Firebase)'}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  cloudUser
+                    ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
+                    : 'border-[#EA580C]/50 bg-[#FCEBD9] hover:bg-orange-100 text-[#C2410C]'
+                }`}
+              >
+                <Cloud className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {cloudUser
+                    ? (cloudUser.displayName?.split(' ')[0] || 'Cloud')
+                    : lang === 'th'
+                      ? 'Cloud / สมาชิก'
+                      : 'Cloud'}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={handleSaveJson}
                 aria-label={t.saveJson}
                 title={t.saveJson}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white text-xs font-medium text-stone-700 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-medium text-stone-800 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span className="hidden xl:inline">{t.saveJson}</span>
@@ -1419,7 +1703,7 @@ export default function Esp32StudioApp() {
                 onClick={() => fileInputRef.current?.click()}
                 aria-label={t.loadJson}
                 title={t.loadJson}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white text-xs font-medium text-stone-700 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-medium text-stone-800 cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span className="hidden xl:inline">{t.loadJson}</span>
@@ -1435,7 +1719,7 @@ export default function Esp32StudioApp() {
                 type="button"
                 onClick={() => setLang((prev) => (prev === 'th' ? 'en' : 'th'))}
                 aria-label="Toggle Language"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white text-xs font-semibold text-stone-800 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-semibold text-stone-800 cursor-pointer whitespace-nowrap"
               >
                 <Globe className="w-3.5 h-3.5 text-[#EA580C]" />
                 <span>{lang.toUpperCase()}</span>
@@ -1464,7 +1748,7 @@ export default function Esp32StudioApp() {
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                   rightPanelCollapsed
                     ? 'border-[#EA580C] bg-[#EA580C] text-white hover:bg-[#C2410C]'
-                    : 'border-[#D6D0C4] bg-[#FAF8F3] text-stone-800 hover:bg-white'
+                    : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-800 hover:bg-[#EAE0D0]'
                 }`}
               >
                 {rightPanelCollapsed ? (
@@ -1501,11 +1785,14 @@ export default function Esp32StudioApp() {
             onReconnectWire={handleReconnectWire}
             onToggleButton3D={handleToggleButton3D}
             simState={simState}
+            simLiveStore={simLiveStore}
             envInputs={effectiveEnvInputs}
             enclosureConfig={enclosureConfig}
             showEnclosureInSim={showEnclosureInSim}
             viewPresentation={viewPresentation}
             explodeAmount={explodeAmount}
+            qualityMode={qualityMode}
+            wireOpacityMode={wireOpacityMode}
             cameraPresetTrigger={cameraPresetTrigger}
             focusTargetTrigger={focusTargetTrigger}
             inspectSubparts={inspectSubparts}
@@ -1524,7 +1811,7 @@ export default function Esp32StudioApp() {
                 type="button"
                 onClick={() => setBottomDockCollapsed(false)}
                 aria-label={lang === 'th' ? 'ขยายเมนูด้านล่าง' : 'Expand bottom toolbar'}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-white shadow-sm text-xs font-semibold text-stone-700 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] shadow-sm text-xs font-semibold text-stone-800 cursor-pointer whitespace-nowrap"
               >
                 <ChevronUp className="w-3.5 h-3.5 text-[#EA580C]" />
                 <span>{lang === 'th' ? 'แสดงแถบเครื่องมือ' : 'Show Toolbar'}</span>
@@ -1533,15 +1820,15 @@ export default function Esp32StudioApp() {
           ) : (
             <div
               data-testid="bottom-viewport-dock"
-              className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#D6D0C4] bg-[#FAF8F3] shadow-sm max-w-[96%] overflow-x-auto"
+              className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#CDBEAA] bg-[#F2E8DA] shadow-sm max-w-[96%] overflow-x-auto"
             >
-              <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E5E0D5] shrink-0">
+              <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#D6C6AF] shrink-0">
                 {(['iso', 'top', 'front', 'side'] as CameraPreset[]).map((preset) => (
                   <button
                     key={preset}
                     type="button"
                     onClick={() => triggerCamera(preset)}
-                    className="px-1.5 py-1 rounded text-[11px] font-medium text-stone-700 hover:bg-stone-200/70 uppercase cursor-pointer whitespace-nowrap"
+                    className="px-1.5 py-1 rounded text-[11px] font-medium text-stone-700 hover:bg-[#E4D7C3] uppercase cursor-pointer whitespace-nowrap"
                   >
                     {preset}
                   </button>
@@ -1550,7 +1837,7 @@ export default function Esp32StudioApp() {
 
               {workspaceMode === 'simulator' ? (
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#EFECE3] shrink-0">
+                  <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#E6D9C5] shrink-0">
                     {(
                       [
                         { id: 'orbit', icon: MousePointer2, label: 'Orbit' },
@@ -1571,8 +1858,8 @@ export default function Esp32StudioApp() {
                           }}
                           className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
                             interactionTool === tl.id
-                              ? 'bg-white text-[#EA580C] shadow-sm'
-                              : 'text-stone-600 hover:text-stone-900'
+                              ? 'bg-[#FAF3E6] text-[#EA580C] shadow-sm'
+                              : 'text-stone-700 hover:text-stone-900'
                           }`}
                         >
                           <Icon className="w-3 h-3" />
@@ -1595,7 +1882,7 @@ export default function Esp32StudioApp() {
                     className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                       inspectSubparts || interactionTool === 'orbit'
                         ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0369A1]'
-                        : 'border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700'
+                        : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
                     }`}
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -1611,7 +1898,7 @@ export default function Esp32StudioApp() {
                         onClick={() => triggerFocus(selection)}
                         aria-label={t.focusSelected}
                         title={t.focusSelected}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-[11px] font-semibold text-stone-800 cursor-pointer whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-[11px] font-semibold text-stone-800 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Crosshair className="w-3.5 h-3.5 text-[#EA580C]" />
                         <span className="hidden 2xl:inline">{t.focusSelected}</span>
@@ -1643,7 +1930,7 @@ export default function Esp32StudioApp() {
                     className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       showEnclosureInSim
                         ? 'bg-[#EA580C] text-white'
-                        : 'bg-white border border-[#D6D0C4] text-stone-700 hover:bg-stone-50'
+                        : 'bg-[#FAF3E6] border border-[#CDBEAA] text-stone-800 hover:bg-[#EAE0D0]'
                     }`}
                   >
                     <Box className="w-3.5 h-3.5" />
@@ -1651,10 +1938,68 @@ export default function Esp32StudioApp() {
                   </button>
                   <button
                     type="button"
+                    data-testid="wire-dim-toggle"
+                    onClick={() =>
+                      setWireOpacityMode((prev) => (prev === 'solid' ? 'dim' : 'solid'))
+                    }
+                    aria-label={
+                      lang === 'th'
+                        ? 'หรี่ความทึบสายไฟเพื่อดูขาและบอร์ดชัดขึ้น'
+                        : 'Dim wires for board clarity'
+                    }
+                    title={
+                      lang === 'th'
+                        ? 'หรี่ความทึบสายไฟเพื่อดูขาและบอร์ดชัดขึ้น'
+                        : 'Dim unselected wires for board clarity'
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      wireOpacityMode === 'dim'
+                        ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0369A1]'
+                        : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
+                    }`}
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">
+                      {lang === 'th' ? 'หรี่สายไฟ' : 'Dim Wires'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="quality-mode-toggle"
+                    onClick={() =>
+                      setQualityMode((prev) =>
+                        prev === 'auto' ? 'perf' : prev === 'perf' ? 'high' : 'auto',
+                      )
+                    }
+                    aria-label={
+                      lang === 'th'
+                        ? 'สลับโหมดประสิทธิภาพ 3D (Auto / Fast / CAD)'
+                        : 'Switch 3D render quality (Auto / Fast / CAD)'
+                    }
+                    title={
+                      lang === 'th'
+                        ? 'Auto: ลดเอฟเฟกต์ชั่วคราวขณะหมุนฉากใหญ่ · Fast: ลื่นสุดสำหรับ 20–30 บอร์ด · CAD: คมชัดเต็มรูปแบบ'
+                        : 'Auto: adaptive outline · Fast: max FPS for 20-30 boards · CAD: full quality'
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      qualityMode === 'perf'
+                        ? 'border-[#059669] bg-[#DCFCE7] text-[#047857]'
+                        : qualityMode === 'high'
+                          ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#6D28D9]'
+                          : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
+                    }`}
+                  >
+                    <Gauge className="w-3.5 h-3.5" />
+                    <span>
+                      {qualityMode === 'perf' ? 'Fast' : qualityMode === 'high' ? 'CAD' : 'Auto'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setMuted((m) => !m)}
                     aria-label={muted ? t.unmuteBuzzer : t.muteBuzzer}
                     title={muted ? t.unmuteBuzzer : t.muteBuzzer}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-[11px] font-medium text-stone-700 cursor-pointer whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-[11px] font-medium text-stone-800 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     {muted ? (
                       <VolumeX className="w-3.5 h-3.5 text-stone-400" />
@@ -1666,7 +2011,7 @@ export default function Esp32StudioApp() {
                 </div>
               ) : (
                 <div className="flex items-center gap-2 shrink-0">
-                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#EFECE3]">
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#E6D9C5]">
                     {(
                       [
                         { id: 'assembled', label: t.assembled },
@@ -1684,8 +2029,8 @@ export default function Esp32StudioApp() {
                         }}
                         className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                           viewPresentation === vp.id
-                            ? 'bg-white text-stone-900 shadow-sm'
-                            : 'text-stone-600 hover:text-stone-900'
+                            ? 'bg-[#FAF3E6] text-stone-900 shadow-sm'
+                            : 'text-stone-700 hover:text-stone-900'
                         }`}
                       >
                         {vp.label}
@@ -1719,7 +2064,7 @@ export default function Esp32StudioApp() {
                 onClick={() => setBottomDockCollapsed(true)}
                 aria-label={lang === 'th' ? 'ย่อเมนูด้านล่าง' : 'Collapse bottom toolbar'}
                 title={lang === 'th' ? 'ย่อเมนูด้านล่าง (H)' : 'Collapse toolbar (H)'}
-                className="pl-1.5 border-l border-[#E5E0D5] inline-flex items-center justify-center p-1 text-stone-500 hover:text-stone-900 cursor-pointer shrink-0"
+                className="pl-1.5 border-l border-[#D6C6AF] inline-flex items-center justify-center p-1 text-stone-600 hover:text-stone-900 cursor-pointer shrink-0"
               >
                 <ChevronDown className="w-3.5 h-3.5" />
               </button>
@@ -1736,15 +2081,15 @@ export default function Esp32StudioApp() {
               aria-label={lang === 'th' ? 'ปรับขนาดเมนูขวา' : 'Resize right panel'}
               onPointerDown={handleStartResizeRightPanel}
               title={lang === 'th' ? 'ลากเพื่อปรับขนาดเมนูขวา' : 'Drag to resize right panel'}
-              className="hidden lg:flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-[#EFECE3] hover:bg-[#EA580C]/25 active:bg-[#EA580C]/40 border-r border-[#E5E0D5] transition-colors group"
+              className="hidden lg:flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-[#E6D9C5] hover:bg-[#EA580C]/25 active:bg-[#EA580C]/40 border-r border-[#D6C6AF] transition-colors group"
             >
-              <GripVertical className="w-3 h-3 text-stone-400 group-hover:text-[#EA580C]" />
+              <GripVertical className="w-3 h-3 text-stone-500 group-hover:text-[#EA580C]" />
             </div>
 
             <aside
               aria-label="Workbench Controls"
               style={{ ['--right-panel-w' as string]: `${rightPanelWidth}px` }}
-              className="w-full lg:w-[var(--right-panel-w)] bg-[#FAF8F3] p-4 flex flex-col min-h-0 overflow-hidden shrink-0"
+              className="w-full lg:w-[var(--right-panel-w)] bg-[#F2E8DA] p-4 flex flex-col min-h-0 overflow-hidden shrink-0"
             >
               {activeSection === 'simulator' && (
                 <CodeSimulatorPanel
@@ -1761,13 +2106,19 @@ export default function Esp32StudioApp() {
                   onToggleSdPersist={handleToggleSdPersist}
                   onClearSdFiles={handleClearSdFiles}
                   isRunning={isRunning}
-                  onRun={handleRunSimulation}
+                  isCompilingRun={isCompilingRun}
+                  engineMode={engineMode}
+                  onChangeEngineMode={handleChangeEngineMode}
+                  compileServerProbe={compileServerProbe}
+                  onRefreshCompileServer={handleRefreshCompileServer}
+                  onRun={() => void handleRunSimulation()}
                   onStop={handleStopSimulation}
                   onReset={handleResetSimulation}
                   simState={simState}
                   onClearSerial={() =>
                     setSimState((prev) => ({ ...prev, serialLogs: [] }))
                   }
+                  onSendSerial={handleSendSerial}
                   components={components}
                   extraWires={extraWires}
                   envInputs={effectiveEnvInputs}
@@ -1850,6 +2201,24 @@ export default function Esp32StudioApp() {
           </>
         )}
       </main>
+
+      <CloudProjectsDrawer
+        open={cloudDrawerOpen}
+        onClose={() => setCloudDrawerOpen(false)}
+        lang={lang}
+        activeCloudProjectId={activeCloudProjectId}
+        onChangeActiveCloudProjectId={setActiveCloudProjectId}
+        projectName={projectName}
+        boardPresent={boardPresent}
+        boardPose={boardPose}
+        code={code}
+        boardCodes={boardCodes}
+        components={components}
+        extraWires={extraWires}
+        enclosureConfig={enclosureConfig}
+        onLoadProject={handleLoadCloudProject}
+        onRestoreSnapshot={handleRestoreCloudSnapshot}
+      />
     </div>
   );
 }

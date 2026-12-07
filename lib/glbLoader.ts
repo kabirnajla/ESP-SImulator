@@ -16,7 +16,11 @@ export interface InstantiatedGlb {
 }
 
 let sharedLoader: GLTFLoader | null = null;
+let sharedDraco: DRACOLoader | null = null;
+let dracoPreloaded = false;
 const templateCache = new Map<string, Promise<NormalizedGlbTemplate>>();
+let cacheHits = 0;
+let cacheMisses = 0;
 
 function getSharedGltfLoader(): GLTFLoader {
   if (sharedLoader) return sharedLoader;
@@ -24,8 +28,38 @@ function getSharedGltfLoader(): GLTFLoader {
   const draco = new DRACOLoader();
   draco.setDecoderPath('/draco/');
   loader.setDRACOLoader(draco);
+  sharedDraco = draco;
   sharedLoader = loader;
   return loader;
+}
+
+/**
+ * Warms up the Draco WASM decoder + JS wrapper silently during browser idle time
+ * so the first KiCad .glb component spawns instantaneously.
+ */
+export function preloadDracoDecoder(): void {
+  if (typeof window === 'undefined' || dracoPreloaded) return;
+  dracoPreloaded = true;
+  getSharedGltfLoader();
+  try {
+    sharedDraco?.preload();
+  } catch {
+    // Best-effort idle warmup
+  }
+}
+
+export function getGlbCacheStats(): {
+  cachedCount: number;
+  hits: number;
+  misses: number;
+  dracoPreloaded: boolean;
+} {
+  return {
+    cachedCount: templateCache.size,
+    hits: cacheHits,
+    misses: cacheMisses,
+    dracoPreloaded,
+  };
 }
 
 /**
@@ -39,7 +73,11 @@ export function loadGlbTemplate(modelUrl: string): Promise<NormalizedGlbTemplate
   }
 
   const cached = templateCache.get(modelUrl);
-  if (cached) return cached;
+  if (cached) {
+    cacheHits += 1;
+    return cached;
+  }
+  cacheMisses += 1;
 
   const promise = getSharedGltfLoader()
     .loadAsync(modelUrl)

@@ -135,7 +135,7 @@ void loop() {
         zMm: 0,
         yMm: 0,
         rotationDeg: 0,
-        pinMap: { sig: 'D26', vcc: 'VIN', gnd: 'GND' },
+        pinMap: { base: 'D26', vcc: 'VIN', gnd: 'GND' },
       },
       {
         id: 'fan-1',
@@ -161,7 +161,7 @@ void loop() {
     extraWires: [
       {
         id: 'ew-climate-npn-fan',
-        from: { kind: 'comp', compId: 'npn-fan', pinKey: 'out' },
+        from: { kind: 'comp', compId: 'npn-fan', pinKey: 'collector' },
         to: { kind: 'comp', compId: 'fan-1', pinKey: 'in' },
         color: '#F97316',
       },
@@ -437,7 +437,7 @@ void loop() {
     titleEn: 'MOSFET Water Pump + 12V Buck + Flyback + Liquid Probe',
     descTh: 'วงจรปั๊มน้ำครบตามหลักวิศวกรรม: แหล่งจ่าย 12V → LM2596 5V 3A → คาปาซิเตอร์ 470µF + ไดโอดกันไฟย้อน → IRLZ44N MOSFET ขับปั๊มน้ำ + เซนเซอร์ระดับน้ำจริง (ไม่ใช้ HC-SR04)',
     descEn: 'Real-world pump power chain: 12V PSU -> LM2596 5V 3A Buck -> 470uF cap + 1N5819 flyback -> IRLZ44N MOSFET driving 5V pump with LM393 liquid level probe.',
-    boardPose: { xMm: -48, zMm: 16, rotationDeg: 0 },
+    boardPose: { xMm: -50, zMm: 16, rotationDeg: 0 },
     code: `// Closed-Loop Smart Water Pump (12V->5V Buck + 470uF/Flyback + IRLZ44N MOSFET + Liquid Probe)
 const int MOSFET_PIN = 26; // Logic-level MOSFET Gate (drives Pump)
 const int LEVEL_AO   = 34; // Water Level Analog Probe
@@ -512,8 +512,8 @@ void loop() {
         id: 'mosfet-pump',
         type: 'mosfet_driver',
         label: 'IRLZ44N MOSFET',
-        xMm: -14,
-        zMm: 24,
+        xMm: -18,
+        zMm: 25,
         yMm: 0,
         rotationDeg: 0,
         pinMap: { sig: 'D26', gnd: 'GND' },
@@ -522,7 +522,7 @@ void loop() {
         id: 'pump-1',
         type: 'water_pump',
         label: '5V Water Pump',
-        xMm: 24,
+        xMm: 30,
         zMm: -34,
         yMm: 0,
         rotationDeg: 0,
@@ -532,7 +532,7 @@ void loop() {
         id: 'tank-1',
         type: 'prop_water_tank',
         label: 'Water Tank',
-        xMm: 24,
+        xMm: 30,
         zMm: 14,
         yMm: 0,
         rotationDeg: 0,
@@ -542,7 +542,7 @@ void loop() {
         id: 'level-1',
         type: 'water_level_sensor',
         label: 'Water Level Probe',
-        xMm: 58,
+        xMm: 64,
         zMm: 14,
         yMm: 0,
         rotationDeg: 0,
@@ -572,10 +572,10 @@ void loop() {
     ],
     enclosureOverrides: {
       style: 'open_frame',
-      innerWidthMm: 186,
-      innerLengthMm: 118,
+      innerWidthMm: 196,
+      innerLengthMm: 120,
       innerHeightMm: 42,
-      offsetXMm: -14,
+      offsetXMm: -12,
       offsetZMm: -4,
     },
   },
@@ -1017,7 +1017,7 @@ void loop() {
         zMm: 36,
         yMm: 0,
         rotationDeg: 0,
-        pinMap: { sig: 'D26', vcc: 'VIN', gnd: 'GND' },
+        pinMap: { base: 'D26', vcc: 'VIN', gnd: 'GND' },
       },
       {
         id: 'pump-gh',
@@ -1093,7 +1093,7 @@ void loop() {
       },
       {
         id: 'ew-gh-npn-fan',
-        from: { kind: 'comp', compId: 'npn-gh', pinKey: 'out' },
+        from: { kind: 'comp', compId: 'npn-gh', pinKey: 'collector' },
         to: { kind: 'comp', compId: 'fan-gh', pinKey: 'in' },
         color: '#0EA5E9',
       },
@@ -1105,6 +1105,118 @@ void loop() {
       innerHeightMm: 42,
       offsetXMm: 18,
       offsetZMm: 10,
+    },
+  },
+  {
+    id: 'mini-piano-touch',
+    titleTh: 'มินิเปียโน ESP32 (ปุ่มโน้ต C–G + Passive Buzzer)',
+    titleEn: 'ESP32 Mini Piano (5-Key Tactile + Passive Buzzer)',
+    descTh: 'ESP32 ต่อกับปุ่มกดโน้ตดนตรี 5 คีย์ (C4–G4) และลำโพง Passive Buzzer ขา D25 กดเล่นเสียงโน้ตจริงพร้อมไฟ LED สถานะ',
+    descEn: 'ESP32 wired to 5 tactile note keys (C4–G4) and a passive buzzer on GPIO 25 with live Web Audio tone synthesis.',
+    boardPose: { xMm: -34, zMm: 0, rotationDeg: 0 },
+    code: `// ESP32 Mini Piano — 5 Tactile Keys + Passive Buzzer
+const int KEYS[5]  = {13, 12, 14, 27, 33};
+const int NOTES[5] = {262, 294, 330, 349, 392}; // C4 D4 E4 F4 G4
+const int BUZZER_PIN = 25;
+const int LED_PIN = 2;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  for (int i = 0; i < 5; i++) {
+    pinMode(KEYS[i], INPUT_PULLUP);
+  }
+  Serial.println("ESP32 Mini Piano Ready (Press keys C4-G4)");
+}
+
+void loop() {
+  bool played = false;
+  for (int i = 0; i < 5; i++) {
+    if (digitalRead(KEYS[i]) == LOW) {
+      tone(BUZZER_PIN, NOTES[i]);
+      digitalWrite(LED_PIN, HIGH);
+      Serial.print("note_hz:");
+      Serial.println(NOTES[i]);
+      played = true;
+      break;
+    }
+  }
+  if (!played) {
+    noTone(BUZZER_PIN);
+    digitalWrite(LED_PIN, LOW);
+  }
+  delay(40);
+}`,
+    components: [
+      {
+        id: 'key-c4',
+        type: 'button',
+        label: 'Key C4 (262Hz)',
+        xMm: 12,
+        zMm: -28,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: { sig: 'D13', gnd: 'GND' },
+      },
+      {
+        id: 'key-d4',
+        type: 'button',
+        label: 'Key D4 (294Hz)',
+        xMm: 12,
+        zMm: -14,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: { sig: 'D12', gnd: 'GND' },
+      },
+      {
+        id: 'key-e4',
+        type: 'button',
+        label: 'Key E4 (330Hz)',
+        xMm: 12,
+        zMm: 0,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: { sig: 'D14', gnd: 'GND' },
+      },
+      {
+        id: 'key-f4',
+        type: 'button',
+        label: 'Key F4 (349Hz)',
+        xMm: 12,
+        zMm: 14,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: { sig: 'D27', gnd: 'GND' },
+      },
+      {
+        id: 'key-g4',
+        type: 'button',
+        label: 'Key G4 (392Hz)',
+        xMm: 12,
+        zMm: 28,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: { sig: 'D33', gnd: 'GND' },
+      },
+      {
+        id: 'piano-buz',
+        type: 'buzzer',
+        label: 'Passive Buzzer',
+        xMm: 42,
+        zMm: 0,
+        yMm: 0,
+        rotationDeg: 0,
+        pinMap: { sig: 'D25', gnd: 'GND' },
+      },
+    ],
+    enclosureOverrides: {
+      style: 'snap_fit',
+      innerWidthMm: 118,
+      innerLengthMm: 88,
+      innerHeightMm: 26,
+      offsetXMm: 4,
+      offsetZMm: 0,
     },
   },
 ];

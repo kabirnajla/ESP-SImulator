@@ -1,0 +1,3 @@
+[install]
+# Limit concurrent registry connections so container NAT does not stall on TCP SYN bursts
+networkConcurrency = 12

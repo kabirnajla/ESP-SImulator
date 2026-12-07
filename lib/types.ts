@@ -116,6 +116,8 @@ export interface PlacedComponent {
   color?: string;
   /** Asset ID in public/catalog.json when type === 'cad_glb' */
   cadAssetId?: string;
+  /** Optional explicit resistance value in Ohms for resistor CAD parts */
+  resistanceOhm?: number;
 }
 
 export type WireEndpointRef =
@@ -328,7 +330,60 @@ export interface SimulationState {
   >;
   espNowPackets?: Array<{ fromBoardId: string; toMac: string; payload: string; timeMs: number }>;
   hardwareWarnings?: string[];
+  engineMode?: SimEngineMode;
+  electrical?: ElectricalTelemetry;
+  riscv?: RiscvTelemetry;
   error: string | null;
+}
+
+export type SimEngineMode = 'cpp_interpret' | 'cpp_gcc_hal' | 'micropython' | 'riscv_c3';
+
+export interface ComponentElectricalState {
+  voltageV: number;
+  currentMa: number;
+  powerMw: number;
+  overcurrent: boolean;
+  burned: boolean;
+  missingGnd: boolean;
+  unpowered: boolean;
+  adcVolts?: number;
+  warning?: string;
+}
+
+export interface I2cDeviceStatus {
+  addr: number;
+  compId: string;
+  type: string;
+  label: string;
+  ack: boolean;
+  sdaPin: number | null;
+  sclPin: number | null;
+  reason?: string;
+}
+
+export interface ElectricalTelemetry {
+  boardPowered: boolean;
+  shortCircuit: boolean;
+  overvoltageGpio: number[];
+  faultMessage: string | null;
+  totalCurrentMa: number;
+  rail3v3V: number;
+  rail5vV: number;
+  nodeVoltages: Record<string, number>;
+  components: Record<string, ComponentElectricalState>;
+  i2cDevices: I2cDeviceStatus[];
+  wireSdaPin: number;
+  wireSclPin: number;
+}
+
+export interface RiscvTelemetry {
+  pc: number;
+  cycleCount: number;
+  regs: number[];
+  gpioOut: number;
+  gpioEnable: number;
+  halted: boolean;
+  lastInstrHex: string;
 }
 
 export type CompileBoardId =

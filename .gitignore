@@ -1,5 +1,7 @@
 node_modules/
 .next/
+out/
+.static-export-stage/
 coverage/
 .DS_Store
 *.log

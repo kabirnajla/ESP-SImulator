@@ -7,6 +7,14 @@ export default function nextConfig(phase: string): NextConfig {
   return {
     distDir: phase === PHASE_DEVELOPMENT_SERVER ? 'node_modules/.cache/next-dev' : '.next',
     reactStrictMode: true,
+    productionBrowserSourceMaps: false,
+    outputFileTracingExcludes: {
+      '*': ['./public/models/**', './public/draco/**', './public/assets/**', './hal/**'],
+    },
+    experimental: {
+      webpackMemoryOptimizations: true,
+      webpackBuildWorker: true,
+    },
     eslint: {
       ignoreDuringBuilds: true,
     },
@@ -30,10 +38,17 @@ export default function nextConfig(phase: string): NextConfig {
     webpack: (config, { dev }) => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      if (dev && process.env.DISABLE_HMR === 'true') {
-        config.watchOptions = {
-          ignored: /.*/,
-        };
+      if (dev) {
+        if (process.env.DISABLE_HMR === 'true') {
+          config.watchOptions = {
+            ignored: /.*/,
+          };
+        } else {
+          config.watchOptions = {
+            ...(config.watchOptions ?? {}),
+            ignored: ['**/node_modules/**', '**/.git/**', '**/.playwright-cli/**', '**/.aistudio/**'],
+          };
+        }
       }
       return config;
     },

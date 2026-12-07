@@ -9,17 +9,22 @@ import {
   buildComponentVisual,
   buildEsp32BoardGroup,
   buildJumperWireMesh,
+  buildPinSplitterAdapterMesh,
   buildWireCurve,
   ComponentVisualHandle,
+  computeSharedPinPorts,
   ensureHardwareFontsReady,
   Esp32BoardHandles,
   getEsp32PinWorldLocalPos,
   JumperWireHandle,
   JumperWireMeta,
+  PinSplitterVisualHandle,
   setModelMaxAnisotropy,
   setQuaternionFromUnitVectorsSafe,
+  type EndpointPortRequest,
   type WireEndPinKind,
   type WireObstacleBox,
+  type WirePolylineSample,
 } from '@/lib/esp32Model';
 import { isMcuBoardType } from '@/lib/boardModels';
 import {
@@ -39,14 +44,15 @@ import {
   getComponentFootprintMm,
 } from '@/lib/esp32Pinout';
 import {
-  buildCircuitNetlist,
   checkComponentPower,
+  createNetlistCache,
   ESP32_INPUT_ONLY_GPIOS,
   evaluateRelaySwitchedPower,
   getConnectedEsp32Gpio,
   isButtonSubpart,
   shouldHoverLiftComponent,
 } from '@/lib/circuitNetlist';
+import type { SimLiveStore } from '@/lib/simLiveStore';
 import {
   areWireEndpointsEqual,
   get3DRotatedBoxMetrics,
@@ -94,6 +100,8 @@ import { computeEnclosureMetrics } from '@/lib/stlExporter';
 
 export type CameraPreset = 'iso' | 'top' | 'front' | 'side' | 'enclosure' | 'print_bed';
 export type InteractionTool = 'orbit' | 'move' | 'rotate' | 'wire';
+export type WorkbenchQualityMode = 'auto' | 'high' | 'perf';
+export type WireOpacityMode = 'solid' | 'dim';
 
 export type WireEndpoint = WireEndpointRef;
 
@@ -120,11 +128,14 @@ export interface Workbench3DProps {
   ) => void;
   onToggleButton3D: (componentId: string, pressed: boolean) => void;
   simState: SimulationState;
+  simLiveStore?: SimLiveStore;
   envInputs: EnvironmentInputs;
   enclosureConfig: EnclosureConfig;
   showEnclosureInSim: boolean;
   viewPresentation: ViewPresentation;
   explodeAmount: number;
+  qualityMode?: WorkbenchQualityMode;
+  wireOpacityMode?: WireOpacityMode;
   cameraPresetTrigger: { preset: CameraPreset; seq: number } | null;
   focusTargetTrigger: { target: SelectionTarget; seq: number } | null;
   inspectSubparts?: boolean;
@@ -192,11 +203,14 @@ export default function Workbench3D({
   onReconnectWire,
   onToggleButton3D,
   simState,
+  simLiveStore,
   envInputs,
   enclosureConfig,
   showEnclosureInSim,
   viewPresentation,
   explodeAmount,
+  qualityMode = 'auto',
+  wireOpacityMode = 'solid',
   cameraPresetTrigger,
   focusTargetTrigger,
   inspectSubparts = false,
@@ -264,12 +278,14 @@ export default function Workbench3D({
     extraWires,
     selection,
     pendingWireFrom,
-    simState,
+    simState: simLiveStore ? simLiveStore.getState() : simState,
     envInputs,
     enclosureConfig,
     showEnclosureInSim,
     viewPresentation,
     explodeAmount,
+    qualityMode,
+    wireOpacityMode,
     inspectSubparts,
     highlightedPinLabel,
     highlightedCompId,
@@ -316,12 +332,14 @@ export default function Workbench3D({
       extraWires,
       selection,
       pendingWireFrom,
-      simState,
+      simState: simLiveStore ? simLiveStore.getState() : simState,
       envInputs,
       enclosureConfig,
       showEnclosureInSim,
       viewPresentation,
       explodeAmount,
+      qualityMode,
+      wireOpacityMode,
       inspectSubparts,
       highlightedPinLabel,
       highlightedCompId,
@@ -337,11 +355,14 @@ export default function Workbench3D({
     selection,
     pendingWireFrom,
     simState,
+    simLiveStore,
     envInputs,
     enclosureConfig,
     showEnclosureInSim,
     viewPresentation,
     explodeAmount,
+    qualityMode,
+    wireOpacityMode,
     inspectSubparts,
     highlightedPinLabel,
     highlightedCompId,
@@ -352,6 +373,7 @@ export default function Workbench3D({
     rebuildEnclosure: () => void;
     updateSimulationVisuals: () => void;
     updateSelectionVisuals: () => void;
+    syncRenderQuality: () => void;
     applyCameraPreset: (preset: CameraPreset) => void;
     focusOnTarget: (target: SelectionTarget) => void;
     requestRender: () => void;
@@ -377,7 +399,7 @@ export default function Workbench3D({
     })();
 
     const computePixelRatio = () => {
-      if (isSoftwareGl) return 1;
+      if (isSoftwareGl || liveStateRef.current.qualityMode === 'perf') return 1;
       const rect = container.getBoundingClientRect();
       const viewportScale =
         container.clientWidth > 0
@@ -394,12 +416,13 @@ export default function Workbench3D({
       powerPreference: 'high-performance',
     });
     const pixelRatio = computePixelRatio();
+    let lastQualityPixelRatio = pixelRatio;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.enabled = !isSoftwareGl && liveStateRef.current.qualityMode !== 'perf';
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
@@ -437,7 +460,7 @@ export default function Workbench3D({
 
     const keyLight = new THREE.DirectionalLight(0xfff4e6, 1.55);
     keyLight.position.set(75, 130, 85);
-    keyLight.castShadow = !isSoftwareGl;
+    keyLight.castShadow = !isSoftwareGl && liveStateRef.current.qualityMode !== 'perf';
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.left = -120;
     keyLight.shadow.camera.right = 120;
@@ -452,6 +475,7 @@ export default function Workbench3D({
     scene.add(rimLight);
 
     let currentGridHalf = 130;
+    let currentShadowHalf = 120;
     let deskGeo = new THREE.PlaneGeometry(520, 520);
     const deskMat = new THREE.ShadowMaterial({
       color: 0x3b2f20,
@@ -503,6 +527,16 @@ export default function Workbench3D({
         );
       }
 
+      const nextShadowHalf = Math.min(340, Math.max(95, Math.round(maxExtent * 1.15)));
+      if (Math.abs(nextShadowHalf - currentShadowHalf) >= 8) {
+        currentShadowHalf = nextShadowHalf;
+        keyLight.shadow.camera.left = -nextShadowHalf;
+        keyLight.shadow.camera.right = nextShadowHalf;
+        keyLight.shadow.camera.top = nextShadowHalf;
+        keyLight.shadow.camera.bottom = -nextShadowHalf;
+        keyLight.shadow.camera.updateProjectionMatrix();
+      }
+
       // Snap half-size in 40mm steps starting at 130mm so size = reqHalf * 2 stays cleanly divisible by 10mm
       const reqHalf = Math.min(
         1300,
@@ -529,13 +563,6 @@ export default function Workbench3D({
       controls.maxDistance = Math.max(310, reqHalf * 2.5);
       camera.far = Math.max(850, reqHalf * 5);
       camera.updateProjectionMatrix();
-
-      const shadowHalf = Math.min(480, Math.max(120, reqHalf));
-      keyLight.shadow.camera.left = -shadowHalf;
-      keyLight.shadow.camera.right = shadowHalf;
-      keyLight.shadow.camera.top = shadowHalf;
-      keyLight.shadow.camera.bottom = -shadowHalf;
-      keyLight.shadow.camera.updateProjectionMatrix();
     };
 
     const bedOutlineGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(220, 0.2, 220));
@@ -554,14 +581,21 @@ export default function Workbench3D({
     const enclosureRoot = new THREE.Group();
     scene.add(circuitRoot, enclosureRoot);
 
+    interface CompHandleEntry {
+      handle: ComponentVisualHandle;
+      comp: PlacedComponent;
+      topoKey: string;
+      localBox: THREE.Box3;
+    }
+
     let esp32Handles: Esp32BoardHandles | null = null;
-    const compHandlesMap = new Map<
-      string,
-      { handle: ComponentVisualHandle; comp: PlacedComponent; topoKey: string }
-    >();
+    const esp32LocalBox = new THREE.Box3();
+    const compHandlesMap = new Map<string, CompHandleEntry>();
     let wireHandles: JumperWireHandle[] = [];
+    let splitterHandles: PinSplitterVisualHandle[] = [];
     const wiresGroup = new THREE.Group();
     circuitRoot.add(wiresGroup);
+    const netlistCache = createNetlistCache();
 
     let activeDragBoardPose: BoardPose | null = null;
     let activeDragComp: PlacedComponent | null = null;
@@ -865,12 +899,47 @@ export default function Workbench3D({
     const _tmpVecB = new THREE.Vector3();
     const _tmpVecC = new THREE.Vector3();
     const _tmpBox = new THREE.Box3();
+    const _rayBox = new THREE.Box3();
+    const _localBoxMat = new THREE.Matrix4();
     const _tmpCenter = new THREE.Vector3();
     const _tmpSize = new THREE.Vector3();
     const _tmpDir = new THREE.Vector3();
     const _tmpUpVec = new THREE.Vector3(0, 1, 0);
     const _tmpZVec = new THREE.Vector3(0, 0, 1);
     const _tmpMatInv = new THREE.Matrix4();
+
+    function computeGroupLocalBox(grp: THREE.Object3D, out: THREE.Box3) {
+      const px = grp.position.x;
+      const py = grp.position.y;
+      const pz = grp.position.z;
+      const qx = grp.quaternion.x;
+      const qy = grp.quaternion.y;
+      const qz = grp.quaternion.z;
+      const qw = grp.quaternion.w;
+      const sx = grp.scale.x;
+      const sy = grp.scale.y;
+      const sz = grp.scale.z;
+      grp.position.set(0, 0, 0);
+      grp.quaternion.identity();
+      grp.scale.set(1, 1, 1);
+      if (grp.parent) {
+        grp.parent.updateWorldMatrix(true, false);
+        grp.updateMatrixWorld(true);
+        out.setFromObject(grp);
+        if (!out.isEmpty()) {
+          _localBoxMat.copy(grp.parent.matrixWorld).invert();
+          out.applyMatrix4(_localBoxMat);
+        }
+      } else {
+        grp.updateMatrixWorld(true);
+        out.setFromObject(grp);
+      }
+      if (!out.isEmpty()) out.expandByScalar(3.5);
+      grp.position.set(px, py, pz);
+      grp.quaternion.set(qx, qy, qz, qw);
+      grp.scale.set(sx, sy, sz);
+      grp.updateMatrixWorld(true);
+    }
 
     function resolveEndpointLocalPose(
       ep: WireEndpoint,
@@ -1049,7 +1118,8 @@ export default function Workbench3D({
       const st = liveStateRef.current;
       const isPrintBed = st.mode === 'enclosure' && st.viewPresentation === 'print_bed';
 
-      // Wire highlight (supports both pinMap and extraWires)
+      // Wire highlight & clarity dimming (supports both pinMap and extraWires)
+      const wireBaseOpacity = st.wireOpacityMode === 'dim' ? 0.24 : 1;
       for (const wh of wireHandles) {
         let isWireSel = false;
         if (st.selection?.kind === 'wire' && wh.meta?.kind === 'pinMap') {
@@ -1060,6 +1130,7 @@ export default function Workbench3D({
           isWireSel = wh.meta.wireId === st.selection.id;
         }
         wh.setHighlighted(isWireSel);
+        wh.setOpacity?.(isWireSel ? 1 : wireBaseOpacity);
       }
 
       if (isPrintBed) {
@@ -1235,8 +1306,36 @@ export default function Workbench3D({
           liftAnimating = true;
         }
 
-        if (simRunning && handle.tickVisual) {
+        // Tactile pushbuttons and locally pressed controls animate even when simulation is paused
+        const buttonAnimating =
+          comp.type === 'button' &&
+          (Boolean(st.envInputs.buttonStates[id]) || Boolean(localPressedButtons.get(id)) || buttonReleaseAnimating.has(id));
+        if ((simRunning || buttonAnimating) && handle.tickVisual) {
           handle.tickVisual(dt, elapsedSec);
+          if (buttonAnimating) {
+            if (!localPressedButtons.get(id) && !st.envInputs.buttonStates[id]) {
+              const rem = (buttonReleaseAnimating.get(id) ?? 0) - dt;
+              if (rem <= 0) buttonReleaseAnimating.delete(id);
+              else buttonReleaseAnimating.set(id, rem);
+            }
+            liftAnimating = true;
+          }
+        }
+
+        // Smooth tactile depression for physical buttons mounted on MCU/SBC boards
+        if (handle.buttonPlungers) {
+          for (const bp of handle.buttonPlungers) {
+            const targetPress = localPressedButtons.get(bp.id) ? 1 : 0;
+            const curPress = boardBtnPressLevels.get(bp.id) ?? 0;
+            const nextPress = isSoftwareGl
+              ? targetPress
+              : THREE.MathUtils.damp(curPress, targetPress, 28, Math.max(0.004, dt));
+            boardBtnPressLevels.set(bp.id, nextPress);
+            bp.mesh.position.y = bp.restY - nextPress * bp.travel;
+            if (Math.abs(nextPress - targetPress) > 0.004) {
+              liftAnimating = true;
+            }
+          }
         }
 
         // Smooth selective micro-lift for individual sub-parts on MCU / Raspberry Pi boards (buttons never lift)
@@ -1261,7 +1360,7 @@ export default function Workbench3D({
         }
       }
 
-      // Smooth selective micro-lift for ESP32 DevKit V1 sub-parts (EN / BOOT buttons never lift on hover)
+      // Smooth selective micro-lift for ESP32 DevKit V1 sub-parts (EN / BOOT buttons animate depression instead of lifting)
       if (esp32Handles) {
         const subpartsAllowed =
           !isPrintBed &&
@@ -1280,6 +1379,20 @@ export default function Workbench3D({
           subpartLifts.set(sub.id, nextLift);
           sub.group.position.y = sub.baseY + nextLift;
           if (Math.abs(nextLift - targetLift) > 0.025) {
+            liftAnimating = true;
+          }
+        }
+        for (const btnId of ['__esp32_en__', '__esp32_boot__'] as const) {
+          const plunger = esp32Handles.buttonPlungers[btnId];
+          if (!plunger) continue;
+          const targetPress = localPressedButtons.get(btnId) ? 1 : 0;
+          const curPress = boardBtnPressLevels.get(btnId) ?? 0;
+          const nextPress = isSoftwareGl
+            ? targetPress
+            : THREE.MathUtils.damp(curPress, targetPress, 28, Math.max(0.004, dt));
+          boardBtnPressLevels.set(btnId, nextPress);
+          plunger.mesh.position.y = plunger.restY - nextPress * 0.34;
+          if (Math.abs(nextPress - targetPress) > 0.004) {
             liftAnimating = true;
           }
         }
@@ -1741,6 +1854,45 @@ export default function Workbench3D({
       }
     }
 
+    let isOrbitInteracting = false;
+
+    const syncRenderQuality = () => {
+      const qMode = liveStateRef.current.qualityMode;
+      const wantShadows = !isSoftwareGl && qMode !== 'perf';
+      if (renderer.shadowMap.enabled !== wantShadows || keyLight.castShadow !== wantShadows) {
+        renderer.shadowMap.enabled = wantShadows;
+        keyLight.castShadow = wantShadows;
+        renderer.shadowMap.needsUpdate = true;
+      }
+      const nextPr = computePixelRatio();
+      if (Math.abs(nextPr - lastQualityPixelRatio) > 0.01) {
+        lastQualityPixelRatio = nextPr;
+        const cw = container.clientWidth || 800;
+        const ch = container.clientHeight || 600;
+        renderer.setPixelRatio(nextPr);
+        renderer.setSize(cw, ch);
+        outlinePass.setSize(cw, ch, nextPr);
+      }
+    };
+
+    const renderViewport = () => {
+      const qMode = liveStateRef.current.qualityMode;
+      const heavyScene =
+        compHandlesMap.size + (liveStateRef.current.boardPresent ? 1 : 0) >= 15;
+      const interacting =
+        isOrbitInteracting ||
+        dragSession !== null ||
+        rotateSession !== null ||
+        wireDragSession !== null;
+      const skipOutline =
+        qMode === 'perf' || (qMode === 'auto' && heavyScene && interacting);
+      if (skipOutline) {
+        renderer.render(scene, camera);
+      } else {
+        outlinePass.render(scene, camera);
+      }
+    };
+
     function requestRender() {
       if (disposed || renderBusy) {
         if (renderBusy) renderDirty = true;
@@ -1757,7 +1909,7 @@ export default function Workbench3D({
         processPendingDragOrRotate();
         const keepGoing = applyTransforms(dt);
         controls.update();
-        outlinePass.render(scene, camera);
+        renderViewport();
 
         const done = () => {
           renderBusy = false;
@@ -1770,6 +1922,7 @@ export default function Workbench3D({
 
     controls.addEventListener('change', requestRender);
     controls.addEventListener('start', () => {
+      isOrbitInteracting = true;
       camTransition = null;
       hoveredCompId = null;
       hoveredIsEsp32 = false;
@@ -1778,6 +1931,20 @@ export default function Workbench3D({
       hideCalloutDom();
       setContextMenu(null);
     });
+    controls.addEventListener('end', () => {
+      isOrbitInteracting = false;
+      requestRender();
+    });
+
+    function makeCanonicalPinKey(ep: WireEndpoint, pos: THREE.Vector3): string {
+      const rx = pos.x.toFixed(1);
+      const ry = pos.y.toFixed(1);
+      const rz = pos.z.toFixed(1);
+      if (ep.kind === 'esp32') {
+        return `esp32:${rx},${ry},${rz}`;
+      }
+      return `comp:${ep.compId}:${ep.pinKey}:${rx},${rz}`;
+    }
 
     function rebuildWiresOnly(
       bp: BoardPose,
@@ -1786,10 +1953,24 @@ export default function Workbench3D({
       extraWiresList: WireConnection[],
     ) {
       for (const wh of wireHandles) wh.dispose();
+      for (const sp of splitterHandles) sp.dispose();
       wireHandles = [];
+      splitterHandles = [];
       wiresGroup.clear();
 
       const obstacles = buildCircuitWireObstacles(bp, boardPresentFlag, comps);
+      interface PendingWireSpec {
+        slotId: string;
+        fromEp: WireEndpoint;
+        toEp: WireEndpoint;
+        fromPose: { pos: THREE.Vector3; normal: THREE.Vector3 };
+        toPose: { pos: THREE.Vector3; normal: THREE.Vector3 };
+        fromKind: WireEndPinKind;
+        toKind: WireEndPinKind;
+        color: string;
+        meta: JumperWireMeta;
+      }
+      const pendingWires: PendingWireSpec[] = [];
 
       if (boardPresentFlag && esp32Handles) {
         esp32Handles.group.updateMatrix();
@@ -1799,9 +1980,11 @@ export default function Workbench3D({
           entry.handle.group.updateMatrix();
           for (const [pinKey, targetPinLabel] of Object.entries(comp.pinMap)) {
             if (!targetPinLabel) continue;
-            const endPose = resolveEndpointLocalPose({ kind: 'comp', compId: comp.id, pinKey });
+            const fromEp: WireEndpoint = { kind: 'esp32', pinLabel: targetPinLabel };
+            const toEp: WireEndpoint = { kind: 'comp', compId: comp.id, pinKey };
+            const endPose = resolveEndpointLocalPose(toEp);
             const startPose = resolveEndpointLocalPose(
-              { kind: 'esp32', pinLabel: targetPinLabel },
+              fromEp,
               comp.xMm < bp.xMm ? 'left' : 'right',
             );
             if (!endPose || !startPose) continue;
@@ -1812,31 +1995,27 @@ export default function Workbench3D({
                 : pinKey === 'vcc'
                   ? '#DC2626'
                   : pinMeta?.defaultColor || '#F97316';
-            const wire = buildJumperWireMesh(
-              startPose.pos,
-              endPose.pos,
-              wireColor,
-              {
+            pendingWires.push({
+              slotId: `pinMap:${comp.id}:${pinKey}`,
+              fromEp,
+              toEp,
+              fromPose: startPose,
+              toPose: endPose,
+              fromKind: 'male',
+              toKind: resolveEndpointPinKind(toEp),
+              color: wireColor,
+              meta: {
                 kind: 'pinMap',
                 compId: comp.id,
                 pinKey,
                 esp32PinLabel: targetPinLabel,
               },
-              {
-                startNormal: startPose.normal,
-                endNormal: endPose.normal,
-                startKind: 'male',
-                endKind: resolveEndpointPinKind({ kind: 'comp', compId: comp.id, pinKey }),
-                obstacles,
-              },
-            );
-            wiresGroup.add(wire.mesh);
-            wireHandles.push(wire);
+            });
           }
         }
       }
 
-      // Render arbitrary point-to-point extra wires (Breadboard, Comp <-> Comp, ESP32 <-> Breadboard)
+      // Arbitrary point-to-point extra wires (Breadboard, Comp <-> Comp, ESP32 <-> Breadboard)
       for (const ew of extraWiresList) {
         const pFrom = resolveEndpointLocalPose(ew.from);
         const pTo = resolveEndpointLocalPose(ew.to);
@@ -1852,30 +2031,87 @@ export default function Workbench3D({
           (ew.from.kind === 'comp' && ew.from.pinKey.includes('pos')) ||
           (ew.to.kind === 'comp' && ew.to.pinKey.includes('pos'));
         const color = ew.color || (guessGnd ? '#1E293B' : guessV ? '#DC2626' : '#0EA5E9');
-        const wire = buildJumperWireMesh(
-          pFrom.pos,
-          pTo.pos,
+        pendingWires.push({
+          slotId: `extra:${ew.id}`,
+          fromEp: ew.from,
+          toEp: ew.to,
+          fromPose: pFrom,
+          toPose: pTo,
+          fromKind: resolveEndpointPinKind(ew.from),
+          toKind: resolveEndpointPinKind(ew.to),
           color,
-          {
+          meta: {
             kind: 'extra',
             wireId: ew.id,
             from: ew.from,
             to: ew.to,
           },
+        });
+      }
+
+      // Resolve shared pins into realistic 1-to-N DuPont Y-Splitter manifolds with spaced ports
+      const portRequests: EndpointPortRequest[] = [];
+      for (const pw of pendingWires) {
+        portRequests.push({
+          wireSlotId: `${pw.slotId}:from`,
+          canonicalPinKey: makeCanonicalPinKey(pw.fromEp, pw.fromPose.pos),
+          basePos: pw.fromPose.pos,
+          baseNormal: pw.fromPose.normal,
+          farPos: pw.toPose.pos,
+          wireColor: pw.color,
+          basePinKind: pw.fromKind,
+        });
+        portRequests.push({
+          wireSlotId: `${pw.slotId}:to`,
+          canonicalPinKey: makeCanonicalPinKey(pw.toEp, pw.toPose.pos),
+          basePos: pw.toPose.pos,
+          baseNormal: pw.toPose.normal,
+          farPos: pw.fromPose.pos,
+          wireColor: pw.color,
+          basePinKind: pw.toKind,
+        });
+      }
+
+      const { resolved, splitters } = computeSharedPinPorts(portRequests);
+      for (const spSpec of splitters) {
+        const spHandle = buildPinSplitterAdapterMesh(spSpec);
+        wiresGroup.add(spHandle.mesh);
+        splitterHandles.push(spHandle);
+      }
+
+      // Route longer spans after shorter local runs? Actually sort shorter spans first so longer wires naturally arch over shorter ones!
+      const routedOrder = pendingWires
+        .map((pw, idx) => ({ pw, idx, len: pw.fromPose.pos.distanceToSquared(pw.toPose.pos) }))
+        .sort((a, b) => a.len - b.len);
+
+      const routedPolys: WirePolylineSample[] = [];
+      for (let layerIdx = 0; layerIdx < routedOrder.length; layerIdx++) {
+        const { pw } = routedOrder[layerIdx];
+        const aFrom = resolved.get(`${pw.slotId}:from`);
+        const aTo = resolved.get(`${pw.slotId}:to`);
+        const wire = buildJumperWireMesh(
+          aFrom?.portPos ?? pw.fromPose.pos,
+          aTo?.portPos ?? pw.toPose.pos,
+          pw.color,
+          pw.meta,
           {
-            startNormal: pFrom.normal,
-            endNormal: pTo.normal,
-            startKind: resolveEndpointPinKind(ew.from),
-            endKind: resolveEndpointPinKind(ew.to),
+            startNormal: aFrom?.portNormal ?? pw.fromPose.normal,
+            endNormal: aTo?.portNormal ?? pw.toPose.normal,
+            startKind: aFrom?.effectivePinKind ?? pw.fromKind,
+            endKind: aTo?.effectivePinKind ?? pw.toKind,
             obstacles,
+            fastPreview: false,
+            existingWires: routedPolys,
+            wireLayerIndex: layerIdx,
           },
         );
         wiresGroup.add(wire.mesh);
         wireHandles.push(wire);
+        routedPolys.push(wire.curvePolyline);
       }
     }
 
-    // Fast in-place wire update during active 60fps drag/rotate: ONLY updates wires attached to movedId
+    // Fast in-place wire update during active 60fps drag/rotate: repositions plugs & splitters smoothly without full solver cost
     function updateConnectedWiresFast(
       movedId: '__esp32__' | string,
       bp: BoardPose,
@@ -1887,42 +2123,132 @@ export default function Workbench3D({
       const compById = new Map<string, PlacedComponent>();
       for (const c of comps) compById.set(c.id, c);
 
-      for (const wh of wireHandles) {
+      // Recompute splitter manifolds so Y-splitters stay locked onto moving boards/components during drag
+      for (const sp of splitterHandles) {
+        wiresGroup.remove(sp.mesh);
+        sp.dispose();
+      }
+      splitterHandles = [];
+
+      const requests: EndpointPortRequest[] = [];
+      const resolvedWires: Array<{
+        wh: JumperWireHandle;
+        slotId: string;
+        fromPos: THREE.Vector3;
+        fromNormal: THREE.Vector3;
+        toPos: THREE.Vector3;
+        toNormal: THREE.Vector3;
+        touched: boolean;
+      }> = [];
+
+      for (let i = 0; i < wireHandles.length; i++) {
+        const wh = wireHandles[i];
         const meta = wh.meta;
         if (!meta) continue;
         if (meta.kind === 'pinMap') {
-          if (movedId !== '__esp32__' && meta.compId !== movedId) continue;
           const comp = compById.get(meta.compId);
           if (!comp) continue;
-          const endPose = resolveEndpointLocalPose({ kind: 'comp', compId: meta.compId, pinKey: meta.pinKey });
+          const fromEp: WireEndpoint = { kind: 'esp32', pinLabel: meta.esp32PinLabel };
+          const toEp: WireEndpoint = { kind: 'comp', compId: meta.compId, pinKey: meta.pinKey };
+          const endPose = resolveEndpointLocalPose(toEp);
           const startPose = resolveEndpointLocalPose(
-            { kind: 'esp32', pinLabel: meta.esp32PinLabel },
+            fromEp,
             comp.xMm < bp.xMm ? 'left' : 'right',
           );
-          if (startPose && endPose) {
-            wh.updateEndpoints(
-              startPose.pos,
-              endPose.pos,
-              startPose.normal,
-              endPose.normal,
-              obstacles,
-              true,
-            );
-          }
+          if (!startPose || !endPose) continue;
+          const slotId = `fast:${i}`;
+          const wireColor = '#64748b';
+          requests.push(
+            {
+              wireSlotId: `${slotId}:from`,
+              canonicalPinKey: makeCanonicalPinKey(fromEp, startPose.pos),
+              basePos: startPose.pos,
+              baseNormal: startPose.normal,
+              farPos: endPose.pos,
+              wireColor,
+              basePinKind: 'male',
+            },
+            {
+              wireSlotId: `${slotId}:to`,
+              canonicalPinKey: makeCanonicalPinKey(toEp, endPose.pos),
+              basePos: endPose.pos,
+              baseNormal: endPose.normal,
+              farPos: startPose.pos,
+              wireColor,
+              basePinKind: resolveEndpointPinKind(toEp),
+            },
+          );
+          resolvedWires.push({
+            wh,
+            slotId,
+            fromPos: startPose.pos,
+            fromNormal: startPose.normal,
+            toPos: endPose.pos,
+            toNormal: endPose.normal,
+            touched: movedId === '__esp32__' || meta.compId === movedId,
+          });
         } else if (meta.kind === 'extra') {
+          const pFrom = resolveEndpointLocalPose(meta.from);
+          const pTo = resolveEndpointLocalPose(meta.to);
+          if (!pFrom || !pTo) continue;
+          const slotId = `fast:${i}`;
+          const wireColor = '#64748b';
+          requests.push(
+            {
+              wireSlotId: `${slotId}:from`,
+              canonicalPinKey: makeCanonicalPinKey(meta.from, pFrom.pos),
+              basePos: pFrom.pos,
+              baseNormal: pFrom.normal,
+              farPos: pTo.pos,
+              wireColor,
+              basePinKind: resolveEndpointPinKind(meta.from),
+            },
+            {
+              wireSlotId: `${slotId}:to`,
+              canonicalPinKey: makeCanonicalPinKey(meta.to, pTo.pos),
+              basePos: pTo.pos,
+              baseNormal: pTo.normal,
+              farPos: pFrom.pos,
+              wireColor,
+              basePinKind: resolveEndpointPinKind(meta.to),
+            },
+          );
           const touchesFrom =
             (movedId === '__esp32__' && meta.from.kind === 'esp32') ||
             (meta.from.kind === 'comp' && meta.from.compId === movedId);
           const touchesTo =
             (movedId === '__esp32__' && meta.to.kind === 'esp32') ||
             (meta.to.kind === 'comp' && meta.to.compId === movedId);
-          if (!touchesFrom && !touchesTo) continue;
-          const pFrom = resolveEndpointLocalPose(meta.from);
-          const pTo = resolveEndpointLocalPose(meta.to);
-          if (pFrom && pTo) {
-            wh.updateEndpoints(pFrom.pos, pTo.pos, pFrom.normal, pTo.normal, obstacles, true);
-          }
+          resolvedWires.push({
+            wh,
+            slotId,
+            fromPos: pFrom.pos,
+            fromNormal: pFrom.normal,
+            toPos: pTo.pos,
+            toNormal: pTo.normal,
+            touched: touchesFrom || touchesTo,
+          });
         }
+      }
+
+      const { resolved, splitters } = computeSharedPinPorts(requests);
+      for (const spSpec of splitters) {
+        const spHandle = buildPinSplitterAdapterMesh(spSpec);
+        wiresGroup.add(spHandle.mesh);
+        splitterHandles.push(spHandle);
+      }
+      for (const item of resolvedWires) {
+        if (!item.touched) continue;
+        const aFrom = resolved.get(`${item.slotId}:from`);
+        const aTo = resolved.get(`${item.slotId}:to`);
+        item.wh.updateEndpoints(
+          aFrom?.portPos ?? item.fromPos,
+          aTo?.portPos ?? item.toPos,
+          aFrom?.portNormal ?? item.fromNormal,
+          aTo?.portNormal ?? item.toNormal,
+          obstacles,
+          true,
+        );
       }
     }
 
@@ -1957,17 +2283,23 @@ export default function Workbench3D({
           applyCompTransform(existing.handle.group, comp, hoverLifts.get(comp.id) ?? 0);
           existing.handle.group.updateMatrix();
         } else {
+          const localBox = new THREE.Box3();
           const handle = buildComponentVisual(comp, () => {
             if (disposed) return;
             const curSt = liveStateRef.current;
+            const entryRef = compHandlesMap.get(comp.id);
+            if (entryRef) {
+              computeGroupLocalBox(entryRef.handle.group, entryRef.localBox);
+            }
             rebuildWiresOnly(curSt.boardPose, curSt.boardPresent, curSt.components, curSt.extraWires);
             updateSelectionVisuals();
             requestRender();
           });
+          computeGroupLocalBox(handle.group, localBox);
           applyCompTransform(handle.group, comp, 0);
           handle.group.updateMatrix();
           circuitRoot.add(handle.group);
-          compHandlesMap.set(comp.id, { handle, comp, topoKey });
+          compHandlesMap.set(comp.id, { handle, comp, topoKey, localBox });
         }
       }
 
@@ -2057,7 +2389,7 @@ export default function Workbench3D({
 
       const liveWaterPct = sim.waterLevelPct ?? env.waterLevelPct ?? 25;
       const fedTankIds = syncPumpTankTargets(liveWaterPct);
-      const netlist = buildCircuitNetlist(bpPresent, comps, ew);
+      const netlist = netlistCache.get(bpPresent, comps, ew);
 
       for (const [id, { handle, comp }] of compHandlesMap.entries()) {
         const isPowered = checkComponentPower(netlist, comp.id).powered;
@@ -2405,6 +2737,7 @@ export default function Workbench3D({
       rebuildEnclosure,
       updateSimulationVisuals,
       updateSelectionVisuals,
+      syncRenderQuality,
       applyCameraPreset,
       focusOnTarget,
       requestRender,
@@ -2421,6 +2754,10 @@ export default function Workbench3D({
     let pointerDownPos = { x: 0, y: 0 };
     let rightDownPos: { x: number; y: number } | null = null;
     let activeButtonId: string | null = null;
+    let wasButtonPress = false;
+    const localPressedButtons = new Map<string, boolean>();
+    const boardBtnPressLevels = new Map<string, number>();
+    const buttonReleaseAnimating = new Map<string, number>();
     let dragSession:
       | {
           kind: 'board';
@@ -2656,6 +2993,41 @@ export default function Workbench3D({
       raycaster.setFromCamera(pointer, camera);
     };
 
+    const appendIntersectingTargets = (
+      targets: THREE.Object3D[],
+      includeEsp32: boolean,
+      compFilter?: (entry: CompHandleEntry) => boolean,
+    ) => {
+      circuitRoot.updateWorldMatrix(true, false);
+      if (includeEsp32 && esp32Handles && liveStateRef.current.boardPresent) {
+        esp32Handles.group.updateWorldMatrix(false, false);
+        if (esp32LocalBox.isEmpty()) {
+          esp32Handles.group.updateMatrixWorld(true);
+          targets.push(esp32Handles.group);
+        } else {
+          _rayBox.copy(esp32LocalBox).applyMatrix4(esp32Handles.group.matrixWorld);
+          if (raycaster.ray.intersectsBox(_rayBox)) {
+            esp32Handles.group.updateMatrixWorld(true);
+            targets.push(esp32Handles.group);
+          }
+        }
+      }
+      for (const entry of compHandlesMap.values()) {
+        if (compFilter && !compFilter(entry)) continue;
+        entry.handle.group.updateWorldMatrix(false, false);
+        if (entry.localBox.isEmpty()) {
+          entry.handle.group.updateMatrixWorld(true);
+          targets.push(entry.handle.group);
+        } else {
+          _rayBox.copy(entry.localBox).applyMatrix4(entry.handle.group.matrixWorld);
+          if (raycaster.ray.intersectsBox(_rayBox)) {
+            entry.handle.group.updateMatrixWorld(true);
+            targets.push(entry.handle.group);
+          }
+        }
+      }
+    };
+
     const pickPinAtPointer = (
       excludeSelf?: WireEndpoint,
     ): {
@@ -2666,10 +3038,8 @@ export default function Workbench3D({
       distance: number;
     } | null => {
       const targets: THREE.Object3D[] = [];
-      if (esp32Handles && liveStateRef.current.boardPresent) {
-        targets.push(esp32Handles.group);
-      }
-      for (const { handle } of compHandlesMap.values()) targets.push(handle.group);
+      appendIntersectingTargets(targets, true);
+      if (targets.length === 0) return null;
       const hits = raycaster.intersectObjects(targets, true);
       for (const h of hits) {
         if (h.object.userData?.esp32PinLabel) {
@@ -2808,8 +3178,8 @@ export default function Workbench3D({
 
     const pickHardwareAtPointer = (): SelectionTarget => {
       const targets: THREE.Object3D[] = [];
-      if (esp32Handles && liveStateRef.current.boardPresent) targets.push(esp32Handles.group);
-      for (const { handle } of compHandlesMap.values()) targets.push(handle.group);
+      appendIntersectingTargets(targets, true);
+      if (targets.length === 0) return null;
       const hits = raycaster.intersectObjects(targets, true);
       if (hits.length === 0) return null;
       let cur: THREE.Object3D | null = hits[0].object;
@@ -2840,7 +3210,10 @@ export default function Workbench3D({
       const st = liveStateRef.current;
       if (!esp32Handles || !st.boardPresent) return null;
       if (st.interactionTool === 'wire' && !st.inspectSubparts) return null;
-      const hits = raycaster.intersectObjects([esp32Handles.group], true);
+      const targets: THREE.Object3D[] = [];
+      appendIntersectingTargets(targets, true, () => false);
+      if (targets.length === 0) return null;
+      const hits = raycaster.intersectObjects(targets, true);
       for (const h of hits) {
         // Never allow decorative glow sprites or pin hit-spheres to leak subpart hits!
         if ((h.object as THREE.Sprite).isSprite) continue;
@@ -2864,11 +3237,11 @@ export default function Workbench3D({
       const st = liveStateRef.current;
       if (st.interactionTool === 'wire' && !st.inspectSubparts) return null;
       const boardGroups: THREE.Object3D[] = [];
-      for (const { handle } of compHandlesMap.values()) {
-        if (handle.subparts && Object.keys(handle.subparts).length > 0) {
-          boardGroups.push(handle.group);
-        }
-      }
+      appendIntersectingTargets(
+        boardGroups,
+        false,
+        ({ handle }) => Boolean(handle.subparts && Object.keys(handle.subparts).length > 0),
+      );
       if (boardGroups.length === 0) return null;
       const hits = raycaster.intersectObjects(boardGroups, true);
       for (const h of hits) {
@@ -2901,6 +3274,26 @@ export default function Workbench3D({
       e.preventDefault();
     };
 
+    const pickInteractiveButtonAtPointer = (): string | null => {
+      const targets: THREE.Object3D[] = [];
+      appendIntersectingTargets(targets, true);
+      if (targets.length === 0) return null;
+      const hits = raycaster.intersectObjects(targets, true);
+      for (const h of hits) {
+        if ((h.object as THREE.Sprite).isSprite) continue;
+        if (h.object.userData?.esp32PinLabel || h.object.userData?.compPinKey) continue;
+        const btnId =
+          h.object.userData?.interactiveButtonId ??
+          h.object.userData?.interactiveBoardBtnId;
+        if (btnId) return String(btnId);
+        // Stop on solid opaque front mesh so background buttons can't be clicked through boards
+        if ((h.object as THREE.Mesh).material && !(h.object as THREE.Mesh).material.valueOf()) continue;
+        const mat = (h.object as THREE.Mesh).material as THREE.Material | undefined;
+        if (mat && mat.visible !== false) return null;
+      }
+      return null;
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       syncViewportRect();
       if (e.button === 2) {
@@ -2909,6 +3302,7 @@ export default function Workbench3D({
       }
       if (e.button !== 0) return;
       setContextMenu(null);
+      wasButtonPress = false;
       pointerDownPos = { x: e.clientX, y: e.clientY };
       updatePointer(e);
       const st = liveStateRef.current;
@@ -2932,6 +3326,26 @@ export default function Workbench3D({
       }
 
       const pinHit = tool === 'wire' ? pickPinAtPointer() : null;
+
+      // 0b. Priority physical tactile 3D button press (works immediately in Orbit/Move/Inspect, and in Wire mode when not clicking a pin)
+      if (tool !== 'wire' || !pinHit) {
+        const hitBtnId = pickInteractiveButtonAtPointer();
+        if (hitBtnId) {
+          activeButtonId = hitBtnId;
+          wasButtonPress = true;
+          controls.enabled = false;
+          localPressedButtons.set(hitBtnId, true);
+          const isCompButton = !hitBtnId.startsWith('__esp32_') && !hitBtnId.includes(':');
+          if (isCompButton) {
+            const entry = compHandlesMap.get(hitBtnId);
+            entry?.handle.updateVisual({ buttonPressed: true });
+            callbacksRef.current.onToggleButton3D(hitBtnId, true);
+          }
+          requestRender();
+          return;
+        }
+      }
+
       const hitWire = tool === 'wire' || tool === 'move' ? pickWireAtPointer() : null;
 
       // 1. Reconnect an existing wire if grabbing its plug in Move mode OR grabbing a wire away from any pin in Wire mode
@@ -2977,9 +3391,6 @@ export default function Workbench3D({
       }
 
       // 3. Move tool: drag hardware without overlap
-      const compGroups: THREE.Object3D[] = [];
-      for (const { handle } of compHandlesMap.values()) compGroups.push(handle.group);
-
       if (tool === 'move') {
         dragPlane.constant = -circuitRoot.position.y;
         const hwHit = pickHardwareAtPointer();
@@ -3078,15 +3489,6 @@ export default function Workbench3D({
             return;
           }
         }
-      }
-
-      // 4. Tactile 3D button press
-      const btnHits = raycaster.intersectObjects(compGroups, true);
-      if (btnHits.length > 0 && btnHits[0].object.userData?.interactiveButtonId) {
-        const btnId = String(btnHits[0].object.userData.interactiveButtonId);
-        activeButtonId = btnId;
-        controls.enabled = false;
-        callbacksRef.current.onToggleButton3D(btnId, true);
       }
     };
 
@@ -3788,13 +4190,24 @@ export default function Workbench3D({
         requestRender();
       }
       if (activeButtonId) {
-        callbacksRef.current.onToggleButton3D(activeButtonId, false);
+        const releasedId = activeButtonId;
         activeButtonId = null;
         controls.enabled = true;
+        localPressedButtons.set(releasedId, false);
+        const isCompButton = !releasedId.startsWith('__esp32_') && !releasedId.includes(':');
+        if (isCompButton) {
+          buttonReleaseAnimating.set(releasedId, 0.25);
+          const entry = compHandlesMap.get(releasedId);
+          entry?.handle.updateVisual({ buttonPressed: false });
+          callbacksRef.current.onToggleButton3D(releasedId, false);
+        }
+        wasButtonPress = false;
+        requestRender();
+        return;
       }
 
       // Click-to-select & focus ANY object (esp32, comp, wire, extra_wire, or enclosure)
-      if (wasClick) {
+      if (wasClick && !wasButtonPress) {
         updatePointer(e);
         const hw = pickHardwareAtPointer();
         const wireHit = hw ? null : pickWireAtPointer();
@@ -3811,6 +4224,7 @@ export default function Workbench3D({
           callbacksRef.current.onSelect(null);
         }
       }
+      wasButtonPress = false;
     };
 
     const onDoubleClick = (e: MouseEvent) => {
@@ -3879,14 +4293,21 @@ export default function Workbench3D({
     const onWindowBlur = () => {
       pressedKeys.clear();
       setContextMenu(null);
-      if (dragSession || rotateSession || wireDragSession || activeButtonId) {
+      if (dragSession || rotateSession || wireDragSession || activeButtonId || localPressedButtons.size > 0) {
         dragSession = null;
         rotateSession = null;
         wireDragSession = null;
         activeDragBoardPose = null;
         activeDragComp = null;
+        wasButtonPress = false;
+        localPressedButtons.clear();
         if (activeButtonId) {
-          callbacksRef.current.onToggleButton3D(activeButtonId, false);
+          const isCompButton = !activeButtonId.startsWith('__esp32_') && !activeButtonId.includes(':');
+          if (isCompButton) {
+            buttonReleaseAnimating.set(activeButtonId, 0.25);
+            compHandlesMap.get(activeButtonId)?.handle.updateVisual({ buttonPressed: false });
+            callbacksRef.current.onToggleButton3D(activeButtonId, false);
+          }
           activeButtonId = null;
         }
         updatePreviewWire(null, null);
@@ -3928,6 +4349,7 @@ export default function Workbench3D({
       const h = container.clientHeight || 600;
       syncViewportRect();
       const pr = computePixelRatio();
+      lastQualityPixelRatio = pr;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(pr);
@@ -3935,7 +4357,7 @@ export default function Workbench3D({
       outlinePass.setSize(w, h, pr);
       applyTransforms(0);
       controls.update();
-      outlinePass.render(scene, camera);
+      renderViewport();
       requestRender();
     });
     resizeObs.observe(container);
@@ -3960,6 +4382,7 @@ export default function Workbench3D({
     void ensureHardwareFontsReady().then(() => {
       if (disposed) return;
       esp32Handles = buildEsp32BoardGroup();
+      computeGroupLocalBox(esp32Handles.group, esp32LocalBox);
       circuitRoot.add(esp32Handles.group);
 
       rebuildCircuit();
@@ -3969,7 +4392,7 @@ export default function Workbench3D({
       }
       applyTransforms(0);
       controls.update();
-      outlinePass.render(scene, camera);
+      renderViewport();
       requestRender();
     });
 
@@ -3996,6 +4419,7 @@ export default function Workbench3D({
       esp32Handles?.dispose();
       for (const { handle } of compHandlesMap.values()) handle.dispose();
       for (const wh of wireHandles) wh.dispose();
+      for (const sp of splitterHandles) sp.dispose();
       if (previewWireMesh) previewWireMesh.geometry.dispose();
       previewWireMat.dispose();
       if (baseMesh) baseMesh.geometry.dispose();
@@ -4055,10 +4479,21 @@ export default function Workbench3D({
   }, [enclosureConfig, mode, showEnclosureInSim]);
 
   useEffect(() => {
+    if (!simLiveStore) return;
+    liveStateRef.current.simState = simLiveStore.getState();
+    sceneCtrlRef.current?.updateSimulationVisuals();
+    return simLiveStore.subscribeFast((nextSim) => {
+      liveStateRef.current.simState = nextSim;
+      sceneCtrlRef.current?.updateSimulationVisuals();
+    });
+  }, [simLiveStore]);
+
+  useEffect(() => {
     sceneCtrlRef.current?.updateSimulationVisuals();
   }, [simState, envInputs]);
 
   useEffect(() => {
+    sceneCtrlRef.current?.syncRenderQuality();
     sceneCtrlRef.current?.updateSelectionVisuals();
     sceneCtrlRef.current?.requestRender();
   }, [
@@ -4067,6 +4502,8 @@ export default function Workbench3D({
     showEnclosureInSim,
     viewPresentation,
     explodeAmount,
+    qualityMode,
+    wireOpacityMode,
     selection,
     pendingWireFrom,
     inspectSubparts,
@@ -4153,7 +4590,7 @@ export default function Workbench3D({
           cx="0"
           cy="0"
           r="5.5"
-          fill="#FFFDF9"
+          fill="#FAF3E6"
           stroke={calloutData?.info.accentColor ?? '#0284C7'}
           strokeWidth="2"
         />
@@ -4177,7 +4614,7 @@ export default function Workbench3D({
           transform: 'translate3d(-9999px, -9999px, 0)',
           willChange: 'transform',
         }}
-        className="pointer-events-none absolute z-20 rounded-xl bg-[#FFFDF9] border border-[#D6D0C4] shadow-[0_8px_24px_rgba(28,25,23,0.12)] px-3 py-2.5 text-left"
+        className="pointer-events-none absolute z-20 rounded-xl bg-[#FAF3E6] border border-[#CDBEAA] shadow-[0_8px_24px_rgba(28,25,23,0.12)] px-3 py-2.5 text-left"
       >
         {calloutData && (
           <>
@@ -4201,23 +4638,23 @@ export default function Workbench3D({
             <div className="text-[11px] text-[#57534E] leading-snug mt-0.5 line-clamp-2">
               {calloutData.info.subtitle}
             </div>
-            <div className="mt-1.5 px-2 py-1 rounded-md bg-[#F4EFE6] border border-[#E7E2D8] font-mono text-[10.5px] leading-snug text-[#1C1917] break-words">
+            <div className="mt-1.5 px-2 py-1 rounded-md bg-[#EAE0D0] border border-[#D6C6AF] font-mono text-[10.5px] leading-snug text-[#1C1917] break-words">
               {calloutData.info.codeHint}
             </div>
           </>
         )}
       </div>
 
-      {/* Quick Right-Click Smart Code Context Menu (Solid Ivory, zero backdrop-blur) */}
+      {/* Quick Right-Click Smart Code Context Menu (Solid Cream, zero backdrop-blur) */}
       {contextMenu && (
         <div
           data-testid="workbench-context-menu"
           style={{ left: contextMenu.x, top: contextMenu.y, width: 262 }}
           onPointerDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
-          className="absolute z-30 rounded-xl bg-[#FFFDF9] border border-[#D6D0C4] shadow-[0_14px_34px_rgba(28,25,23,0.18)] overflow-hidden text-left"
+          className="absolute z-30 rounded-xl bg-[#FAF3E6] border border-[#CDBEAA] shadow-[0_14px_34px_rgba(28,25,23,0.18)] overflow-hidden text-left"
         >
-          <div className="px-3 py-2 bg-[#F6F2EA] border-b border-[#E5DFD3]">
+          <div className="px-3 py-2 bg-[#EAE0D0] border-b border-[#D6C6AF]">
             <div className="flex items-center gap-1.5">
               <span
                 className="w-2 h-2 rounded-full shrink-0"
@@ -4268,7 +4705,7 @@ export default function Workbench3D({
                   }
                   setContextMenu(null);
                 }}
-                className="w-full flex items-start gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#F4EFE6] text-[#1C1917] transition-colors cursor-pointer"
+                className="w-full flex items-start gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#EAE0D0] text-[#1C1917] transition-colors cursor-pointer"
               >
                 <PlusCircle className="w-3.5 h-3.5 text-[#0284C7] mt-0.5 shrink-0" />
                 <div className="min-w-0">
@@ -4293,7 +4730,7 @@ export default function Workbench3D({
                   }
                   setContextMenu(null);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#F4EFE6] text-[11.5px] font-medium text-[#44403C] transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#EAE0D0] text-[11.5px] font-medium text-[#44403C] transition-colors cursor-pointer"
               >
                 <Crosshair className="w-3.5 h-3.5 text-[#57534E] shrink-0" />
                 <span>{lang === 'th' ? 'โฟกัสกล้องที่จุดนี้' : 'Focus Camera Here'}</span>
@@ -4308,7 +4745,7 @@ export default function Workbench3D({
                   if (contextMenu.selectionTarget) onDeleteTarget(contextMenu.selectionTarget);
                   setContextMenu(null);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-red-50 text-[11.5px] font-medium text-red-700 transition-colors cursor-pointer border-t border-[#EFECE3] mt-0.5 pt-2"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-red-50 text-[11.5px] font-medium text-red-700 transition-colors cursor-pointer border-t border-[#D6C6AF] mt-0.5 pt-2"
               >
                 <Trash2 className="w-3.5 h-3.5 text-red-600 shrink-0" />
                 <span>{lang === 'th' ? 'ลบวัตถุ / ตัดสายนี้' : 'Delete / Disconnect'}</span>

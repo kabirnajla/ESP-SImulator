@@ -177,14 +177,14 @@ export default function EnclosureCadPanel({
   return (
     <div className="flex flex-col h-full gap-3 overflow-y-auto pr-0.5">
       {/* Sub-tabs */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#F0ECE1] shrink-0">
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#E6D9C5] shrink-0">
         <button
           type="button"
           onClick={() => setTab('shell')}
           className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             tab === 'shell'
-              ? 'bg-white text-stone-900 shadow-sm'
-              : 'text-stone-600 hover:text-stone-900'
+              ? 'bg-[#FAF3E6] text-stone-900 shadow-sm'
+              : 'text-stone-700 hover:text-stone-900'
           }`}
         >
           <Box className="w-3.5 h-3.5" />
@@ -195,8 +195,8 @@ export default function EnclosureCadPanel({
           onClick={() => setTab('mounts')}
           className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             tab === 'mounts'
-              ? 'bg-white text-stone-900 shadow-sm'
-              : 'text-stone-600 hover:text-stone-900'
+              ? 'bg-[#FAF3E6] text-stone-900 shadow-sm'
+              : 'text-stone-700 hover:text-stone-900'
           }`}
         >
           <Wrench className="w-3.5 h-3.5" />
@@ -207,8 +207,8 @@ export default function EnclosureCadPanel({
           onClick={() => setTab('cutouts')}
           className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             tab === 'cutouts'
-              ? 'bg-white text-stone-900 shadow-sm'
-              : 'text-stone-600 hover:text-stone-900'
+              ? 'bg-[#FAF3E6] text-stone-900 shadow-sm'
+              : 'text-stone-700 hover:text-stone-900'
           }`}
         >
           <Layers className="w-3.5 h-3.5" />
@@ -230,7 +230,7 @@ export default function EnclosureCadPanel({
                   className={`px-2.5 py-2 rounded-lg border text-xs font-medium text-left transition-colors cursor-pointer ${
                     config.style === s.id
                       ? 'border-[#EA580C] bg-orange-50 text-[#C2410C] font-semibold'
-                      : 'border-[#E5E0D5] bg-white text-stone-700 hover:border-stone-300'
+                      : 'border-[#D6C6AF] bg-[#FAF3E6] text-stone-700 hover:border-[#CDBEAA] hover:bg-[#FDF8EE]'
                   }`}
                 >
                   {lang === 'th' ? s.labelTh : s.labelEn}
@@ -247,7 +247,7 @@ export default function EnclosureCadPanel({
                   className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium text-center transition-colors cursor-pointer ${
                     config.shapeProfile === p.id
                       ? 'border-stone-900 bg-stone-900 text-white font-semibold'
-                      : 'border-[#E5E0D5] bg-white text-stone-700 hover:border-stone-300'
+                      : 'border-[#D6C6AF] bg-[#FAF3E6] text-stone-700 hover:border-[#CDBEAA] hover:bg-[#FDF8EE]'
                   }`}
                 >
                   {lang === 'th' ? p.labelTh : p.labelEn}
@@ -267,7 +267,7 @@ export default function EnclosureCadPanel({
                       className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium text-center transition-colors cursor-pointer ${
                         (config.lidStyle ?? 'solid') === ls.id
                           ? 'border-[#EA580C] bg-orange-50 text-[#C2410C] font-semibold'
-                          : 'border-[#E5E0D5] bg-white text-stone-700 hover:border-stone-300'
+                          : 'border-[#D6C6AF] bg-[#FAF3E6] text-stone-700 hover:border-[#CDBEAA] hover:bg-[#FDF8EE]'
                       }`}
                     >
                       {lang === 'th' ? ls.labelTh : ls.labelEn}
@@ -279,7 +279,7 @@ export default function EnclosureCadPanel({
           </div>
 
           {/* Hardware-Clamped Inner Dimensions + Box Center Offset */}
-          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-3">
+          <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-3 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-semibold text-stone-800">{t.innerDims}</div>
@@ -290,7 +290,7 @@ export default function EnclosureCadPanel({
               <button
                 type="button"
                 onClick={handleAutoFitOnce}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-stone-100 text-[11px] font-semibold text-stone-800 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] text-[11px] font-semibold text-stone-800 cursor-pointer shrink-0"
               >
                 <Maximize2 className="w-3 h-3 text-[#EA580C]" />
                 <span>{t.autoFitOnce}</span>
@@ -306,7 +306,7 @@ export default function EnclosureCadPanel({
                   max={300}
                   value={config.innerWidthMm}
                   onChange={(e) => onChangeConfig({ innerWidthMm: Number(e.target.value) })}
-                  className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] text-xs font-mono tabular-nums"
+                  className="w-full px-2 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] text-xs font-mono tabular-nums"
                 />
               </label>
               <label className="block space-y-1">
@@ -317,7 +317,7 @@ export default function EnclosureCadPanel({
                   max={300}
                   value={config.innerLengthMm}
                   onChange={(e) => onChangeConfig({ innerLengthMm: Number(e.target.value) })}
-                  className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] text-xs font-mono tabular-nums"
+                  className="w-full px-2 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] text-xs font-mono tabular-nums"
                 />
               </label>
               <label className="block space-y-1">
@@ -328,12 +328,12 @@ export default function EnclosureCadPanel({
                   max={160}
                   value={config.innerHeightMm}
                   onChange={(e) => onChangeConfig({ innerHeightMm: Number(e.target.value) })}
-                  className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] text-xs font-mono tabular-nums"
+                  className="w-full px-2 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] text-xs font-mono tabular-nums"
                 />
               </label>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-1 border-t border-[#F0ECE1]">
+            <div className="grid grid-cols-2 gap-3 pt-1 border-t border-[#E2D4C0]">
               <label className="block space-y-1">
                 <div className="flex justify-between text-[11px] text-stone-600">
                   <span>Offset X</span>
@@ -367,7 +367,7 @@ export default function EnclosureCadPanel({
             </div>
 
             {config.style === 'sloped_console' && (
-              <label className="block space-y-1 pt-1 border-t border-[#F0ECE1]">
+              <label className="block space-y-1 pt-1 border-t border-[#E2D4C0]">
                 <div className="flex justify-between text-[11px] text-stone-600">
                   <span>{t.slopeDrop}</span>
                   <span className="font-mono tabular-nums">{config.slopeDropMm}mm</span>
@@ -384,7 +384,7 @@ export default function EnclosureCadPanel({
               </label>
             )}
 
-            <div className="grid grid-cols-2 gap-3 pt-1 border-t border-[#F0ECE1]">
+            <div className="grid grid-cols-2 gap-3 pt-1 border-t border-[#E2D4C0]">
               <label className="block space-y-1">
                 <div className="flex justify-between text-[11px] text-stone-600">
                   <span>{t.wallThickness}</span>
@@ -484,7 +484,7 @@ export default function EnclosureCadPanel({
           </div>
 
           {/* Filament Color Swatches */}
-          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2">
+          <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-stone-700">Base PLA Color</span>
               <div className="flex items-center gap-1.5">
@@ -530,7 +530,7 @@ export default function EnclosureCadPanel({
       {tab === 'mounts' && (
         <div className="space-y-3">
           {/* ESP32 PCB Mount Architecture */}
-          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2.5">
+          <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-stone-800">{t.pcbMountLabel}</span>
               <input
@@ -552,7 +552,7 @@ export default function EnclosureCadPanel({
                       className={`px-2 py-2 rounded-lg border text-[11px] font-medium text-center transition-colors cursor-pointer ${
                         config.pcbMountType === pm.id
                           ? 'border-[#0F766E] bg-teal-50 text-[#0F766E] font-semibold'
-                          : 'border-[#E5E0D5] bg-[#FAF8F3] text-stone-700 hover:border-stone-300'
+                          : 'border-[#D6C6AF] bg-[#F2E8DA] text-stone-700 hover:border-[#CDBEAA]'
                       }`}
                     >
                       {lang === 'th' ? pm.labelTh : pm.labelEn}
@@ -579,7 +579,7 @@ export default function EnclosureCadPanel({
           </div>
 
           {/* Per-Component Printable Brackets */}
-          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2.5">
+          <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-3 space-y-2.5">
             <label className="flex items-center justify-between gap-2 text-xs font-semibold text-stone-800 cursor-pointer">
               <span>{t.compBracketsLabel}</span>
               <input
@@ -603,7 +603,7 @@ export default function EnclosureCadPanel({
                       className={`px-2 py-1.5 rounded-lg border text-[10px] font-medium text-center transition-colors cursor-pointer ${
                         (config.componentBracketStyle ?? 'auto_cradle') === bs.id
                           ? 'border-[#0F766E] bg-teal-50 text-[#0F766E] font-semibold'
-                          : 'border-[#E5E0D5] bg-[#FAF8F3] text-stone-700 hover:border-stone-300'
+                          : 'border-[#D6C6AF] bg-[#F2E8DA] text-stone-700 hover:border-[#CDBEAA]'
                       }`}
                     >
                       {lang === 'th' ? bs.labelTh : bs.labelEn}
@@ -615,7 +615,7 @@ export default function EnclosureCadPanel({
             {(config.pcbMountType === 'standoff_m25' ||
               config.pcbMountType === 'screw_clamps' ||
               (config.componentBracketStyle ?? 'auto_cradle') === 'pcb_screw_holes') && (
-              <div className="space-y-1.5 pt-1 border-t border-[#F0ECE1]">
+              <div className="space-y-1.5 pt-1 border-t border-[#E2D4C0]">
                 <div className="text-[11px] font-medium text-stone-600">
                   {t.pcbScrewSizeLabel}
                 </div>
@@ -628,7 +628,7 @@ export default function EnclosureCadPanel({
                       className={`px-1.5 py-1.5 rounded-lg border text-[10px] font-mono font-medium text-center transition-colors cursor-pointer ${
                         (config.pcbScrewSize ?? 'M2_5') === sc.id
                           ? 'border-[#EA580C] bg-orange-50 text-[#C2410C] font-semibold'
-                          : 'border-[#E5E0D5] bg-[#FAF8F3] text-stone-700 hover:border-stone-300'
+                          : 'border-[#D6C6AF] bg-[#F2E8DA] text-stone-700 hover:border-[#CDBEAA]'
                       }`}
                     >
                       {sc.label}
@@ -645,7 +645,7 @@ export default function EnclosureCadPanel({
           </div>
 
           {/* External / Cable Mounting Accessories */}
-          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2">
+          <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-3 space-y-2">
             <div className="text-xs font-semibold text-stone-800">{t.mountAccessoryLabel}</div>
             <div className="grid grid-cols-2 gap-1.5">
               {MOUNT_ACCESSORIES.map((acc) => (
@@ -656,7 +656,7 @@ export default function EnclosureCadPanel({
                   className={`px-2.5 py-2 rounded-lg border text-[11px] font-medium text-center transition-colors cursor-pointer ${
                     config.mountAccessory === acc.id
                       ? 'border-[#0F766E] bg-teal-50 text-[#0F766E] font-semibold'
-                      : 'border-[#E5E0D5] bg-[#FAF8F3] text-stone-700 hover:border-stone-300'
+                      : 'border-[#D6C6AF] bg-[#F2E8DA] text-stone-700 hover:border-[#CDBEAA]'
                   }`}
                 >
                   {lang === 'th' ? acc.labelTh : acc.labelEn}
@@ -670,7 +670,7 @@ export default function EnclosureCadPanel({
       {tab === 'cutouts' && (
         <div className="space-y-3">
           {/* Feature & USB Cutout Tuning */}
-          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2.5">
+          <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-3 space-y-2.5">
             <div className="text-xs font-semibold text-stone-700">{t.features}</div>
             {[
               { key: 'includeUsbCutout', label: t.usbCutout },
@@ -693,7 +693,7 @@ export default function EnclosureCadPanel({
             ))}
 
             {config.includeUsbCutout && (
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F0ECE1] text-[11px]">
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#E2D4C0] text-[11px]">
                 <label className="block">
                   <span className="text-stone-500">USB Offset X</span>
                   <input
@@ -702,7 +702,7 @@ export default function EnclosureCadPanel({
                     onChange={(e) =>
                       onChangeConfig({ usbCutoutOffsetXMm: Number(e.target.value) })
                     }
-                    className="w-full px-1.5 py-1 rounded border border-[#D6D0C4] font-mono"
+                    className="w-full px-1.5 py-1 rounded border border-[#CDBEAA] bg-[#F2E8DA] font-mono"
                   />
                 </label>
                 <label className="block">
@@ -716,7 +716,7 @@ export default function EnclosureCadPanel({
                     onChange={(e) =>
                       onChangeConfig({ usbCutoutWidthMm: Number(e.target.value) })
                     }
-                    className="w-full px-1.5 py-1 rounded border border-[#D6D0C4] font-mono"
+                    className="w-full px-1.5 py-1 rounded border border-[#CDBEAA] bg-[#F2E8DA] font-mono"
                   />
                 </label>
                 <label className="block">
@@ -730,14 +730,14 @@ export default function EnclosureCadPanel({
                     onChange={(e) =>
                       onChangeConfig({ usbCutoutHeightMm: Number(e.target.value) })
                     }
-                    className="w-full px-1.5 py-1 rounded border border-[#D6D0C4] font-mono"
+                    className="w-full px-1.5 py-1 rounded border border-[#CDBEAA] bg-[#F2E8DA] font-mono"
                   />
                 </label>
               </div>
             )}
 
             {config.includeVentSlots && (
-              <label className="block space-y-1 pt-1 border-t border-[#F0ECE1]">
+              <label className="block space-y-1 pt-1 border-t border-[#E2D4C0]">
                 <div className="flex justify-between text-[11px] text-stone-600">
                   <span>{lang === 'th' ? 'จำนวนช่องระบายอากาศ' : 'Vent Slot Count'}</span>
                   <span className="font-mono tabular-nums">{config.ventCount}</span>
@@ -755,7 +755,7 @@ export default function EnclosureCadPanel({
             )}
 
             {/* Side Cable Pass-Through Slot */}
-            <div className="pt-2 border-t border-[#F0ECE1] space-y-1.5">
+            <div className="pt-2 border-t border-[#E2D4C0] space-y-1.5">
               <div className="text-[11px] font-semibold text-stone-700">{t.cableExitLabel}</div>
               <div className="grid grid-cols-4 gap-1">
                 {CABLE_EXITS.map((ce) => (
@@ -766,7 +766,7 @@ export default function EnclosureCadPanel({
                     className={`py-1 px-1.5 rounded border text-[10px] font-medium cursor-pointer ${
                       (config.cableExitSide ?? 'none') === ce.id
                         ? 'border-[#EA580C] bg-orange-50 text-[#C2410C] font-semibold'
-                        : 'border-[#E5E0D5] bg-[#FAF8F3] text-stone-700'
+                        : 'border-[#D6C6AF] bg-[#F2E8DA] text-stone-700'
                     }`}
                   >
                     {lang === 'th' ? ce.labelTh : ce.labelEn}
@@ -794,7 +794,7 @@ export default function EnclosureCadPanel({
           </div>
 
           {/* Custom Cutouts on All 6 Surfaces */}
-          <div className="rounded-xl border border-[#E5E0D5] bg-white p-3 space-y-2.5">
+          <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-stone-700">
                 {t.customCutouts} ({config.customCutouts.length})
@@ -802,7 +802,7 @@ export default function EnclosureCadPanel({
               <button
                 type="button"
                 onClick={addCustomCutout}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-stone-100 hover:bg-stone-200 text-xs font-medium text-stone-800 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] text-xs font-medium text-stone-800 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t.addCutout}</span>
@@ -812,7 +812,7 @@ export default function EnclosureCadPanel({
             {config.customCutouts.map((cc) => (
               <div
                 key={cc.id}
-                className="p-2.5 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] space-y-2"
+                className="p-2.5 rounded-lg border border-[#D6C6AF] bg-[#F2E8DA] space-y-2"
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <select
@@ -822,7 +822,7 @@ export default function EnclosureCadPanel({
                         surface: e.target.value as CustomCutout['surface'],
                       })
                     }
-                    className="px-2 py-1 rounded border border-[#D6D0C4] bg-white text-xs"
+                    className="px-2 py-1 rounded border border-[#CDBEAA] bg-[#FAF3E6] text-xs"
                   >
                     <option value="lid">Top Lid</option>
                     <option value="front">Front (+Z)</option>
@@ -838,7 +838,7 @@ export default function EnclosureCadPanel({
                         shape: e.target.value as CustomCutout['shape'],
                       })
                     }
-                    className="px-2 py-1 rounded border border-[#D6D0C4] bg-white text-xs"
+                    className="px-2 py-1 rounded border border-[#CDBEAA] bg-[#FAF3E6] text-xs"
                   >
                     <option value="circle">Circle</option>
                     <option value="rect">Rectangle</option>
@@ -862,7 +862,7 @@ export default function EnclosureCadPanel({
                       onChange={(e) =>
                         updateCutout(cc.id, { offsetXMm: Number(e.target.value) })
                       }
-                      className="w-full px-1.5 py-1 rounded border border-[#D6D0C4] bg-white font-mono"
+                      className="w-full px-1.5 py-1 rounded border border-[#CDBEAA] bg-[#FAF3E6] font-mono"
                     />
                   </label>
                   <label className="block">
@@ -873,7 +873,7 @@ export default function EnclosureCadPanel({
                       onChange={(e) =>
                         updateCutout(cc.id, { offsetYMm: Number(e.target.value) })
                       }
-                      className="w-full px-1.5 py-1 rounded border border-[#D6D0C4] bg-white font-mono"
+                      className="w-full px-1.5 py-1 rounded border border-[#CDBEAA] bg-[#FAF3E6] font-mono"
                     />
                   </label>
                   {cc.shape === 'circle' ? (
@@ -887,7 +887,7 @@ export default function EnclosureCadPanel({
                         onChange={(e) =>
                           updateCutout(cc.id, { diameterMm: Number(e.target.value) })
                         }
-                        className="w-full px-1.5 py-1 rounded border border-[#D6D0C4] bg-white font-mono"
+                        className="w-full px-1.5 py-1 rounded border border-[#CDBEAA] bg-[#FAF3E6] font-mono"
                       />
                     </label>
                   ) : (
@@ -902,7 +902,7 @@ export default function EnclosureCadPanel({
                           onChange={(e) =>
                             updateCutout(cc.id, { widthMm: Number(e.target.value) })
                           }
-                          className="w-full px-1.5 py-1 rounded border border-[#D6D0C4] bg-white font-mono"
+                          className="w-full px-1.5 py-1 rounded border border-[#CDBEAA] bg-[#FAF3E6] font-mono"
                         />
                       </label>
                       <label className="block">
@@ -915,7 +915,7 @@ export default function EnclosureCadPanel({
                           onChange={(e) =>
                             updateCutout(cc.id, { heightMm: Number(e.target.value) })
                           }
-                          className="w-full px-1.5 py-1 rounded border border-[#D6D0C4] bg-white font-mono"
+                          className="w-full px-1.5 py-1 rounded border border-[#CDBEAA] bg-[#FAF3E6] font-mono"
                         />
                       </label>
                     </>
@@ -929,7 +929,7 @@ export default function EnclosureCadPanel({
 
       {/* Printability Metrics & STL Export */}
       {metrics && (
-        <div className="mt-auto rounded-xl border border-[#DED8CA] bg-white p-3 space-y-2.5 shrink-0">
+        <div className="mt-auto rounded-xl border border-[#CDBEAA] bg-[#FAF3E6] p-3 space-y-2.5 shrink-0">
           <div className="text-xs font-semibold text-stone-800">{t.printMetrics}</div>
           <div className="grid grid-cols-2 gap-y-1 gap-x-3 text-xs">
             <div className="text-stone-500">{t.outerSize}</div>
@@ -986,7 +986,7 @@ export default function EnclosureCadPanel({
               <button
                 type="button"
                 onClick={() => onExportStl('base')}
-                className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-stone-100 text-stone-800 text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] text-stone-800 text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3 h-3 shrink-0" />
                 <span>{t.exportBaseStl}</span>
@@ -995,7 +995,7 @@ export default function EnclosureCadPanel({
                 type="button"
                 disabled={config.style === 'open_frame' || config.lidStyle === 'none'}
                 onClick={() => onExportStl('lid')}
-                className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg border border-[#D6D0C4] bg-[#FAF8F3] hover:bg-stone-100 disabled:opacity-40 text-stone-800 text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] disabled:opacity-40 text-stone-800 text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3 h-3 shrink-0" />
                 <span>{t.exportLidStl}</span>

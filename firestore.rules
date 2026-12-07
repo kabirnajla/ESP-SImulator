@@ -1,0 +1,258 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'khunmhornaj1234@gmail.com'
+      );
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.role is string && data.role in ['member', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTagList(tags) {
+      return tags is list &&
+        tags.size() <= 10 &&
+        (tags.size() == 0 || (tags[0] is string && tags[0].size() <= 32));
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll([
+          'ownerId', 'ownerName', 'title', 'description', 'kind', 'visibility',
+          'boardPresent', 'boardPose', 'code', 'boardCodes', 'components',
+          'extraWires', 'enclosureConfig', 'tags', 'labNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'ownerName', 'title', 'description', 'kind', 'visibility',
+          'boardPresent', 'boardPose', 'code', 'boardCodes', 'components',
+          'extraWires', 'enclosureConfig', 'tags', 'labNote', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() <= 600 &&
+        data.kind is string && data.kind in ['project', 'lab', 'template'] &&
+        data.visibility is string && data.visibility in ['private', 'public'] &&
+        data.boardPresent is bool &&
+        data.boardPose is map &&
+        data.boardPose.keys().hasAll(['xMm', 'zMm', 'rotationDeg']) &&
+        data.boardPose.keys().hasOnly(['xMm', 'zMm', 'rotationDeg']) &&
+        data.boardPose.xMm is number &&
+        data.boardPose.zMm is number &&
+        data.boardPose.rotationDeg is number &&
+        data.code is string && data.code.size() <= 65536 &&
+        data.boardCodes is map && data.boardCodes.size() <= 12 &&
+        data.components is list && data.components.size() <= 120 &&
+        (data.components.size() == 0 || data.components[0] is map) &&
+        data.extraWires is list && data.extraWires.size() <= 300 &&
+        (data.extraWires.size() == 0 || data.extraWires[0] is map) &&
+        data.enclosureConfig is map && data.enclosureConfig.size() <= 40 &&
+        isValidTagList(data.tags) &&
+        data.labNote is string && data.labNote.size() <= 1500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSnapshot(data, projectId) {
+      return data.keys().hasAll([
+          'projectId', 'ownerId', 'label', 'note', 'status',
+          'code', 'components', 'extraWires', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'projectId', 'ownerId', 'label', 'note', 'status',
+          'code', 'components', 'extraWires', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.projectId) &&
+        data.projectId == projectId &&
+        isValidId(data.ownerId) &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+        data.note is string && data.note.size() <= 600 &&
+        data.status is string && data.status in ['draft', 'submitted', 'reviewed'] &&
+        data.code is string && data.code.size() <= 65536 &&
+        data.components is list && data.components.size() <= 120 &&
+        (data.components.size() == 0 || data.components[0] is map) &&
+        data.extraWires is list && data.extraWires.size() <= 300 &&
+        (data.extraWires.size() == 0 || data.extraWires[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /admins/{userId} ---
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwnerUid(userId) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // --- Collection: /users/{userId} (PII Isolated) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwnerUid(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().role == 'member' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            userId == request.auth.uid &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // --- Collection: /projects/{projectId} ---
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && (
+        existing().visibility == 'public' ||
+        (isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin()))
+      );
+
+      allow list: if existing().visibility == 'public' ||
+        (isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin()));
+
+      allow create: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'title', 'description', 'kind', 'visibility',
+              'boardPresent', 'boardPose', 'code', 'boardCodes', 'components',
+              'extraWires', 'enclosureConfig', 'tags', 'labNote', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+
+      // --- Subcollection: /projects/{projectId}/snapshots/{snapshotId} ---
+      // Master Gate: verify parent project existence & ownership via get()
+      match /snapshots/{snapshotId} {
+        function parentProject() {
+          return get(/databases/$(database)/documents/projects/$(projectId));
+        }
+
+        function isParentOwner() {
+          return isSignedIn() &&
+            exists(/databases/$(database)/documents/projects/$(projectId)) &&
+            parentProject().data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isValidId(projectId) && isValidId(snapshotId) && (
+          isAdmin() ||
+          isParentOwner() ||
+          (exists(/databases/$(database)/documents/projects/$(projectId)) && parentProject().data.visibility == 'public')
+        );
+
+        allow list: if isValidId(projectId) && (
+          isAdmin() ||
+          (isSignedIn() && existing().ownerId == request.auth.uid && isParentOwner())
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(snapshotId) &&
+          isValidSnapshot(incoming(), projectId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().status in ['draft', 'submitted'] &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isParentOwner() || isAdmin());
+
+        allow update: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(snapshotId) &&
+          isValidSnapshot(incoming(), projectId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              isParentOwner() &&
+              existing().ownerId == request.auth.uid &&
+              existing().status != 'reviewed' &&
+              incoming().status in ['draft', 'submitted'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'label', 'note', 'status', 'code', 'components', 'extraWires', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(snapshotId) && (
+            isAdmin() ||
+            (isParentOwner() && existing().ownerId == request.auth.uid && existing().status != 'reviewed')
+          );
+      }
+    }
+  }
+}

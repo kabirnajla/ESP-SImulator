@@ -659,7 +659,7 @@ export default function ComponentBuilderPanel({
     const isSideways = Math.abs(rotZ) >= 75 && Math.abs(rotZ) <= 105;
 
     return (
-      <div className="rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] p-2.5 space-y-2.5">
+      <div className="rounded-lg border border-[#D6C6AF] bg-[#F2E8DA] p-2.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold text-stone-800 flex items-center gap-1.5">
             <Rotate3d className="w-3.5 h-3.5 text-[#EA580C]" />
@@ -671,7 +671,7 @@ export default function ComponentBuilderPanel({
             className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
               interactionTool === 'rotate'
                 ? 'bg-[#EA580C] text-white'
-                : 'bg-white border border-[#D6D0C4] text-stone-700 hover:border-[#EA580C]'
+                : 'bg-[#FAF3E6] border border-[#CDBEAA] text-stone-700 hover:border-[#EA580C]'
             }`}
           >
             {interactionTool === 'rotate'
@@ -692,8 +692,8 @@ export default function ComponentBuilderPanel({
             onClick={() => onApply({ rotXDeg: 0, rotationDeg: rotY, rotZDeg: 0, yMm })}
             className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
               isFlat
-                ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
-                : 'border-[#D6D0C4] bg-white text-stone-700 hover:bg-stone-50'
+                ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
+                : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
             }`}
           >
             {lang === 'th' ? 'นอนราบ' : 'Flat'}
@@ -704,8 +704,8 @@ export default function ComponentBuilderPanel({
             onClick={() => onApply({ rotXDeg: 90, rotationDeg: rotY, rotZDeg: 0, yMm })}
             className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
               isUpright
-                ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
-                : 'border-[#D6D0C4] bg-white text-stone-700 hover:bg-stone-50'
+                ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
+                : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
             }`}
           >
             {lang === 'th' ? 'ตั้ง 90°' : 'Stand'}
@@ -716,8 +716,8 @@ export default function ComponentBuilderPanel({
             onClick={() => onApply({ rotXDeg: 45, rotationDeg: rotY, rotZDeg: 0, yMm })}
             className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
               Math.abs(rotX - 45) < 5
-                ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
-                : 'border-[#D6D0C4] bg-white text-stone-700 hover:bg-stone-50'
+                ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
+                : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
             }`}
           >
             {lang === 'th' ? 'เอียง 45°' : 'Tilt 45°'}
@@ -728,8 +728,8 @@ export default function ComponentBuilderPanel({
             onClick={() => onApply({ rotXDeg: 0, rotationDeg: rotY, rotZDeg: 90, yMm })}
             className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
               isSideways
-                ? 'border-[#EA580C] bg-[#FFF5EE] text-[#C2410C]'
-                : 'border-[#D6D0C4] bg-white text-stone-700 hover:bg-stone-50'
+                ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
+                : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
             }`}
           >
             {lang === 'th' ? 'ตั้งข้าง' : 'Side 90°'}
@@ -739,7 +739,7 @@ export default function ComponentBuilderPanel({
             data-testid={`${testIdPrefix}-preset-reset`}
             onClick={() => onApply({ rotXDeg: 0, rotationDeg: 0, rotZDeg: 0, yMm: 0 })}
             title={lang === 'th' ? 'รีเซ็ตมุมและความสูงทั้งหมด' : 'Reset all angles & height'}
-            className="inline-flex items-center justify-center gap-0.5 px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border border-[#D6D0C4] bg-white text-stone-600 hover:text-stone-900"
+            className="inline-flex items-center justify-center gap-0.5 px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0] hover:text-stone-900"
           >
             <RotateCcw className="w-2.5 h-2.5" />
             <span>0°</span>
@@ -835,7 +835,7 @@ export default function ComponentBuilderPanel({
   return (
     <div className="flex flex-col h-full gap-3.5 overflow-y-auto pr-0.5">
       {/* 3D Workbench Tool Switcher (Orbit | Drag | Rotate 360° | Wire) */}
-      <div className="rounded-xl border border-[#E5E0D5] bg-white p-2.5 space-y-2">
+      <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-2.5 space-y-2">
         <div className="grid grid-cols-4 gap-1">
           {(
             [
@@ -855,7 +855,7 @@ export default function ComponentBuilderPanel({
                 className={`inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-[#EA580C] text-white'
-                    : 'bg-[#FAF8F3] text-stone-700 border border-[#E5E0D5] hover:bg-stone-100'
+                    : 'bg-[#F2E8DA] text-stone-700 border border-[#D6C6AF] hover:bg-[#EAE0D0]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -897,7 +897,7 @@ export default function ComponentBuilderPanel({
         </div>
 
         {/* 3-Way Source Switcher: All | Interactive Sim | KiCad 3D Assemblies */}
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#EFECE3] border border-[#E5E0D5]">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#E6D9C5] border border-[#D6C6AF]">
           <button
             type="button"
             data-testid="catalog-source-all"
@@ -916,8 +916,8 @@ export default function ComponentBuilderPanel({
             onClick={() => setCatalogSource('sim')}
             className={`px-1.5 py-1.5 rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
               catalogSource === 'sim'
-                ? 'bg-white text-stone-900 shadow-sm'
-                : 'text-stone-600 hover:text-stone-900'
+                ? 'bg-[#FAF3E6] text-stone-900 shadow-sm'
+                : 'text-stone-700 hover:text-stone-900'
             }`}
           >
             {lang === 'th' ? `จำลอง (${allCatalogTypes.length})` : `Sim (${allCatalogTypes.length})`}
@@ -952,7 +952,7 @@ export default function ComponentBuilderPanel({
                 ? 'ค้นหา ESP32, Arduino, micro:bit, Pico W, LCD 1602, เซนเซอร์, รีเลย์...'
                 : 'Search ESP32, Arduino, micro:bit, Pico W, LCD 1602, sensors, relay...'
             }
-            className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#EA580C]"
+            className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] text-xs text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#EA580C]"
           />
           {searchQuery && (
             <button
@@ -982,7 +982,7 @@ export default function ComponentBuilderPanel({
                     className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-stone-900 text-white'
-                        : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5] hover:text-stone-900'
+                        : 'bg-[#E6D9C5] text-stone-700 hover:bg-[#D6C6AF] hover:text-stone-900'
                     }`}
                   >
                     {lang === 'th' ? c.th : c.en}{' '}
@@ -995,7 +995,7 @@ export default function ComponentBuilderPanel({
             {/* Unified List: All 54 Interactive Parts + All 100 KiCad 3D CAD GLB Models */}
             <div className="max-h-[360px] overflow-y-auto space-y-3 pr-1" data-testid="unified-catalog-list">
               {filteredCatalog.length + filteredGlbCatalog.length === 0 ? (
-                <div className="p-4 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
+                <div className="p-4 rounded-lg border border-dashed border-[#CDBEAA] bg-[#FAF3E6] text-xs text-stone-500 text-center">
                   {lang === 'th'
                     ? 'ไม่พบอุปกรณ์หรือโมเดล 3D CAD ที่ตรงกับคำค้นหา'
                     : 'No matching hardware or KiCad 3D CAD model found.'}
@@ -1003,9 +1003,9 @@ export default function ComponentBuilderPanel({
               ) : (
                 unifiedSections.map((sec) => (
                   <div key={sec.id} className="space-y-1.5">
-                    <div className="flex items-center justify-between px-0.5 pt-1 border-b border-[#EFECE3] pb-1">
+                    <div className="flex items-center justify-between px-0.5 pt-1 border-b border-[#D6C6AF] pb-1">
                       <span className="text-[11px] font-bold text-stone-700">{sec.title}</span>
-                      <span className="text-[10px] font-mono text-stone-400">{sec.items.length}</span>
+                      <span className="text-[10px] font-mono text-stone-500">{sec.items.length}</span>
                     </div>
                     <div className="space-y-1.5">
                       {sec.items.map((entry) => {
@@ -1021,14 +1021,14 @@ export default function ComponentBuilderPanel({
                               type="button"
                               data-testid={`add-part-${entry.type}`}
                               onClick={() => onAddComponent(entry.type)}
-                              className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-[#FFF9F5] text-left transition-colors cursor-pointer"
+                              className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] hover:border-[#EA580C] hover:bg-[#FDF8EE] text-left transition-colors cursor-pointer"
                             >
                               {thumb ? (
                                 // eslint-disable-next-line @next/next/no-img-element
                                 <img
                                   src={thumb}
                                   alt={spec.nameEn}
-                                  className="w-11 h-11 object-contain rounded-lg bg-[#FAF8F3] border border-[#EFECE3] shrink-0"
+                                  className="w-11 h-11 object-contain rounded-lg bg-[#F2E8DA] border border-[#D6C6AF] shrink-0"
                                 />
                               ) : (
                                 <div
@@ -1048,7 +1048,7 @@ export default function ComponentBuilderPanel({
                                         ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                         : support.tier === 'power_passive'
                                           ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                          : 'bg-stone-100 text-stone-500 border border-stone-200'
+                                          : 'bg-[#EAE0D0] text-stone-600 border border-[#CDBEAA]'
                                     }`}
                                   >
                                     {lang === 'th' ? support.badgeTh : support.badgeEn}
@@ -1065,7 +1065,7 @@ export default function ComponentBuilderPanel({
                                     : ''}
                                 </div>
                               </div>
-                              <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
+                              <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
                                 <Plus className="w-3 h-3" />
                                 <span>{lang === 'th' ? 'เพิ่ม' : 'Add'}</span>
                               </div>
@@ -1082,7 +1082,7 @@ export default function ComponentBuilderPanel({
                             type="button"
                             data-testid={`add-glb-${asset.id}`}
                             onClick={() => onAddCadAsset(asset.id)}
-                            className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-[#FFF9F5] text-left transition-colors cursor-pointer"
+                            className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] hover:border-[#EA580C] hover:bg-[#FDF8EE] text-left transition-colors cursor-pointer"
                           >
                             <div
                               className={`w-11 h-11 rounded-lg border flex flex-col items-center justify-center shrink-0 ${glbBadge.bg} ${glbBadge.fg}`}
@@ -1097,7 +1097,7 @@ export default function ComponentBuilderPanel({
                                 <span className="text-[12px] font-bold text-stone-900 leading-tight group-hover:text-[#C2410C] transition-colors truncate">
                                   {lang === 'th' ? asset.nameTh : asset.nameEn}
                                 </span>
-                                <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded shrink-0 bg-stone-100 text-stone-500 border border-stone-200">
+                                <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded shrink-0 bg-[#EAE0D0] text-stone-600 border border-[#CDBEAA]">
                                   {lang === 'th' ? '3D เท่านั้น' : '3D Only'}
                                 </span>
                               </div>
@@ -1111,7 +1111,7 @@ export default function ComponentBuilderPanel({
                                   : ''}
                               </div>
                             </div>
-                            <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
+                            <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
                               <Plus className="w-3 h-3" />
                               <span>{lang === 'th' ? 'เพิ่ม' : 'Add'}</span>
                             </div>
@@ -1140,7 +1140,7 @@ export default function ComponentBuilderPanel({
                     className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-stone-900 text-white'
-                        : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5] hover:text-stone-900'
+                        : 'bg-[#E6D9C5] text-stone-700 hover:bg-[#D6C6AF] hover:text-stone-900'
                     }`}
                   >
                     {lang === 'th' ? c.th : c.en}{' '}
@@ -1153,7 +1153,7 @@ export default function ComponentBuilderPanel({
             {/* Grouped, Scannable 1-Column Hardware Cards */}
             <div className="max-h-[340px] overflow-y-auto space-y-3 pr-1">
               {filteredCatalog.length === 0 ? (
-                <div className="p-4 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
+                <div className="p-4 rounded-lg border border-dashed border-[#CDBEAA] bg-[#FAF3E6] text-xs text-stone-500 text-center">
                   {lang === 'th'
                     ? 'ไม่พบอุปกรณ์ที่ตรงกับคำค้นหา — ลองสลับไปแท็บ ทั้งหมด หรือ ชุดโมเดล 3D'
                     : 'No matching hardware found — try the All or 3D Sets tab.'}
@@ -1161,9 +1161,9 @@ export default function ComponentBuilderPanel({
               ) : (
                 groupedSections.map((sec) => (
                   <div key={sec.id} className="space-y-1.5">
-                    <div className="flex items-center justify-between px-0.5 pt-1 border-b border-[#EFECE3] pb-1">
+                    <div className="flex items-center justify-between px-0.5 pt-1 border-b border-[#D6C6AF] pb-1">
                       <span className="text-[11px] font-bold text-stone-700">{sec.title}</span>
-                      <span className="text-[10px] font-mono text-stone-400">{sec.items.length}</span>
+                      <span className="text-[10px] font-mono text-stone-500">{sec.items.length}</span>
                     </div>
                     <div className="space-y-1.5">
                       {sec.items.map((type) => {
@@ -1178,14 +1178,14 @@ export default function ComponentBuilderPanel({
                             type="button"
                             data-testid={`add-part-${type}`}
                             onClick={() => onAddComponent(type)}
-                            className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-[#FFF9F5] text-left transition-colors cursor-pointer"
+                            className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] hover:border-[#EA580C] hover:bg-[#FDF8EE] text-left transition-colors cursor-pointer"
                           >
                             {thumb ? (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
                                 src={thumb}
                                 alt={spec.nameEn}
-                                className="w-11 h-11 object-contain rounded-lg bg-[#FAF8F3] border border-[#EFECE3] shrink-0"
+                                className="w-11 h-11 object-contain rounded-lg bg-[#F2E8DA] border border-[#D6C6AF] shrink-0"
                               />
                             ) : (
                               <div
@@ -1205,7 +1205,7 @@ export default function ComponentBuilderPanel({
                                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                       : support.tier === 'power_passive'
                                         ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                        : 'bg-stone-100 text-stone-500 border border-stone-200'
+                                        : 'bg-[#EAE0D0] text-stone-600 border border-[#CDBEAA]'
                                   }`}
                                 >
                                   {lang === 'th' ? support.badgeTh : support.badgeEn}
@@ -1222,7 +1222,7 @@ export default function ComponentBuilderPanel({
                                   : ''}
                               </div>
                             </div>
-                            <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
+                            <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
                               <Plus className="w-3 h-3" />
                               <span>{lang === 'th' ? 'เพิ่ม' : 'Add'}</span>
                             </div>
@@ -1246,7 +1246,7 @@ export default function ComponentBuilderPanel({
                 className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   glbCatFilter === 'all'
                     ? 'bg-stone-900 text-white'
-                    : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5]'
+                    : 'bg-[#E6D9C5] text-stone-700 hover:bg-[#D6C6AF]'
                 }`}
               >
                 {lang === 'th' ? 'ทั้งหมด' : 'All'}{' '}
@@ -1266,7 +1266,7 @@ export default function ComponentBuilderPanel({
                     className={`px-2 py-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-stone-900 text-white'
-                        : 'bg-[#EFECE3] text-stone-700 hover:bg-[#E5E0D5]'
+                        : 'bg-[#E6D9C5] text-stone-700 hover:bg-[#D6C6AF]'
                     }`}
                   >
                     {lang === 'th' ? cat.labelTh : cat.labelEn}{' '}
@@ -1279,7 +1279,7 @@ export default function ComponentBuilderPanel({
             {/* 100 KiCad Draco GLB Models List */}
             <div className="max-h-[340px] overflow-y-auto space-y-1.5 pr-1" data-testid="glb-catalog-list">
               {filteredGlbCatalog.length === 0 ? (
-                <div className="p-4 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
+                <div className="p-4 rounded-lg border border-dashed border-[#CDBEAA] bg-[#FAF3E6] text-xs text-stone-500 text-center">
                   {lang === 'th'
                     ? 'ไม่พบโมเดล 3D CAD ที่ตรงกับคำค้นหา'
                     : 'No matching KiCad 3D CAD model found.'}
@@ -1294,7 +1294,7 @@ export default function ComponentBuilderPanel({
                       type="button"
                       data-testid={`add-glb-${asset.id}`}
                       onClick={() => onAddCadAsset(asset.id)}
-                      className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E0D5] bg-white hover:border-[#EA580C] hover:bg-[#FFF9F5] text-left transition-colors cursor-pointer"
+                      className="group w-full flex items-center gap-2.5 p-2 rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] hover:border-[#EA580C] hover:bg-[#FDF8EE] text-left transition-colors cursor-pointer"
                     >
                       <div
                         className={`w-10 h-10 rounded-lg border flex flex-col items-center justify-center shrink-0 ${glbBadge.bg} ${glbBadge.fg}`}
@@ -1321,7 +1321,7 @@ export default function ComponentBuilderPanel({
                             : ''}
                         </div>
                       </div>
-                      <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
+                      <div className="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] group-hover:bg-[#EA580C] group-hover:border-[#EA580C] group-hover:text-white text-[10.5px] font-semibold text-stone-700 transition-colors">
                         <Plus className="w-3 h-3" />
                         <span>{lang === 'th' ? 'เพิ่ม' : 'Add'}</span>
                       </div>
@@ -1335,7 +1335,7 @@ export default function ComponentBuilderPanel({
       </div>
 
       {/* Placed Hardware & Wires List */}
-      <div className="border-t border-[#E5E0D5] pt-3 space-y-2">
+      <div className="border-t border-[#D6C6AF] pt-3 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-stone-700">
             {t.placedComponents} ({components.length + (boardPresent ? 1 : 0)})
@@ -1345,7 +1345,7 @@ export default function ComponentBuilderPanel({
               <button
                 type="button"
                 onClick={onFocusSelected}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D6D0C4] bg-white hover:bg-stone-50 text-[10px] font-semibold text-stone-700 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-[10px] font-semibold text-stone-700 cursor-pointer"
               >
                 <Crosshair className="w-3 h-3 text-[#EA580C]" />
                 <span>{t.focusSelected}</span>
@@ -1369,7 +1369,7 @@ export default function ComponentBuilderPanel({
               className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border transition-colors ${
                 isBoardSelected
                   ? 'border-[#EA580C] bg-orange-50/50'
-                  : 'border-[#E5E0D5] bg-white hover:border-stone-300'
+                  : 'border-[#D6C6AF] bg-[#FAF3E6] hover:border-[#CDBEAA]'
               }`}
             >
               <button
@@ -1409,7 +1409,7 @@ export default function ComponentBuilderPanel({
           )}
 
           {components.length === 0 ? (
-            <div className="p-3 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-xs text-stone-500 text-center">
+            <div className="p-3 rounded-lg border border-dashed border-[#CDBEAA] bg-[#FAF3E6] text-xs text-stone-500 text-center">
               {t.noComponents}
             </div>
           ) : (
@@ -1424,7 +1424,7 @@ export default function ComponentBuilderPanel({
                   className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border transition-colors ${
                     active
                       ? 'border-[#EA580C] bg-orange-50/50'
-                      : 'border-[#E5E0D5] bg-white hover:border-stone-300'
+                      : 'border-[#D6C6AF] bg-[#FAF3E6] hover:border-[#CDBEAA]'
                   }`}
                 >
                   <button
@@ -1457,7 +1457,7 @@ export default function ComponentBuilderPanel({
 
       {/* Connected Wires List (Direct pinMap + Breadboard / Component-to-Component extraWires) */}
       {(wireList.length > 0 || extraWires.length > 0) && (
-        <div className="border-t border-[#E5E0D5] pt-3 space-y-1.5">
+        <div className="border-t border-[#D6C6AF] pt-3 space-y-1.5">
           <div className="text-xs font-semibold text-stone-700">
             {lang === 'th'
               ? `สายไฟที่เชื่อมอยู่ (${wireList.length + extraWires.length} เส้น)`
@@ -1475,7 +1475,7 @@ export default function ComponentBuilderPanel({
                   className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] ${
                     active
                       ? 'border-[#EA580C] bg-orange-50/70'
-                      : 'border-[#E5E0D5] bg-white hover:border-stone-300'
+                      : 'border-[#D6C6AF] bg-[#FAF3E6] hover:border-[#CDBEAA]'
                   }`}
                 >
                   <button
@@ -1508,7 +1508,7 @@ export default function ComponentBuilderPanel({
                   className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] ${
                     active
                       ? 'border-[#EA580C] bg-orange-50/70'
-                      : 'border-[#E5E0D5] bg-white hover:border-stone-300'
+                      : 'border-[#D6C6AF] bg-[#FAF3E6] hover:border-[#CDBEAA]'
                   }`}
                 >
                   <button
@@ -1535,7 +1535,7 @@ export default function ComponentBuilderPanel({
 
       {/* Selected Wire Inspector */}
       {isWireSelected && selectedWireComp && (
-        <div className="border-t border-[#E5E0D5] pt-3 space-y-2.5">
+        <div className="border-t border-[#D6C6AF] pt-3 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="text-xs font-semibold text-stone-800">
               {lang === 'th' ? 'สายไฟที่เลือก' : 'Selected Wire'}:{' '}
@@ -1568,7 +1568,7 @@ export default function ComponentBuilderPanel({
                   });
                 }
               }}
-              className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs font-mono text-stone-800"
+              className="w-full px-2 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] text-xs font-mono text-stone-800"
             >
               <option value="">-- {lang === 'th' ? 'ถอดสาย' : 'Disconnected'} --</option>
               <option value="GND">GND</option>
@@ -1588,7 +1588,7 @@ export default function ComponentBuilderPanel({
 
       {/* Selected Extra Point-to-Point Wire Inspector */}
       {isExtraWireSelected && selectedExtraWire && (
-        <div className="border-t border-[#E5E0D5] pt-3 space-y-2">
+        <div className="border-t border-[#D6C6AF] pt-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-semibold text-stone-800 truncate">
               {lang === 'th' ? 'สายเชื่อมอิสระที่เลือก' : 'Selected Point-to-Point Wire'}
@@ -1602,7 +1602,7 @@ export default function ComponentBuilderPanel({
               <span>{t.deleteSelected}</span>
             </button>
           </div>
-          <div className="px-2.5 py-2 rounded-lg border border-[#E5E0D5] bg-white font-mono text-xs text-stone-800">
+          <div className="px-2.5 py-2 rounded-lg border border-[#D6C6AF] bg-[#FAF3E6] font-mono text-xs text-stone-800">
             {formatWireEndpoint(selectedExtraWire.from, components)}{' '}
             <span className="text-[#EA580C]">↔</span>{' '}
             {formatWireEndpoint(selectedExtraWire.to, components)}
@@ -1617,7 +1617,7 @@ export default function ComponentBuilderPanel({
 
       {/* Inspector: ESP32 Board Pose OR Selected Component */}
       {isBoardSelected && boardPresent ? (
-        <div className="border-t border-[#E5E0D5] pt-3 space-y-3">
+        <div className="border-t border-[#D6C6AF] pt-3 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-800">
               <Compass className="w-3.5 h-3.5 text-[#EA580C]" />
@@ -1631,7 +1631,7 @@ export default function ComponentBuilderPanel({
                   rotationDeg: (boardPose.rotationDeg + 90) % 360,
                 })
               }
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-medium text-stone-700 cursor-pointer"
             >
               <RotateCw className="w-3 h-3" />
               <span>+90°</span>
@@ -1693,7 +1693,7 @@ export default function ComponentBuilderPanel({
           })}
 
           {/* Static ESP32 DevKit V1 Technical Summary */}
-          <div className="rounded-lg border border-[#E5E0D5] bg-[#FAF8F3] p-2.5 space-y-1.5">
+          <div className="rounded-lg border border-[#D6C6AF] bg-[#FAF3E6] p-2.5 space-y-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-stone-800">
               <Info className="w-3.5 h-3.5 text-[#EA580C]" />
               <span>
@@ -1723,7 +1723,7 @@ export default function ComponentBuilderPanel({
         </div>
       ) : (
         selectedComp && (
-          <div className="border-t border-[#E5E0D5] pt-3 space-y-3">
+          <div className="border-t border-[#D6C6AF] pt-3 space-y-3">
             <div className="flex items-center justify-between gap-1.5">
               <input
                 type="text"
@@ -1732,7 +1732,7 @@ export default function ComponentBuilderPanel({
                 onChange={(e) =>
                   onUpdateComponent(selectedComp.id, { label: e.target.value })
                 }
-                className="flex-1 min-w-0 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white text-xs font-semibold text-stone-900"
+                className="flex-1 min-w-0 px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] text-xs font-semibold text-stone-900"
               />
               <button
                 type="button"
@@ -1741,7 +1741,7 @@ export default function ComponentBuilderPanel({
                     rotationDeg: (selectedComp.rotationDeg + 90) % 360,
                   })
                 }
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D6D0C4] bg-white hover:bg-stone-50 text-xs font-medium text-stone-700 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-medium text-stone-700 cursor-pointer shrink-0"
               >
                 <RotateCw className="w-3 h-3" />
                 <span>+90°</span>
@@ -1851,7 +1851,7 @@ export default function ComponentBuilderPanel({
                   );
                   if (bbWires.length === 0) {
                     return (
-                      <div className="p-2.5 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F3] text-[11px] text-stone-500 text-center">
+                      <div className="p-2.5 rounded-lg border border-dashed border-[#CDBEAA] bg-[#F2E8DA] text-[11px] text-stone-500 text-center">
                         {lang === 'th' ? 'ยังไม่มีสายเสียบบน Breadboard นี้' : 'No wires plugged into this breadboard yet.'}
                       </div>
                     );
@@ -1861,7 +1861,7 @@ export default function ComponentBuilderPanel({
                       {bbWires.map((w) => (
                         <div
                           key={w.id}
-                          className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-[#E5E0D5] bg-white text-[11px] font-mono"
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-[#D6C6AF] bg-[#FAF3E6] text-[11px] font-mono"
                         >
                           <button
                             type="button"
@@ -1927,7 +1927,7 @@ export default function ComponentBuilderPanel({
                                   });
                                 }
                               }}
-                              className="w-full px-2 py-1.5 rounded-lg border border-[#D6D0C4] bg-white text-xs font-mono text-stone-800 focus:outline-none focus:border-[#EA580C]"
+                              className="w-full px-2 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] text-xs font-mono text-stone-800 focus:outline-none focus:border-[#EA580C]"
                             >
                               <option value="">-- {lang === 'th' ? 'ไม่ต่อสาย' : 'Unconnected'} --</option>
                               <option value="GND">GND</option>
@@ -1964,7 +1964,7 @@ export default function ComponentBuilderPanel({
                         {compExtraWires.map((w) => (
                           <div
                             key={w.id}
-                            className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-[#E5E0D5] bg-white text-[11px] font-mono"
+                            className="flex items-center justify-between gap-2 px-2 py-1 rounded border border-[#D6C6AF] bg-[#FAF3E6] text-[11px] font-mono"
                           >
                             <button
                               type="button"

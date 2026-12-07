@@ -39,13 +39,21 @@ import {
 } from '@/lib/circuitNetlist';
 import { isPropComponent, SpatialSensorReading } from '@/lib/layoutPhysics';
 import { verifySketchInBrowser } from '@/lib/clientCompileCheck';
+import {
+  CompileServerProbeResult,
+  resolveCompileServerEndpoints,
+} from '@/lib/compileServerContract';
+import { DEFAULT_MICROPYTHON_CODE } from '@/lib/micropythonRuntime';
+import { DEFAULT_RISCV_C3_ASM } from '@/lib/riscvC3Emulator';
 import ArduinoCodeEditor from '@/components/ArduinoCodeEditor';
+import LabTelemetryTabs from '@/components/LabTelemetryTabs';
 import {
   CompileBoardId,
   CompileResult,
   EnvironmentInputs,
   Language,
   PlacedComponent,
+  SimEngineMode,
   SimulationState,
   WireConnection,
 } from '@/lib/types';
@@ -73,11 +81,17 @@ interface CodeSimulatorPanelProps {
   onToggleSdPersist?: () => void;
   onClearSdFiles?: () => void;
   isRunning: boolean;
+  isCompilingRun?: boolean;
+  engineMode?: SimEngineMode;
+  onChangeEngineMode?: (mode: SimEngineMode) => void;
+  compileServerProbe?: CompileServerProbeResult | null;
+  onRefreshCompileServer?: () => Promise<CompileServerProbeResult> | void;
   onRun: () => void;
   onStop: () => void;
   onReset: () => void;
   simState: SimulationState;
   onClearSerial: () => void;
+  onSendSerial?: (text: string) => void;
   components: PlacedComponent[];
   extraWires?: WireConnection[];
   envInputs: EnvironmentInputs;
@@ -102,11 +116,17 @@ export default function CodeSimulatorPanel({
   onToggleSdPersist,
   onClearSdFiles,
   isRunning,
+  isCompilingRun = false,
+  engineMode = 'cpp_interpret',
+  onChangeEngineMode,
+  compileServerProbe = null,
+  onRefreshCompileServer,
   onRun,
   onStop,
   onReset,
   simState,
   onClearSerial,
+  onSendSerial,
   components,
   extraWires = [],
   envInputs,
@@ -206,20 +226,21 @@ export default function CodeSimulatorPanel({
       setCompileFetchError(null);
     };
 
-    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true') {
+    const endpoints = resolveCompileServerEndpoints();
+    if (!endpoints.syntaxCheckUrl) {
       runBrowserFallback();
       setIsCompiling(false);
       return;
     }
 
     try {
-      const res = await fetch('/api/compile', {
+      const res = await fetch(endpoints.syntaxCheckUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ code: activeCode, board: compileBoard }),
       });
       if (!res.ok) {
-        // Static hosts (e.g. Cloudflare Pages) or unavailable backend return 404/405/5xx -> fall back cleanly
+        // Unavailable backend returns 404/405/5xx -> fall back cleanly to browser checker
         runBrowserFallback();
         return;
       }
@@ -371,7 +392,7 @@ export default function CodeSimulatorPanel({
   return (
     <div className="flex flex-col h-full gap-3">
       {/* Separated Toolbar: (1) Syntax Check vs (2) Run Simulation */}
-      <div className="flex flex-col gap-2 pb-2.5 border-b border-[#E5E0D5] shrink-0">
+      <div className="flex flex-col gap-2 pb-2.5 border-b border-[#D6C6AF] shrink-0">
         <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
@@ -398,11 +419,22 @@ export default function CodeSimulatorPanel({
               <button
                 type="button"
                 data-testid="run-sim-btn"
+                disabled={isCompilingRun}
                 onClick={onRun}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>{t.runSim}</span>
+                {isCompilingRun ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                )}
+                <span>
+                  {isCompilingRun
+                    ? lang === 'th'
+                      ? 'กำลังคอมไพล์ C++...'
+                      : 'Compiling C++...'
+                    : t.runSim}
+                </span>
               </button>
             ) : (
               <button
@@ -420,7 +452,7 @@ export default function CodeSimulatorPanel({
               type="button"
               onClick={onReset}
               aria-label={t.resetSim}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D6D0C4] bg-white hover:bg-stone-50 text-stone-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-700 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{t.resetSim}</span>
@@ -433,7 +465,7 @@ export default function CodeSimulatorPanel({
               data-testid="compile-board-select"
               value={compileBoard}
               onChange={(e) => setCompileBoard(e.target.value as CompileBoardId)}
-              className="px-2 py-1 rounded-md border border-[#D6D0C4] bg-white text-[11px] font-mono text-stone-700 focus:outline-none focus:border-[#EA580C] cursor-pointer"
+              className="px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] text-[11px] font-mono text-stone-700 focus:outline-none focus:border-[#EA580C] cursor-pointer"
             >
               {COMPILE_BOARD_OPTIONS.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -445,6 +477,98 @@ export default function CodeSimulatorPanel({
               {isRunning ? `RUN ${(simState.elapsedMs / 1000).toFixed(1)}s` : 'IDLE'}
             </span>
           </div>
+        </div>
+
+        {/* Simulation Engine Selector + Auto-Detected Compile Server Readiness */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <select
+              aria-label={lang === 'th' ? 'เลือกโหมด Engine จำลองการทำงาน' : 'Simulation Runtime Engine'}
+              data-testid="sim-engine-select"
+              value={engineMode}
+              onChange={(e) => onChangeEngineMode?.(e.target.value as SimEngineMode)}
+              className="px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] text-[11px] font-medium text-stone-700 focus:outline-none focus:border-[#EA580C] cursor-pointer"
+            >
+              <option value="cpp_interpret">
+                {lang === 'th' ? 'Arduino Fast TS (ในเบราว์เซอร์)' : 'Arduino Fast TS (Browser)'}
+              </option>
+              <option value="cpp_gcc_hal">
+                {compileServerProbe?.cppHalAvailable
+                  ? lang === 'th'
+                    ? 'C++ g++ HAL จริง (พร้อมใช้งาน)'
+                    : 'C++ Real g++ HAL (Ready)'
+                  : lang === 'th'
+                    ? 'C++ g++ HAL จริง (ต้องต่อ Server)'
+                    : 'C++ Real g++ HAL (Server Required)'}
+              </option>
+              <option value="micropython">MicroPython (ESP32)</option>
+              <option value="riscv_c3">RISC-V ESP32-C3 (RV32I)</option>
+            </select>
+
+            {engineMode === 'micropython' && (
+              <button
+                type="button"
+                onClick={() => onChangeCode(DEFAULT_MICROPYTHON_CODE)}
+                className="px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-[11px] font-medium text-stone-700 cursor-pointer whitespace-nowrap"
+              >
+                {lang === 'th' ? 'โหลดตัวอย่าง MicroPython' : 'Load MicroPython Demo'}
+              </button>
+            )}
+            {engineMode === 'riscv_c3' && (
+              <button
+                type="button"
+                onClick={() => onChangeCode(DEFAULT_RISCV_C3_ASM)}
+                className="px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-[11px] font-medium text-stone-700 cursor-pointer whitespace-nowrap"
+              >
+                {lang === 'th' ? 'โหลดตัวอย่าง RISC-V' : 'Load RISC-V Demo'}
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="compile-server-status"
+            onClick={() => void onRefreshCompileServer?.()}
+            title={
+              compileServerProbe?.status === 'online'
+                ? compileServerProbe.source === 'external'
+                  ? `External Compile Server: ${compileServerProbe.baseUrl}`
+                  : lang === 'th'
+                    ? 'เชื่อมต่อ Compile Server ใน Studio สำเร็จ (คลิกเพื่อตรวจสอบใหม่)'
+                    : 'Connected to Studio g++ Compile Server (click to re-check)'
+                : lang === 'th'
+                  ? 'คลิกเพื่อตรวจสอบสถานะ Compile Server (/health)'
+                  : 'Click to probe Compile Server (/health)'
+            }
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
+              compileServerProbe?.status === 'online'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : compileServerProbe?.status === 'browser-only'
+                  ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  : 'border-[#CDBEAA] bg-[#EAE0D0] text-stone-700 hover:bg-[#DFD1BC]'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                compileServerProbe?.status === 'online'
+                  ? 'bg-emerald-500'
+                  : compileServerProbe?.status === 'browser-only'
+                    ? 'bg-amber-500'
+                    : 'bg-stone-400'
+              }`}
+            />
+            <span>
+              {compileServerProbe?.status === 'online'
+                ? compileServerProbe.source === 'external'
+                  ? 'External g++'
+                  : 'Studio g++'
+                : compileServerProbe?.status === 'browser-only'
+                  ? 'Browser Only'
+                  : compileServerProbe === null
+                    ? 'Checking...'
+                    : 'Server Offline'}
+            </span>
+          </button>
         </div>
 
         {/* Real C++ Compiler Diagnostics Banner */}
@@ -557,7 +681,7 @@ export default function CodeSimulatorPanel({
                   ? 'สร้างโค้ดเริ่มต้นอัตโนมัติให้ตรงกับขา GPIO ของอุปกรณ์ทั้งหมดบนโต๊ะงาน'
                   : 'Generate a ready-to-run starter sketch for all wired components'
               }
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#EA580C]/45 bg-[#FFF5EE] hover:bg-[#FDECE3] text-[#C2410C] text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#EA580C]/45 bg-[#FCEBD9] hover:bg-[#F7DEC4] text-[#C2410C] text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#EA580C]" />
               <span>{lang === 'th' ? 'สร้างโค้ดจากวงจร' : 'Auto Sketch'}</span>
@@ -581,7 +705,7 @@ export default function CodeSimulatorPanel({
                     className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       justInserted
                         ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                        : 'border-[#D6D0C4] bg-white hover:border-[#EA580C] text-stone-800'
+                        : 'border-[#CDBEAA] bg-[#FAF3E6] hover:border-[#EA580C] text-stone-800'
                     }`}
                   >
                     <span>{item.label}</span>
@@ -646,7 +770,7 @@ export default function CodeSimulatorPanel({
       )}
 
       {/* Arduino / ESP32 C++ Editor with Multi-Board Switcher & Synced Line Numbers */}
-      <div className="flex flex-col flex-1 min-h-[190px] rounded-xl border border-[#DED8CA] bg-[#1E1E1E] overflow-hidden">
+      <div className="flex flex-col flex-1 min-h-[190px] rounded-xl border border-[#CDBEAA] bg-[#1E1E1E] overflow-hidden">
         {runnableMcuBoards.length > 0 && (
           <div
             data-testid="multi-board-editor-tabs"
@@ -763,7 +887,7 @@ export default function CodeSimulatorPanel({
           )}
 
           {hasMicroSd && (
-            <div className="rounded-lg border border-[#D6D0C4] bg-white px-3 py-1.5 text-xs">
+            <div className="rounded-lg border border-[#D6C6AF] bg-[#FAF3E6] px-3 py-1.5 text-xs">
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-stone-700 mb-1 flex-wrap">
                 <span className="inline-flex items-center gap-1.5">
                   <HardDrive className="w-3.5 h-3.5 text-blue-600" />
@@ -798,7 +922,7 @@ export default function CodeSimulatorPanel({
                       type="button"
                       data-testid="sd-clear-btn"
                       onClick={onClearSdFiles}
-                      className="px-1.5 py-0.5 rounded border border-stone-200 bg-stone-50 hover:bg-red-50 hover:text-red-700 text-[10px] font-semibold text-stone-600 cursor-pointer"
+                      className="px-1.5 py-0.5 rounded border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-red-50 hover:text-red-700 text-[10px] font-semibold text-stone-700 cursor-pointer"
                     >
                       {lang === 'th' ? 'ล้างการ์ด' : 'Format'}
                     </button>
@@ -839,7 +963,7 @@ export default function CodeSimulatorPanel({
 
       {/* Interactive Virtual Sensor & Input Sliders */}
       {hasInteractiveInputs && (
-        <div className="rounded-xl border border-[#E5E0D5] bg-white p-2.5 space-y-2 max-h-44 overflow-y-auto shrink-0">
+        <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-2.5 space-y-2 max-h-44 overflow-y-auto shrink-0">
           <div className="flex items-center gap-2 text-xs font-semibold text-stone-700">
             <Sliders className="w-3.5 h-3.5 text-[#EA580C]" />
             <span>{t.envControls}</span>
@@ -863,7 +987,7 @@ export default function CodeSimulatorPanel({
                   className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     pressed
                       ? 'bg-[#EA580C] text-white'
-                      : 'bg-stone-100 text-stone-800 border border-stone-300 hover:bg-stone-200'
+                      : 'bg-[#F2E8DA] text-stone-800 border border-[#CDBEAA] hover:bg-[#EAE0D0]'
                   }`}
                 >
                   {pressed ? 'PRESSED (LOW)' : 'Released (HIGH)'}
@@ -883,7 +1007,7 @@ export default function CodeSimulatorPanel({
                 className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   envInputs.motionDetected
                     ? 'bg-[#EA580C] text-white'
-                    : 'bg-stone-100 text-stone-800 border border-stone-300 hover:bg-stone-200'
+                    : 'bg-[#F2E8DA] text-stone-800 border border-[#CDBEAA] hover:bg-[#EAE0D0]'
                 }`}
               >
                 {envInputs.motionDetected ? 'MOTION: HIGH' : 'NO MOTION (LOW)'}
@@ -916,7 +1040,7 @@ export default function CodeSimulatorPanel({
                 className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   envInputs.radarDetected
                     ? 'bg-[#0284C7] text-white'
-                    : 'bg-stone-100 text-stone-800 border border-stone-300 hover:bg-stone-200'
+                    : 'bg-[#F2E8DA] text-stone-800 border border-[#CDBEAA] hover:bg-[#EAE0D0]'
                 }`}
               >
                 {envInputs.radarDetected ? 'TARGET: HIGH' : 'CLEAR (LOW)'}
@@ -970,7 +1094,7 @@ export default function CodeSimulatorPanel({
                     className={`px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
                       envInputs.drainValveOpen
                         ? 'border-amber-500 bg-amber-100 text-amber-900'
-                        : 'border-sky-200 bg-white hover:bg-sky-100 text-sky-800'
+                        : 'border-sky-200 bg-[#FAF3E6] hover:bg-sky-100 text-sky-800'
                     }`}
                   >
                     {envInputs.drainValveOpen
@@ -992,7 +1116,7 @@ export default function CodeSimulatorPanel({
                       onClick={() =>
                         onUpdateEnvInputs((p) => ({ ...p, waterLevelPct: lvl }))
                       }
-                      className="px-2 py-0.5 rounded border border-sky-200 bg-white hover:bg-sky-100 text-[10px] font-mono font-semibold text-sky-800 cursor-pointer"
+                      className="px-2 py-0.5 rounded border border-sky-200 bg-[#FAF3E6] hover:bg-sky-100 text-[10px] font-mono font-semibold text-sky-800 cursor-pointer"
                     >
                       {lvl === 0
                         ? lang === 'th'
@@ -1199,7 +1323,7 @@ export default function CodeSimulatorPanel({
                     }
                     className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
                       envInputs.wifiApOnline !== false
-                        ? 'border-indigo-300 bg-white text-indigo-800'
+                        ? 'border-indigo-300 bg-[#FAF3E6] text-indigo-800'
                         : 'border-red-300 bg-red-50 text-red-700'
                     }`}
                   >
@@ -1216,7 +1340,7 @@ export default function CodeSimulatorPanel({
                     onUpdateEnvInputs((p) => ({ ...p, wifiSsid: e.target.value }))
                   }
                   placeholder="AP SSID"
-                  className="px-2 py-1 rounded border border-indigo-200 bg-white font-mono text-[10.5px] text-stone-800"
+                  className="px-2 py-1 rounded border border-indigo-200 bg-[#FAF3E6] font-mono text-[10.5px] text-stone-800"
                 />
                 <input
                   type="text"
@@ -1226,7 +1350,7 @@ export default function CodeSimulatorPanel({
                     onUpdateEnvInputs((p) => ({ ...p, wifiPass: e.target.value }))
                   }
                   placeholder="AP Pass"
-                  className="px-2 py-1 rounded border border-indigo-200 bg-white font-mono text-[10.5px] text-stone-800"
+                  className="px-2 py-1 rounded border border-indigo-200 bg-[#FAF3E6] font-mono text-[10.5px] text-stone-800"
                 />
               </div>
               {(simState.espNowPackets?.length ?? 0) > 0 && (
@@ -1243,78 +1367,28 @@ export default function CodeSimulatorPanel({
         </div>
       )}
 
-      {/* Serial Monitor (Per-Board Tabs when Multi-Board Active) */}
-      <div className="rounded-xl border border-[#E5E0D5] bg-white overflow-hidden shrink-0">
-        <div className="flex items-center justify-between px-3 py-1.5 bg-[#F5F2EA] border-b border-[#E5E0D5] gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700 flex-wrap">
-            <Terminal className="w-3.5 h-3.5 text-stone-500" />
-            <span>{t.serialMonitor}</span>
-            {serialBoards.length > 0 && (
-              <div className="flex items-center gap-1 ml-1">
-                <button
-                  type="button"
-                  onClick={() => setActiveSerialBoardId('main')}
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
-                    activeSerialBoardId === 'main'
-                      ? 'bg-stone-800 text-white'
-                      : 'bg-white border border-[#D6D0C4] text-stone-600'
-                  }`}
-                >
-                  Main ({simState.serialLogs.length})
-                </button>
-                {serialBoards.map(([id, bState]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    data-testid={`serial-tab-${id}`}
-                    onClick={() => setActiveSerialBoardId(id)}
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer ${
-                      activeSerialBoardId === id
-                        ? 'bg-stone-800 text-white'
-                        : 'bg-white border border-[#D6D0C4] text-stone-600'
-                    }`}
-                  >
-                    {bState.boardLabel.split(' ')[0]} ({bState.serialLogs.length})
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClearSerial}
-            aria-label={t.clearLogs}
-            className="inline-flex items-center gap-1 text-xs text-stone-500 hover:text-stone-900 cursor-pointer"
-          >
-            <Trash2 className="w-3 h-3" />
-            <span>{t.clearLogs}</span>
-          </button>
-        </div>
-        <div
-          data-testid="serial-monitor-output"
-          className="h-24 overflow-y-auto p-2.5 font-mono text-[11.5px] bg-[#FAF8F3] space-y-1"
-        >
-          {displayedSerialLogs.length === 0 ? (
-            <div className="text-stone-400 italic">Waiting for Serial.println()...</div>
-          ) : (
-            displayedSerialLogs.map((log) => (
-              <div key={log.id} className="flex gap-2 text-stone-800">
-                <span className="text-stone-400 tabular-nums shrink-0">
-                  [{(log.timeMs / 1000).toFixed(2)}s]
-                </span>
-                <span className="break-all">{log.text}</span>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+      {/* Wokwi-Grade Lab Telemetry: Two-Way Serial Monitor, Live Plotter & MNA Multimeter */}
+      <LabTelemetryTabs
+        lang={lang}
+        serialTitle={t.serialMonitor}
+        clearLabel={t.clearLogs}
+        simState={simState}
+        displayedSerialLogs={displayedSerialLogs}
+        serialBoards={serialBoards}
+        activeSerialBoardId={activeSerialBoardId}
+        onChangeActiveSerialBoardId={setActiveSerialBoardId}
+        onClearSerial={onClearSerial}
+        onSendSerial={onSendSerial}
+        isRunning={isRunning}
+        components={components}
+      />
 
       {/* Honest Peripheral Simulation Matrix + Wokwi diagram.json Export */}
       <div
         data-testid="support-matrix-panel"
-        className="rounded-xl border border-[#E5E0D5] bg-white overflow-hidden shrink-0"
+        className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] overflow-hidden shrink-0"
       >
-        <div className="flex items-center justify-between px-3 py-1.5 bg-[#F5F2EA] gap-2">
+        <div className="flex items-center justify-between px-3 py-1.5 bg-[#EAE0D0] gap-2">
           <button
             type="button"
             onClick={() => setShowSupportMatrix((v) => !v)}
@@ -1341,7 +1415,7 @@ export default function CodeSimulatorPanel({
                 ? 'ส่งออกไฟล์ diagram.json สำหรับทดสอบเทียบใน Wokwi'
                 : 'Export diagram.json to verify this circuit in Wokwi'
             }
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#D6D0C4] bg-white hover:border-[#EA580C] text-[10.5px] font-semibold text-stone-700 hover:text-[#C2410C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#CDBEAA] bg-[#FAF3E6] hover:border-[#EA580C] text-[10.5px] font-semibold text-stone-700 hover:text-[#C2410C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {exportedWokwi ? (
               <Check className="w-3 h-3 text-emerald-600" />
@@ -1353,8 +1427,8 @@ export default function CodeSimulatorPanel({
         </div>
 
         {showSupportMatrix && (
-          <div className="p-2.5 border-t border-[#E5E0D5] space-y-1.5 max-h-36 overflow-y-auto text-[11px]">
-            <div className="text-[10.5px] text-stone-500 leading-snug">
+          <div className="p-2.5 border-t border-[#D6C6AF] space-y-1.5 max-h-36 overflow-y-auto text-[11px]">
+            <div className="text-[10.5px] text-stone-600 leading-snug">
               {lang === 'th'
                 ? 'ตัวรันจำลองใช้ Netlist สายไฟชุดเดียวกับ 3D และผังวงจร · ตรวจไวยากรณ์ C++ ผ่านปุ่ม "ตรวจไวยากรณ์" หรือส่งออก Wokwi diagram.json เพื่อเทียบเฟิร์มแวร์จริง'
                 : 'Live simulator shares the exact netlist with 3D & schematic · Use "Check Syntax" or export Wokwi diagram.json to verify real firmware.'}
@@ -1369,7 +1443,7 @@ export default function CodeSimulatorPanel({
               supportRows.map(({ comp, support }) => (
                 <div
                   key={comp.id}
-                  className="flex items-center justify-between gap-2 py-0.5 border-b border-[#F3EFE6] last:border-0"
+                  className="flex items-center justify-between gap-2 py-0.5 border-b border-[#E2D4C0] last:border-0"
                 >
                   <span className="font-medium text-stone-800 truncate">{comp.label}</span>
                   <span

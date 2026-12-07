@@ -600,30 +600,30 @@ function buildMicrobitV2Pins(): BoardPinSpec[] {
     { key: 'gnd', label: 'Ring GND', kind: 'gnd', defaultGpio: 'GND', xMm: 19.5, yMm: yRing, zMm: 17.2 },
   ];
 
-  // 16 fine gold edge pins positioned between the 5 large rings along z = 19.2
+  // 16 fine gold edge pins positioned cleanly in the 6 bays between & outside the 5 large rings along z = 19.6
   const edgeSmall: Array<{ key: string; label: string; kind: ComponentPinDef['kind']; xMm: number }> = [
-    { key: 'p3', label: 'P3 (ADC/LED)', kind: 'gpio', xMm: -23.0 },
-    { key: 'p4', label: 'P4 (ADC/LED)', kind: 'gpio', xMm: -15.6 },
-    { key: 'p5', label: 'P5 (Btn A)', kind: 'gpio', xMm: -13.6 },
-    { key: 'p6', label: 'P6 (LED)', kind: 'gpio', xMm: -6.0 },
-    { key: 'p7', label: 'P7 (LED)', kind: 'gpio', xMm: -4.0 },
-    { key: 'p8', label: 'P8 (GPIO)', kind: 'gpio', xMm: 3.8 },
-    { key: 'p9', label: 'P9 (LED)', kind: 'gpio', xMm: 5.8 },
-    { key: 'p10', label: 'P10 (ADC)', kind: 'gpio', xMm: 13.4 },
-    { key: 'p11', label: 'P11 (Btn B)', kind: 'gpio', xMm: 15.2 },
-    { key: 'p12', label: 'P12 (GPIO)', kind: 'gpio', xMm: 22.8 },
-    { key: 'p13', label: 'P13 (SCK)', kind: 'gpio', xMm: -16.8 },
-    { key: 'p14', label: 'P14 (MISO)', kind: 'gpio', xMm: -7.2 },
-    { key: 'p15', label: 'P15 (MOSI)', kind: 'gpio', xMm: 2.6 },
-    { key: 'p16', label: 'P16 (GPIO)', kind: 'gpio', xMm: 12.2 },
-    { key: 'p19', label: 'P19 (SCL)', kind: 'i2c_scl', xMm: -2.6 },
-    { key: 'p20', label: 'P20 (SDA)', kind: 'i2c_sda', xMm: 7.2 },
+    { key: 'p3', label: 'P3 (ADC/LED)', kind: 'gpio', xMm: -24.7 },
+    { key: 'p4', label: 'P4 (ADC/LED)', kind: 'gpio', xMm: -23.3 },
+    { key: 'p5', label: 'P5 (Btn A)', kind: 'gpio', xMm: -15.85 },
+    { key: 'p6', label: 'P6 (LED)', kind: 'gpio', xMm: -14.65 },
+    { key: 'p7', label: 'P7 (LED)', kind: 'gpio', xMm: -13.45 },
+    { key: 'p8', label: 'P8 (GPIO)', kind: 'gpio', xMm: -6.1 },
+    { key: 'p9', label: 'P9 (LED)', kind: 'gpio', xMm: -4.9 },
+    { key: 'p10', label: 'P10 (ADC)', kind: 'gpio', xMm: -3.7 },
+    { key: 'p11', label: 'P11 (Btn B)', kind: 'gpio', xMm: 3.7 },
+    { key: 'p12', label: 'P12 (GPIO)', kind: 'gpio', xMm: 4.9 },
+    { key: 'p13', label: 'P13 (SCK)', kind: 'gpio', xMm: 6.1 },
+    { key: 'p14', label: 'P14 (MISO)', kind: 'gpio', xMm: 13.45 },
+    { key: 'p15', label: 'P15 (MOSI)', kind: 'gpio', xMm: 14.65 },
+    { key: 'p16', label: 'P16 (GPIO)', kind: 'gpio', xMm: 15.85 },
+    { key: 'p19', label: 'P19 (SCL)', kind: 'i2c_scl', xMm: 23.3 },
+    { key: 'p20', label: 'P20 (SDA)', kind: 'i2c_sda', xMm: 24.7 },
   ];
 
-  const edgePins: BoardPinSpec[] = edgeSmall.map((e, idx) => ({
+  const edgePins: BoardPinSpec[] = edgeSmall.map((e) => ({
     ...e,
     yMm: PCB_T + 0.28,
-    zMm: idx < 10 ? 19.4 : 15.0,
+    zMm: 19.6,
   }));
 
   return [...rings, ...edgePins];

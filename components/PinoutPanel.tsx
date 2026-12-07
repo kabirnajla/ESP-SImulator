@@ -139,7 +139,7 @@ export default function PinoutPanel({
       )}
 
       {/* Crisp Vector SVG Circuit Schematic & Leader Lines */}
-      <div className="rounded-xl border border-[#E5E0D5] bg-white p-2.5">
+      <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-2.5">
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-[11px] font-semibold text-stone-800">
             {lang === 'th' ? 'ผังการเชื่อมต่อสายสัญญาณ (Vector SVG)' : 'Vector SVG Schematic & Leader Lines'}
@@ -151,13 +151,13 @@ export default function PinoutPanel({
 
         <svg
           viewBox={`0 0 ${svgW} ${svgH}`}
-          className="w-full h-auto rounded-lg bg-[#FAF8F3] border border-[#EFECE3]"
+          className="w-full h-auto rounded-lg bg-[#F2E8DA] border border-[#D6C6AF]"
           role="img"
           aria-label="Circuit Schematic Diagram"
         >
           <defs>
             <pattern id="schemGrid" width="16" height="16" patternUnits="userSpaceOnUse">
-              <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#E5E0D5" strokeWidth="0.6" />
+              <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#DFD1BC" strokeWidth="0.6" />
             </pattern>
           </defs>
           <rect width={svgW} height={svgH} fill="url(#schemGrid)" />
@@ -286,8 +286,8 @@ export default function PinoutPanel({
                     width={boxW}
                     height={boxH}
                     rx={5}
-                    fill="#ffffff"
-                    stroke={isCompSel ? '#EA580C' : '#cbd5e1'}
+                    fill="#FAF3E6"
+                    stroke={isCompSel ? '#EA580C' : '#CDBEAA'}
                     strokeWidth={isCompSel ? 2 : 1.1}
                   />
                   <text
@@ -413,11 +413,11 @@ export default function PinoutPanel({
           { title: lang === 'th' ? 'แถวซ้าย (15 ขา)' : 'Left Header', pins: leftPins },
           { title: lang === 'th' ? 'แถวขวา (15 ขา)' : 'Right Header', pins: rightPins },
         ].map((col) => (
-          <div key={col.title} className="rounded-xl border border-[#E5E0D5] bg-white overflow-hidden">
-            <div className="px-2.5 py-1.5 bg-[#F5F2EA] border-b border-[#E5E0D5] text-[11px] font-semibold text-stone-700">
+          <div key={col.title} className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] overflow-hidden">
+            <div className="px-2.5 py-1.5 bg-[#EAE0D0] border-b border-[#D6C6AF] text-[11px] font-semibold text-stone-700">
               {col.title}
             </div>
-            <div className="divide-y divide-[#F0ECE1]">
+            <div className="divide-y divide-[#E5D8C5]">
               {col.pins.map((pin) => {
                 const live = pin.gpio !== null ? simState.pins[pin.gpio] : undefined;
                 const isHigh = live?.digital === 1;
@@ -433,7 +433,7 @@ export default function PinoutPanel({
                     key={`${pin.side}-${pin.index}`}
                     onMouseEnter={() => onHoverPin?.(exactPinLabel)}
                     onMouseLeave={() => onHoverPin?.(null)}
-                    className="flex items-center justify-between px-2.5 py-1.5 text-[11px] gap-1 hover:bg-[#FAF6EE] transition-colors cursor-pointer"
+                    className="flex items-center justify-between px-2.5 py-1.5 text-[11px] gap-1 hover:bg-[#F2E8DA] transition-colors cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
