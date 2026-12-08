@@ -1,4 +1,5 @@
 import { COMPONENT_CATALOG, extractGpioNumber, getComponentPinDefs } from './esp32Pinout';
+import { extractBoardPinGpio, getPrimaryStandaloneMcu } from './circuitNetlist';
 import {
   ComponentElectricalState,
   ElectricalTelemetry,
@@ -177,6 +178,7 @@ interface VoltageSource {
 }
 
 export interface SolveCircuitInput {
+  boardPresent?: boolean;
   components: PlacedComponent[];
   extraWires: WireConnection[];
   pins: Record<number, PinRuntimeState>;
@@ -206,6 +208,7 @@ export function getComponentI2cAddress(comp: PlacedComponent): number | null {
 
 export function solveCircuitMna(input: SolveCircuitInput): ElectricalTelemetry {
   const {
+    boardPresent = true,
     components,
     extraWires,
     pins,
@@ -220,31 +223,69 @@ export function solveCircuitMna(input: SolveCircuitInput): ElectricalTelemetry {
   uf.find('ESP:3V3');
   uf.find('ESP:VIN');
 
-  // 1. Breadboard internal conductive tie-strips (rows a..e, f..j, +/- rails)
+  const primaryStandaloneMcu = getPrimaryStandaloneMcu(boardPresent, components);
+
+  // 1. Breadboard internal conductive tie-strips (rows a..e, f..j, +/- rails) & MCU internal planes
   for (const c of components) {
-    if (c.type !== 'breadboard') continue;
-    const busRep = new Map<string, string>();
-    for (const p of COMPONENT_CATALOG.breadboard.pins) {
-      const k = `COMP:${c.id}:${p.key}`;
-      uf.find(k);
-      if (!p.busGroup) continue;
-      const first = busRep.get(p.busGroup);
-      if (!first) busRep.set(p.busGroup, k);
-      else uf.union(first, k);
+    if (c.type === 'breadboard') {
+      const busRep = new Map<string, string>();
+      for (const p of COMPONENT_CATALOG.breadboard.pins) {
+        const k = `COMP:${c.id}:${p.key}`;
+        uf.find(k);
+        if (!p.busGroup) continue;
+        const first = busRep.get(p.busGroup);
+        if (!first) busRep.set(p.busGroup, k);
+        else uf.union(first, k);
+      }
+      continue;
+    }
+
+    if (COMPONENT_CATALOG[c.type]?.category === 'mcu') {
+      const pinDefs = getComponentPinDefs(c);
+      const isPrimary = primaryStandaloneMcu?.id === c.id;
+      const gndKeys: string[] = [];
+      const v33Keys: string[] = [];
+      const v5Keys: string[] = [];
+      for (const p of pinDefs) {
+        const k = `COMP:${c.id}:${p.key}`;
+        uf.find(k);
+        if (p.kind === 'gnd') {
+          gndKeys.push(k);
+          if (isPrimary) uf.union('ESP:GND', k);
+        } else if (p.kind === 'power3v3') {
+          v33Keys.push(k);
+          if (isPrimary) uf.union('ESP:3V3', k);
+        } else if (p.kind === 'power5v') {
+          v5Keys.push(k);
+          if (isPrimary) uf.union('ESP:VIN', k);
+        }
+        if (isPrimary) {
+          const g = extractBoardPinGpio(c.type, p.key);
+          if (g !== null) {
+            uf.union(`ESP:GPIO${g}`, k);
+          }
+        }
+      }
+      for (let i = 1; i < gndKeys.length; i++) uf.union(gndKeys[0], gndKeys[i]);
+      for (let i = 1; i < v33Keys.length; i++) uf.union(v33Keys[0], v33Keys[i]);
+      for (let i = 1; i < v5Keys.length; i++) uf.union(v5Keys[0], v5Keys[i]);
     }
   }
 
   // 2. Wire connections from comp.pinMap & extraWires
-  for (const c of components) {
-    for (const [pinKey, targetLabel] of Object.entries(c.pinMap)) {
-      if (!targetLabel) continue;
-      const espKey = normalizeEspPinKey(targetLabel);
-      if (espKey) {
-        uf.union(`COMP:${c.id}:${pinKey}`, espKey);
+  if (boardPresent) {
+    for (const c of components) {
+      for (const [pinKey, targetLabel] of Object.entries(c.pinMap)) {
+        if (!targetLabel) continue;
+        const espKey = normalizeEspPinKey(targetLabel);
+        if (espKey) {
+          uf.union(`COMP:${c.id}:${pinKey}`, espKey);
+        }
       }
     }
   }
   for (const w of extraWires) {
+    if (!boardPresent && (w.from.kind === 'esp32' || w.to.kind === 'esp32')) continue;
     uf.union(endpointToNodeKey(w.from), endpointToNodeKey(w.to));
   }
 
@@ -288,9 +329,15 @@ export function solveCircuitMna(input: SolveCircuitInput): ElectricalTelemetry {
     if (w.from.kind === 'esp32') {
       const n = extractGpioNumber(w.from.pinLabel);
       if (n !== null) candidateGpios.add(n);
+    } else if (primaryStandaloneMcu && w.from.compId === primaryStandaloneMcu.id) {
+      const n = extractBoardPinGpio(primaryStandaloneMcu.type, w.from.pinKey);
+      if (n !== null) candidateGpios.add(n);
     }
     if (w.to.kind === 'esp32') {
       const n = extractGpioNumber(w.to.pinLabel);
+      if (n !== null) candidateGpios.add(n);
+    } else if (primaryStandaloneMcu && w.to.compId === primaryStandaloneMcu.id) {
+      const n = extractBoardPinGpio(primaryStandaloneMcu.type, w.to.pinKey);
       if (n !== null) candidateGpios.add(n);
     }
   }
@@ -573,7 +620,13 @@ export function solveCircuitMna(input: SolveCircuitInput): ElectricalTelemetry {
 
   for (const c of components) {
     if (compElectrical[c.id]) continue;
-    if (c.type === 'breadboard' || c.type.startsWith('prop_')) continue;
+    if (
+      c.type === 'breadboard' ||
+      c.type.startsWith('prop_') ||
+      COMPONENT_CATALOG[c.type]?.category === 'mcu'
+    ) {
+      continue;
+    }
 
     const pinDefs = getComponentPinDefs(c);
     const gndDef = pinDefs.find((p) => p.kind === 'gnd');

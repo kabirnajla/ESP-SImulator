@@ -24,6 +24,7 @@ import {
   getBoardGpioProfile,
   getConnectedEsp32Gpio,
   getConnectedGpioPeers,
+  getPrimaryStandaloneMcu,
   isIna219ShuntClosed,
 } from './circuitNetlist';
 import { COMPONENT_CATALOG } from './esp32Pinout';
@@ -1094,7 +1095,16 @@ export function createSimulatorRuntime(
   boardPresent = true,
   options?: SimulatorRuntimeOptions,
 ): SimulatorRuntime {
-  const tokens = tokenize(code);
+  const primaryStandaloneMcu = !options?.isChildBoard
+    ? getPrimaryStandaloneMcu(boardPresent, components)
+    : null;
+  const primaryMcuCode = primaryStandaloneMcu
+    ? options?.boardCodes?.[primaryStandaloneMcu.id]
+    : undefined;
+  const effectiveCode =
+    primaryMcuCode && primaryMcuCode.trim().length > 0 ? primaryMcuCode : code;
+
+  const tokens = tokenize(effectiveCode);
   const ast = new Parser(tokens).parseProgram();
   const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
   const initialWarnings = options?.isChildBoard
@@ -1102,7 +1112,7 @@ export function createSimulatorRuntime(
     : auditCircuitWiring(netlist).map((w) => w.messageEn);
   const sharedQueue = options?.sharedEspNowQueue ?? [];
   const packetsLog = options?.espNowPacketsLog ?? [];
-  const boardType = options?.boardType ?? 'esp32_devkit_v1';
+  const boardType = options?.boardType ?? primaryStandaloneMcu?.type ?? 'esp32_devkit_v1';
   const boardProfile = getBoardGpioProfile(boardType);
   const allBoardRuntimes = options?.allBoardRuntimes ?? new Map<string, SimulatorRuntime>();
 
@@ -1168,8 +1178,8 @@ export function createSimulatorRuntime(
     hardwareWarnings: initialWarnings,
     burnedIds: new Set<string>(),
     envInputs,
-    boardId: options?.boardId ?? 'esp32',
-    boardLabel: options?.boardLabel ?? 'ESP32 DevKit V1 (Main)',
+    boardId: options?.boardId ?? primaryStandaloneMcu?.id ?? 'esp32',
+    boardLabel: options?.boardLabel ?? primaryStandaloneMcu?.label ?? 'ESP32 DevKit V1 (Main)',
     wifiMode: 1,
     wifiConnected: false,
     wifiSsid: '',
@@ -1222,7 +1232,9 @@ export function createSimulatorRuntime(
 
   // Instantiate independent runtimes for placed secondary MCU boards when firmware code is provided
   if (!options?.isChildBoard && options?.boardCodes) {
-    const mcuComps = components.filter((c) => COMPONENT_CATALOG[c.type]?.category === 'mcu');
+    const mcuComps = components.filter(
+      (c) => COMPONENT_CATALOG[c.type]?.category === 'mcu' && c.id !== primaryStandaloneMcu?.id,
+    );
     if (mcuComps.length > 0) {
       runtime.boardRuntimes = {};
       mcuComps.forEach((mc, idx) => {
@@ -3431,6 +3443,20 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
     pinsCopy[Number(k)] = { ...v };
   }
   const boardStates: SimulationState['boardStates'] = {};
+  if (runtime.boardId !== 'esp32' && runtime.boardIndex === 0) {
+    boardStates[runtime.boardId] = {
+      boardLabel: runtime.boardLabel,
+      running: runtime.phase !== 'error',
+      serialLogs: [...runtime.serialLogs],
+      wifiConnected: runtime.wifiConnected,
+      wifiIp: runtime.wifiIp,
+      wifiApActive: runtime.wifiApActive,
+      wifiSoftApIp: runtime.wifiSoftApIp,
+      espNowActive: runtime.espNowReady,
+      currentLine: runtime.currentLine,
+      error: runtime.error,
+    };
+  }
   if (runtime.boardRuntimes) {
     for (const [id, child] of Object.entries(runtime.boardRuntimes)) {
       boardStates[id] = {
@@ -3447,7 +3473,7 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
       };
     }
   }
-  if (runtime.boardId === 'esp32') {
+  if (runtime.boardIndex === 0) {
     const bus = evaluateHardwareBus({
       boardPresent: runtime.boardPresent,
       components: runtime.components,

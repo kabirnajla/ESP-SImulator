@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 
 export const DUPONT_PLUG_H = 6.5;
-export const SPLITTER_STEM_H = 5.4;
-export const SPLITTER_PORT_SPACING = 2.3;
+export const SPLITTER_STEM_H = 6.2;
+export const SPLITTER_PORT_SPACING = 2.65;
 export const WIRE_RADIUS_MM = 0.56;
-export const WIRE_COLLISION_MIN_DIST = 1.75;
+export const WIRE_COLLISION_MIN_DIST = 1.9;
 
 export type WireEndPinKind =
   | 'male'
@@ -83,6 +83,7 @@ export interface SplitterManifoldSpec {
   baseNormal: THREE.Vector3;
   basePinKind: WireEndPinKind;
   spreadAxis: THREE.Vector3;
+  stemHeightMm: number;
   ports: Array<{
     wireSlotId: string;
     portPos: THREE.Vector3;
@@ -140,8 +141,52 @@ function chooseSplitterSpreadAxis(
 }
 
 /**
+ * Distance from point `p` to 3D segment `[a, b]` projected onto the plane perpendicular to `normal`.
+ */
+function distPointToSegInNormalPlane(
+  p: THREE.Vector3,
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  normal: THREE.Vector3,
+): number {
+  const pa = projectPerpendicular(p.clone().sub(a), normal);
+  const ab = projectPerpendicular(b.clone().sub(a), normal);
+  const abLenSq = ab.lengthSq();
+  if (abLenSq < 1e-6) return pa.length();
+  const t = Math.max(0, Math.min(1, pa.dot(ab) / abLenSq));
+  return pa.sub(ab.multiplyScalar(t)).length();
+}
+
+/**
+ * Minimum distance between two 3D line segments `[a0, a1]` and `[b0, b1]` in the plane perpendicular to `normal`.
+ */
+function distSegToSegInNormalPlane(
+  a0: THREE.Vector3,
+  a1: THREE.Vector3,
+  b0: THREE.Vector3,
+  b1: THREE.Vector3,
+  normal: THREE.Vector3,
+): number {
+  let best = Math.min(
+    distPointToSegInNormalPlane(a0, b0, b1, normal),
+    distPointToSegInNormalPlane(a1, b0, b1, normal),
+    distPointToSegInNormalPlane(b0, a0, a1, normal),
+    distPointToSegInNormalPlane(b1, a0, a1, normal),
+  );
+  // Sample 5 interior points on [a0, a1] to catch crossing bars accurately
+  const tmp = new THREE.Vector3();
+  for (let i = 1; i <= 5; i++) {
+    tmp.copy(a0).lerp(a1, i / 6);
+    const d = distPointToSegInNormalPlane(tmp, b0, b1, normal);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
  * Resolves shared-pin endpoints into physical single-plug or 1-to-N DuPont Y-Splitter
- * manifold ports so multiple wires never magically bifurcate out of one housing.
+ * manifold ports so multiple wires never magically bifurcate out of one housing and
+ * adjacent header plugs / neighboring splitters never clip into each other.
  */
 export function computeSharedPinPorts(requests: EndpointPortRequest[]): {
   resolved: Map<string, ResolvedPortAssignment>;
@@ -156,6 +201,25 @@ export function computeSharedPinPorts(requests: EndpointPortRequest[]): {
 
   const resolved = new Map<string, ResolvedPortAssignment>();
   const splitters: SplitterManifoldSpec[] = [];
+
+  // Record every occupied pin base so multi-wire splitter bars detect & clear neighboring DuPont housings
+  const allOccupiedBases: Array<{ key: string; pos: THREE.Vector3; normal: THREE.Vector3 }> = [];
+  for (const [k, items] of groups.entries()) {
+    allOccupiedBases.push({
+      key: k,
+      pos: items[0].basePos.clone(),
+      normal: items[0].baseNormal.clone().normalize(),
+    });
+  }
+
+  interface PlacedBarInfo {
+    a: THREE.Vector3;
+    b: THREE.Vector3;
+    normal: THREE.Vector3;
+    baseYAlongNormal: number;
+    stemHeight: number;
+  }
+  const placedBars: PlacedBarInfo[] = [];
 
   for (const [canonicalPinKey, items] of groups.entries()) {
     if (items.length === 1) {
@@ -174,11 +238,39 @@ export function computeSharedPinPorts(requests: EndpointPortRequest[]): {
     const basePos = items[0].basePos.clone();
     const baseNormal = items[0].baseNormal.clone().normalize();
     const basePinKind = items[0].basePinKind;
-    const spreadAxis = chooseSplitterSpreadAxis(
+    let spreadAxis = chooseSplitterSpreadAxis(
       basePos,
       baseNormal,
       items.map((it) => it.farPos),
     );
+
+    const n = items.length;
+    const halfBarSpan = ((n - 1) * SPLITTER_PORT_SPACING) * 0.5 + 1.25;
+
+    // If the orthogonal spread axis clears neighboring header pins better (e.g. fanning perpendicular to a 2.54mm pin row), prefer it
+    const countNeighborHits = (axis: THREE.Vector3): number => {
+      const barA = basePos.clone().addScaledVector(axis, -halfBarSpan);
+      const barB = basePos.clone().addScaledVector(axis, halfBarSpan);
+      let hits = 0;
+      for (const other of allOccupiedBases) {
+        if (other.key === canonicalPinKey) continue;
+        if (other.normal.dot(baseNormal) < 0.7) continue;
+        const axialDiff = Math.abs(other.pos.clone().sub(basePos).dot(baseNormal));
+        if (axialDiff > DUPONT_PLUG_H + 2.5) continue;
+        if (distPointToSegInNormalPlane(other.pos, barA, barB, baseNormal) < 2.65) {
+          hits++;
+        }
+      }
+      return hits;
+    };
+
+    const orthoAxis = new THREE.Vector3().crossVectors(baseNormal, spreadAxis);
+    if (orthoAxis.lengthSq() > 0.01) {
+      orthoAxis.normalize();
+      if (countNeighborHits(orthoAxis) < countNeighborHits(spreadAxis)) {
+        spreadAxis = orthoAxis;
+      }
+    }
 
     // Order ports cleanly along spreadAxis relative to opposite wire endpoints so wires never cross right at the splitter
     const ordered = [...items].sort((a, b) => {
@@ -188,10 +280,45 @@ export function computeSharedPinPorts(requests: EndpointPortRequest[]): {
       return a.wireSlotId.localeCompare(b.wireSlotId);
     });
 
-    const n = ordered.length;
-    const ports: SplitterManifoldSpec['ports'] = [];
-    const stemOffset = basePinKind === 'female' ? SPLITTER_STEM_H + 0.6 : SPLITTER_STEM_H;
+    const barA = basePos.clone().addScaledVector(spreadAxis, -halfBarSpan);
+    const barB = basePos.clone().addScaledVector(spreadAxis, halfBarSpan);
 
+    let stemOffset = basePinKind === 'female' ? SPLITTER_STEM_H + 0.6 : SPLITTER_STEM_H;
+
+    // 1. If the horizontal distribution bar passes over any adjacent occupied pin's DuPont housing, elevate above it!
+    if (countNeighborHits(spreadAxis) > 0) {
+      stemOffset = Math.max(stemOffset, DUPONT_PLUG_H + 2.6);
+    }
+
+    // 2. If another splitter manifold bar overlaps in XZ, stack cleanly on a distinct vertical tier!
+    const baseProj = basePos.dot(baseNormal);
+    for (let tierAttempt = 0; tierAttempt < 8; tierAttempt++) {
+      let conflict = false;
+      for (const pb of placedBars) {
+        if (pb.normal.dot(baseNormal) < 0.7) continue;
+        const distPlane = distSegToSegInNormalPlane(barA, barB, pb.a, pb.b, baseNormal);
+        if (distPlane < 2.75) {
+          const myBarH = baseProj + stemOffset;
+          const otherBarH = pb.baseYAlongNormal + pb.stemHeight;
+          if (Math.abs(myBarH - otherBarH) < 3.2) {
+            stemOffset = Math.max(stemOffset + 3.4, otherBarH - baseProj + 3.4);
+            conflict = true;
+            break;
+          }
+        }
+      }
+      if (!conflict) break;
+    }
+
+    placedBars.push({
+      a: barA,
+      b: barB,
+      normal: baseNormal,
+      baseYAlongNormal: baseProj,
+      stemHeight: stemOffset,
+    });
+
+    const ports: SplitterManifoldSpec['ports'] = [];
     for (let i = 0; i < n; i++) {
       const item = ordered[i];
       const localOffsetMm = (i - (n - 1) / 2) * SPLITTER_PORT_SPACING;
@@ -225,6 +352,7 @@ export function computeSharedPinPorts(requests: EndpointPortRequest[]): {
       baseNormal,
       basePinKind,
       spreadAxis,
+      stemHeightMm: Number(stemOffset.toFixed(2)),
       ports,
     });
   }
@@ -311,6 +439,13 @@ export interface WireRouteBuildOptions {
   customWaypoints?: Array<{ xMm: number; yMm: number; zMm: number; pinned?: boolean }>;
   targetMaxY?: number;
   minYFloorMm?: number;
+  enclosureBounds?: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    maxY?: number;
+  };
 }
 
 export interface WirePolylineStats {
@@ -325,7 +460,7 @@ export interface WirePolylineStats {
  */
 export function computeWirePolylineStats(
   points: THREE.Vector3[],
-  curve?: THREE.CatmullRomCurve3,
+  curve?: THREE.Curve<THREE.Vector3>,
   startTailMm = 7.55,
   endTailMm = 7.55,
 ): WirePolylineStats {
@@ -416,35 +551,41 @@ export function buildRoutedWireCurve(
 
   const hasCustomWaypoints =
     Array.isArray(routeOptions?.customWaypoints) && routeOptions.customWaypoints.length > 0;
+  const encBounds = routeOptions?.enclosureBounds;
 
-  // Explicit user-sculpted or organizer-computed spline waypoints: strictly preserve collinear stems!
+  let guideCurve: THREE.Curve<THREE.Vector3> = baseCurve;
+  const rawUserPts: THREE.Vector3[] = [];
   if (hasCustomWaypoints) {
-    const rawUserPts = routeOptions!.customWaypoints!.map(
-      (wp) =>
+    for (const wp of routeOptions!.customWaypoints!) {
+      rawUserPts.push(
         new THREE.Vector3(
           Number.isFinite(wp.xMm) ? wp.xMm : 0,
           Math.max(minYFloor, Number.isFinite(wp.yMm) ? wp.yMm : 3.0),
           Number.isFinite(wp.zMm) ? wp.zMm : 0,
         ),
-    );
-    const stemDistA = Math.min(2.6, Math.max(1.1, dist * 0.07));
-    const stemDistB = Math.min(5.2, Math.max(2.3, dist * 0.14));
-    const p0StemA = p0.clone().addScaledVector(nStart, stemDistA);
-    const p0StemB = p0.clone().addScaledVector(nStart, stemDistB);
-    const p3StemB = p3.clone().addScaledVector(nEnd, stemDistB);
-    const p3StemA = p3.clone().addScaledVector(nEnd, stemDistA);
-
-    const rawPts = [p0, p0StemA, p0StemB, ...rawUserPts, p3StemB, p3StemA, p3];
-    const deduped: THREE.Vector3[] = [];
-    for (const pt of rawPts) {
+      );
+    }
+    const stemDistA0 = Math.min(2.4, Math.max(1.0, dist * 0.06));
+    const stemDistB0 = Math.min(4.8, Math.max(2.1, dist * 0.12));
+    const guideRawPts = [
+      p0,
+      p0.clone().addScaledVector(nStart, stemDistA0),
+      p0.clone().addScaledVector(nStart, stemDistB0),
+      ...rawUserPts,
+      p3.clone().addScaledVector(nEnd, stemDistB0),
+      p3.clone().addScaledVector(nEnd, stemDistA0),
+      p3,
+    ];
+    const guideDeduped: THREE.Vector3[] = [];
+    for (const pt of guideRawPts) {
       if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !Number.isFinite(pt.z)) continue;
-      if (deduped.length === 0 || pt.distanceToSquared(deduped[deduped.length - 1]) > 0.04) {
-        deduped.push(pt);
+      if (guideDeduped.length === 0 || pt.distanceToSquared(guideDeduped[guideDeduped.length - 1]) > 0.04) {
+        guideDeduped.push(pt);
       }
     }
-    if (deduped.length >= 4) {
+    if (guideDeduped.length >= 4) {
       const c = new THREE.CatmullRomCurve3(
-        deduped,
+        guideDeduped,
         false,
         'centripetal',
         0.4,
@@ -453,21 +594,38 @@ export function buildRoutedWireCurve(
       c.v1 = p1;
       c.v2 = p2;
       c.v3 = p3;
-      return c;
+      if (fastPreview || routeMode === 'direct') {
+        return c;
+      }
+      guideCurve = c;
     }
   }
 
-  // Spatial AABB pre-filtering: ignore distant boards & unrelated wires across large 20-30 component layouts
+  // Spatial AABB pre-filtering: include custom waypoints so perimeter detours check EVERY board & wire along their corridor
   const spanPad = Math.max(24, dist * 0.45);
-  const segMinX = Math.min(p0.x, p3.x, p1.x, p2.x) - spanPad;
-  const segMaxX = Math.max(p0.x, p3.x, p1.x, p2.x) + spanPad;
-  const segMinY = Math.min(p0.y, p3.y, p1.y, p2.y) - spanPad;
-  const segMaxY = Math.max(p0.y, p3.y, p1.y, p2.y) + spanPad + 36;
-  const segMinZ = Math.min(p0.z, p3.z, p1.z, p2.z) - spanPad;
-  const segMaxZ = Math.max(p0.z, p3.z, p1.z, p2.z) + spanPad;
+  let segMinX = Math.min(p0.x, p3.x, p1.x, p2.x);
+  let segMaxX = Math.max(p0.x, p3.x, p1.x, p2.x);
+  let segMinY = Math.min(p0.y, p3.y, p1.y, p2.y);
+  let segMaxY = Math.max(p0.y, p3.y, p1.y, p2.y);
+  let segMinZ = Math.min(p0.z, p3.z, p1.z, p2.z);
+  let segMaxZ = Math.max(p0.z, p3.z, p1.z, p2.z);
+  for (const wp of rawUserPts) {
+    if (wp.x < segMinX) segMinX = wp.x;
+    if (wp.x > segMaxX) segMaxX = wp.x;
+    if (wp.y < segMinY) segMinY = wp.y;
+    if (wp.y > segMaxY) segMaxY = wp.y;
+    if (wp.z < segMinZ) segMinZ = wp.z;
+    if (wp.z > segMaxZ) segMaxZ = wp.z;
+  }
+  segMinX -= spanPad;
+  segMaxX += spanPad;
+  segMinY -= spanPad;
+  segMaxY += spanPad + 36;
+  segMinZ -= spanPad;
+  segMaxZ += spanPad;
 
   const nearbyObstacles: WireObstacleBox[] = [];
-  if (routeMode !== 'direct' && obstacles && obstacles.length > 0) {
+  if (routeMode !== 'direct' && routeMode !== 'under_pcb' && obstacles && obstacles.length > 0) {
     for (let i = 0; i < obstacles.length; i++) {
       const ob = obstacles[i];
       if (
@@ -498,72 +656,126 @@ export function buildRoutedWireCurve(
 
   const hasObstacles = nearbyObstacles.length > 0;
   const hasOtherWires = nearbyWires.length > 0;
-  if (routeMode === 'direct' || (dist < 7.0 && !hasObstacles && !hasOtherWires)) {
+  if (
+    !hasCustomWaypoints &&
+    (routeMode === 'direct' || (dist < 7.0 && !hasObstacles && !hasOtherWires && !encBounds))
+  ) {
     return baseCurve;
   }
 
-  const padXZ = 2.0;
-  const padTopY = routeMode === 'low_profile' ? 1.5 : 2.4;
+  const clampPointToEnclosure = (pt: THREE.Vector3) => {
+    if (!encBounds) return;
+    if (encBounds.minX < encBounds.maxX) {
+      pt.x = Math.max(encBounds.minX, Math.min(encBounds.maxX, pt.x));
+    }
+    if (encBounds.minZ < encBounds.maxZ) {
+      pt.z = Math.max(encBounds.minZ, Math.min(encBounds.maxZ, pt.z));
+    }
+    if (typeof encBounds.maxY === 'number') {
+      pt.y = Math.min(encBounds.maxY, pt.y);
+    }
+  };
+
+  const padXZ = 1.65;
+  const padTopY = routeMode === 'low_profile' ? 1.45 : 2.1;
   const pointHitsBox = (pt: THREE.Vector3, ob: WireObstacleBox, extraMargin = 0) =>
     pt.x >= ob.minX - (padXZ + extraMargin) &&
     pt.x <= ob.maxX + (padXZ + extraMargin) &&
     pt.z >= ob.minZ - (padXZ + extraMargin) &&
     pt.z <= ob.maxZ + (padXZ + extraMargin) &&
-    pt.y >= ob.minY - 0.5 &&
+    pt.y >= ob.minY - 0.4 &&
     pt.y <= ob.maxY + (padTopY + extraMargin);
 
   const pushPointOutOfBox = (pt: THREE.Vector3, ob: WireObstacleBox, liftBonus = 0) => {
-    const upClear = routeMode === 'low_profile' ? 2.4 : 4.4;
+    const upClear = routeMode === 'low_profile' ? 2.2 : 3.4;
     const upTargetY = ob.maxY + upClear + liftBonus;
     const upCost = Math.max(0, upTargetY - pt.y);
-    const sidePad = (routeMode === 'low_profile' ? 3.8 : 4.6) + liftBonus * 0.5;
-    const dxMin = Math.abs(pt.x - (ob.minX - sidePad));
-    const dxMax = Math.abs(ob.maxX + sidePad - pt.x);
-    const dzMin = Math.abs(pt.z - (ob.minZ - sidePad));
-    const dzMax = Math.abs(ob.maxZ + sidePad - pt.z);
-    const minSide = Math.min(dxMin, dxMax, dzMin, dzMax);
+    const sidePad = (routeMode === 'low_profile' || routeMode === 'perimeter' ? 2.6 : 3.4) + liftBonus * 0.4;
 
+    const candXMin = ob.minX - sidePad;
+    const candXMax = ob.maxX + sidePad;
+    const candZMin = ob.minZ - sidePad;
+    const candZMax = ob.maxZ + sidePad;
+
+    const sideOptions: Array<{ axis: 'x' | 'z'; val: number; dist: number; valid: boolean }> = [
+      {
+        axis: 'x',
+        val: candXMin,
+        dist: Math.abs(pt.x - candXMin),
+        valid: !encBounds || candXMin >= encBounds.minX,
+      },
+      {
+        axis: 'x',
+        val: candXMax,
+        dist: Math.abs(candXMax - pt.x),
+        valid: !encBounds || candXMax <= encBounds.maxX,
+      },
+      {
+        axis: 'z',
+        val: candZMin,
+        dist: Math.abs(pt.z - candZMin),
+        valid: !encBounds || candZMin >= encBounds.minZ,
+      },
+      {
+        axis: 'z',
+        val: candZMax,
+        dist: Math.abs(candZMax - pt.z),
+        valid: !encBounds || candZMax <= encBounds.maxZ,
+      },
+    ];
+    const validSides = sideOptions.filter((s) => s.valid).sort((a, b) => a.dist - b.dist);
+    const bestSide = validSides[0];
+
+    const ceilingOk =
+      typeof encBounds?.maxY !== 'number' || upTargetY <= encBounds.maxY;
     const preferSideAroundBox =
-      routeMode === 'low_profile'
-        ? minSide <= upCost * 2.1 || (typeof routeOptions?.targetMaxY === 'number' && upTargetY > routeOptions.targetMaxY)
-        : ob.maxY >= 28 && pt.y < ob.maxY * 0.78 && minSide <= upCost * 1.4;
+      Boolean(bestSide) &&
+      (routeMode === 'perimeter' ||
+        routeMode === 'low_profile'
+          ? bestSide.dist <= upCost * 2.4 ||
+            !ceilingOk ||
+            (typeof routeOptions?.targetMaxY === 'number' && upTargetY > routeOptions.targetMaxY)
+          : (ob.maxY >= 24 && pt.y < ob.maxY * 0.8 && bestSide.dist <= upCost * 1.5) || !ceilingOk);
 
-    if (!preferSideAroundBox && (ob.maxY <= 44 || upCost <= minSide * 1.45)) {
+    if (preferSideAroundBox && bestSide) {
+      if (bestSide.axis === 'x') pt.x = bestSide.val;
+      else pt.z = bestSide.val;
+    } else if (ceilingOk && (!bestSide || ob.maxY <= 42 || upCost <= bestSide.dist * 1.4)) {
       pt.y = Math.max(pt.y, upTargetY);
-    } else if (minSide === dxMin) {
-      pt.x = ob.minX - sidePad;
-    } else if (minSide === dxMax) {
-      pt.x = ob.maxX + sidePad;
-    } else if (minSide === dzMin) {
-      pt.z = ob.minZ - sidePad;
+    } else if (bestSide) {
+      if (bestSide.axis === 'x') pt.x = bestSide.val;
+      else pt.z = bestSide.val;
     } else {
-      pt.z = ob.maxZ + sidePad;
+      pt.y = Math.max(pt.y, upTargetY);
     }
-    pt.y = Math.max(1.8, pt.y);
+    pt.y = Math.max(minYFloor, pt.y);
+    clampPointToEnclosure(pt);
   };
 
-  // Collinear guard radius: keep waypoints within 7.5mm of p0 / p3 strictly clear of sideways deflection
-  const stemGuardDist = Math.min(7.5, Math.max(3.6, dist * 0.2));
+  // Compact collinear guard radius: protect only the rigid crimp boot exit so wire routes cleanly around nearby objects
+  const stemGuardDist = Math.min(4.2, Math.max(2.2, dist * 0.1));
   const isNearStem = (pt: THREE.Vector3) =>
     pt.distanceTo(p0) < stemGuardDist || pt.distanceTo(p3) < stemGuardDist;
 
-  const sampleCount = fastPreview ? 10 : 24;
+  const sampleCount = fastPreview ? 10 : hasCustomWaypoints ? 28 : 24;
   const interior: THREE.Vector3[] = [];
   for (let i = 1; i < sampleCount; i++) {
-    const pt = baseCurve.getPoint(i / sampleCount);
+    const pt = guideCurve.getPoint(i / sampleCount);
     if (routeMode === 'low_profile' && typeof routeOptions?.targetMaxY === 'number') {
       const spanFrac = i / sampleCount;
-      // Tuck mid-span cleanly while preserving smooth plug exit tangents
-      if (spanFrac > 0.2 && spanFrac < 0.8) {
+      if (spanFrac > 0.18 && spanFrac < 0.82) {
         pt.y = Math.min(pt.y, Math.max(minYFloor + 1.2, routeOptions.targetMaxY));
       }
+    }
+    if (!isNearStem(pt)) {
+      clampPointToEnclosure(pt);
     }
     interior.push(pt);
   }
 
-  let anyHit = false;
+  let anyHit = hasCustomWaypoints;
   if (hasObstacles) {
-    const maxPasses = fastPreview ? 2 : 5;
+    const maxPasses = fastPreview ? 2 : 6;
     for (let pass = 0; pass < maxPasses; pass++) {
       let passHit = false;
       for (const pt of interior) {
@@ -572,7 +784,7 @@ export function buildRoutedWireCurve(
           if (!pointHitsBox(pt, ob)) continue;
           anyHit = true;
           passHit = true;
-          pushPointOutOfBox(pt, ob);
+          pushPointOutOfBox(pt, ob, pass * 0.35);
         }
       }
       if (!passHit) break;
@@ -580,10 +792,10 @@ export function buildRoutedWireCurve(
 
     if (!anyHit && !fastPreview) {
       for (let s = 3; s < 37; s++) {
-        const sp = baseCurve.getPoint(s / 40);
+        const sp = guideCurve.getPoint(s / 40);
         if (isNearStem(sp)) continue;
         for (const ob of nearbyObstacles) {
-          if (pointHitsBox(sp, ob, -0.3)) {
+          if (pointHitsBox(sp, ob, -0.25)) {
             anyHit = true;
             const idx = Math.max(
               0,
@@ -598,7 +810,7 @@ export function buildRoutedWireCurve(
     }
   }
 
-  // Wire-vs-wire 3D collision avoidance (arches smoothly over previously routed wires)
+  // Wire-vs-wire 3D collision avoidance (separates parallel lanes cleanly & arches smoothly over crossings)
   const minCenterDist = WIRE_COLLISION_MIN_DIST;
   const closestScratch = new THREE.Vector3();
   const applyWireAvoidanceOnInterior = (liftBase = 0): boolean => {
@@ -623,13 +835,29 @@ export function buildRoutedWireCurve(
         if (d < minCenterDist) {
           bumpedAny = true;
           const overlap = minCenterDist - d;
-          const archBump = Math.max(2.35, overlap + 1.45 + liftBase + (wireLayerIndex % 3) * 0.4);
-          // Smooth bell-shaped bridge across neighboring interior waypoints
+          const archBump = Math.max(2.25, overlap + 1.45 + liftBase + (wireLayerIndex % 3) * 0.35);
           for (let k = Math.max(0, i - 2); k <= Math.min(interior.length - 1, i + 2); k++) {
             const wPt = interior[k];
             if (isNearStem(wPt)) continue;
-            const weight = k === i ? 1.0 : Math.abs(k - i) === 1 ? 0.68 : 0.3;
-            wPt.y = Math.max(wPt.y, closestScratch.y + archBump * weight);
+            const weight = k === i ? 1.0 : Math.abs(k - i) === 1 ? 0.68 : 0.32;
+            const targetY = closestScratch.y + archBump * weight;
+            if (typeof encBounds?.maxY === 'number' && targetY > encBounds.maxY) {
+              // If near enclosure lid, nudge laterally away from the blocking wire instead of piercing the roof!
+              const dx = wPt.x - closestScratch.x;
+              const dz = wPt.z - closestScratch.z;
+              const hLen = Math.hypot(dx, dz);
+              const shift = (minCenterDist - d + 0.85) * weight;
+              if (hLen > 0.05) {
+                wPt.x += (dx / hLen) * shift;
+                wPt.z += (dz / hLen) * shift;
+              } else {
+                const sign = (wireLayerIndex % 2 === 0 ? 1 : -1);
+                wPt.x += sign * shift;
+              }
+              clampPointToEnclosure(wPt);
+            } else {
+              wPt.y = Math.max(wPt.y, targetY);
+            }
           }
         }
       }
@@ -638,19 +866,19 @@ export function buildRoutedWireCurve(
   };
 
   if (hasOtherWires) {
-    if (applyWireAvoidanceOnInterior(0)) {
+    for (let wPass = 0; wPass < 3; wPass++) {
+      if (!applyWireAvoidanceOnInterior(wPass * 0.35)) break;
       anyHit = true;
     }
   }
 
-  // Always run unobstructed fastPreview via simple Bezier when dragging rapidly; full renders get collinear Catmull-Rom stems!
   if (!anyHit && fastPreview) {
     return baseCurve;
   }
 
   // Filter out interior waypoints closer than the collinear stem anchors so stems never fold or tilt
-  const stemDistA = Math.min(2.8, Math.max(1.2, dist * 0.08));
-  const stemDistB = Math.min(5.9, Math.max(2.6, dist * 0.17));
+  const stemDistA = Math.min(2.4, Math.max(1.0, dist * 0.065));
+  const stemDistB = Math.min(4.8, Math.max(2.1, dist * 0.13));
   const p0StemA = p0.clone().addScaledVector(nStart, stemDistA);
   const p0StemB = p0.clone().addScaledVector(nStart, stemDistB);
   const p3StemB = p3.clone().addScaledVector(nEnd, stemDistB);
@@ -658,10 +886,10 @@ export function buildRoutedWireCurve(
 
   const validInterior = interior.filter(
     (pt) =>
-      pt.distanceTo(p0) > stemDistB + 1.1 &&
-      pt.distanceTo(p3) > stemDistB + 1.1 &&
-      pt.distanceTo(p0StemB) > 0.9 &&
-      pt.distanceTo(p3StemB) > 0.9,
+      pt.distanceTo(p0) > stemDistB + 0.8 &&
+      pt.distanceTo(p3) > stemDistB + 0.8 &&
+      pt.distanceTo(p0StemB) > 0.75 &&
+      pt.distanceTo(p3StemB) > 0.75,
   );
   const midList =
     validInterior.length > 0
@@ -670,16 +898,17 @@ export function buildRoutedWireCurve(
           p0StemB
             .clone()
             .lerp(p3StemB, 0.5)
-            .add(new THREE.Vector3(0, routeMode === 'low_profile' ? 2.0 : 4.5, 0)),
+            .add(new THREE.Vector3(0, routeMode === 'low_profile' ? 2.0 : 4.0, 0)),
         ];
 
-  // Smooth elevated waypoints upward without sharp dips
+  // Smooth elevated waypoints upward without sharp dips (only when not tightly pinned by enclosure roof)
   for (let s = 0; s < 2; s++) {
     for (let i = 1; i < midList.length - 1; i++) {
       midList[i].y = Math.max(
         midList[i].y,
         (midList[i - 1].y + midList[i].y * 2 + midList[i + 1].y) * 0.25,
       );
+      clampPointToEnclosure(midList[i]);
     }
   }
 
@@ -714,25 +943,63 @@ export function buildRoutedWireCurve(
     return routed;
   }
 
-  // Strict final spline verification sweep against both hardware AABBs and existing wire polylines
-  const verifySteps = 48;
-  for (let refine = 0; refine < 4; refine++) {
+  // Strict final spline verification sweep against hardware AABBs, existing wires, AND enclosure bounds
+  const verifySteps = 60;
+  for (let refine = 0; refine < 6; refine++) {
     let splineHit = false;
-    for (let s = 4; s <= verifySteps - 4; s++) {
+    for (let s = 3; s <= verifySteps - 3; s++) {
       const t = s / verifySteps;
       const sp = routed.getPoint(t);
       if (isNearStem(sp)) continue;
+
+      if (encBounds) {
+        let wallOut = false;
+        const approxIdx = Math.max(
+          0,
+          Math.min(midList.length - 1, Math.round(t * (midList.length - 1))),
+        );
+        if (encBounds.minX < encBounds.maxX && (sp.x < encBounds.minX - 0.15 || sp.x > encBounds.maxX + 0.15)) {
+          wallOut = true;
+        }
+        if (encBounds.minZ < encBounds.maxZ && (sp.z < encBounds.minZ - 0.15 || sp.z > encBounds.maxZ + 0.15)) {
+          wallOut = true;
+        }
+        if (typeof encBounds.maxY === 'number' && sp.y > encBounds.maxY + 0.15) {
+          wallOut = true;
+        }
+        if (wallOut) {
+          splineHit = true;
+          for (
+            let k = Math.max(0, approxIdx - 1);
+            k <= Math.min(midList.length - 1, approxIdx + 1);
+            k++
+          ) {
+            if (!isNearStem(midList[k])) {
+              clampPointToEnclosure(midList[k]);
+              // Pull slightly further inward to counter Catmull-Rom overshoot
+              if (encBounds.minX < encBounds.maxX) {
+                if (sp.x < encBounds.minX) midList[k].x = Math.min(encBounds.maxX, midList[k].x + 0.8);
+                else if (sp.x > encBounds.maxX) midList[k].x = Math.max(encBounds.minX, midList[k].x - 0.8);
+              }
+              if (encBounds.minZ < encBounds.maxZ) {
+                if (sp.z < encBounds.minZ) midList[k].z = Math.min(encBounds.maxZ, midList[k].z + 0.8);
+                else if (sp.z > encBounds.maxZ) midList[k].z = Math.max(encBounds.minZ, midList[k].z - 0.8);
+              }
+            }
+          }
+        }
+      }
 
       if (hasObstacles) {
         let hitOb = false;
         for (const ob of nearbyObstacles) {
           if (
-            sp.x >= ob.minX - 0.6 &&
-            sp.x <= ob.maxX + 0.6 &&
-            sp.z >= ob.minZ - 0.6 &&
-            sp.z <= ob.maxZ + 0.6 &&
-            sp.y >= ob.minY + 0.1 &&
-            sp.y <= ob.maxY + 1.2
+            sp.x >= ob.minX - 0.65 &&
+            sp.x <= ob.maxX + 0.65 &&
+            sp.z >= ob.minZ - 0.65 &&
+            sp.z <= ob.maxZ + 0.65 &&
+            sp.y >= ob.minY + 0.05 &&
+            sp.y <= ob.maxY + 1.05
           ) {
             splineHit = true;
             hitOb = true;
@@ -746,7 +1013,7 @@ export function buildRoutedWireCurve(
               k++
             ) {
               if (!isNearStem(midList[k])) {
-                pushPointOutOfBox(midList[k], ob, 1.2 + refine * 1.1);
+                pushPointOutOfBox(midList[k], ob, 1.0 + refine * 0.9);
               }
             }
             break;
@@ -769,13 +1036,13 @@ export function buildRoutedWireCurve(
             continue;
           }
           const d = closestDistToWirePolyline(sp, other, closestScratch);
-          if (d < minCenterDist - 0.12) {
+          if (d < minCenterDist - 0.08) {
             splineHit = true;
             const approxIdx = Math.max(
               0,
               Math.min(midList.length - 1, Math.round(t * (midList.length - 1))),
             );
-            const bump = Math.max(1.9, minCenterDist - d + 1.25 + refine * 0.7);
+            const bump = Math.max(2.0, minCenterDist - d + 1.2 + refine * 0.6);
             for (
               let k = Math.max(0, approxIdx - 1);
               k <= Math.min(midList.length - 1, approxIdx + 1);
@@ -783,7 +1050,22 @@ export function buildRoutedWireCurve(
             ) {
               if (!isNearStem(midList[k])) {
                 const weight = k === approxIdx ? 1.0 : 0.68;
-                midList[k].y = Math.max(midList[k].y, closestScratch.y + bump * weight);
+                const nextY = closestScratch.y + bump * weight;
+                if (typeof encBounds?.maxY === 'number' && nextY > encBounds.maxY) {
+                  const dx = midList[k].x - closestScratch.x;
+                  const dz = midList[k].z - closestScratch.z;
+                  const hLen = Math.hypot(dx, dz);
+                  const shift = (minCenterDist - d + 0.9) * weight;
+                  if (hLen > 0.05) {
+                    midList[k].x += (dx / hLen) * shift;
+                    midList[k].z += (dz / hLen) * shift;
+                  } else {
+                    midList[k].x += (wireLayerIndex % 2 === 0 ? 1 : -1) * shift;
+                  }
+                  clampPointToEnclosure(midList[k]);
+                } else {
+                  midList[k].y = Math.max(midList[k].y, nextY);
+                }
               }
             }
             break;

@@ -3,7 +3,13 @@ import {
   ESP32_PINS,
   findBreadboardSocket,
   findPinByLabel,
+  getComponentPinDefs,
 } from './esp32Pinout';
+import {
+  buildCircuitNetlist,
+  extractBoardPinGpio,
+  getConnectedAnyMcuPin,
+} from './circuitNetlist';
 import { getGlbAssetById } from './glbCatalog';
 import { resolveEffectiveGpio } from './layoutPhysics';
 import {
@@ -41,11 +47,23 @@ function describeEffectivePin(
   pinKey: string,
   components: PlacedComponent[],
   extraWires: WireConnection[],
-): { gpio: number | null; directRef: string | null } {
+  boardPresent = true,
+): { gpio: number | null; directRef: string | null; mcuPinLabel: string | null; mcuBoardLabel: string | null } {
   const comp = components.find((c) => c.id === compId);
-  const directRef = comp?.pinMap?.[pinKey] ?? null;
-  const gpio = resolveEffectiveGpio(compId, pinKey, components, extraWires);
-  return { gpio, directRef };
+  const keyLower = pinKey.toLowerCase();
+  const directEntry = comp
+    ? Object.entries(comp.pinMap).find(([k, v]) => Boolean(v) && k.toLowerCase() === keyLower)
+    : undefined;
+  const directRef = directEntry?.[1] ?? null;
+  const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
+  const anyMcu = getConnectedAnyMcuPin(netlist, compId, pinKey);
+  const gpio = anyMcu?.gpio ?? resolveEffectiveGpio(compId, pinKey, components, extraWires, boardPresent);
+  return {
+    gpio,
+    directRef,
+    mcuPinLabel: anyMcu?.pinLabel ?? null,
+    mcuBoardLabel: anyMcu?.boardLabel ?? null,
+  };
 }
 
 export function describeEsp32BoardCallout(lang: Language): HoverCalloutInfo {
@@ -380,23 +398,34 @@ export function describeEsp32PinCallout(
   const pin = findPinByLabel(pinLabel);
   const gpio = pin?.gpio ?? null;
 
-  // Find connected component labels for quick wiring visibility
+  // Find connected component labels for quick wiring visibility (case-insensitive + GND aliases)
+  const normLabel = pinLabel.trim().toUpperCase();
+  const matchesEspPin = (target: string): boolean => {
+    const t = target.trim().toUpperCase();
+    if (t === normLabel) return true;
+    if ((normLabel === 'GND' || normLabel === 'GND_L' || normLabel === 'GND_R') && t === normLabel) {
+      return true;
+    }
+    return false;
+  };
   const connected: string[] = [];
   for (const c of components) {
     for (const [pKey, target] of Object.entries(c.pinMap)) {
-      if (target === pinLabel || (pinLabel === 'GND_L' && target === 'GND_L') || (pinLabel === 'GND_R' && target === 'GND_R')) {
+      if (target && matchesEspPin(target)) {
         connected.push(`${c.label}.${pKey.toUpperCase()}`);
       }
     }
   }
   for (const w of extraWires) {
-    const matchFrom = w.from.kind === 'esp32' && w.from.pinLabel === pinLabel;
-    const matchTo = w.to.kind === 'esp32' && w.to.pinLabel === pinLabel;
+    const matchFrom = w.from.kind === 'esp32' && matchesEspPin(w.from.pinLabel);
+    const matchTo = w.to.kind === 'esp32' && matchesEspPin(w.to.pinLabel);
     if (matchFrom || matchTo) {
       const other = matchFrom ? w.to : w.from;
       if (other.kind === 'comp') {
         const comp = components.find((c) => c.id === other.compId);
         if (comp) connected.push(`${comp.label}.${other.pinKey}`);
+      } else if (other.kind === 'esp32') {
+        connected.push(`ESP32.${other.pinLabel}`);
       }
     }
   }
@@ -455,12 +484,14 @@ export function describeComponentCallout(
   components: PlacedComponent[],
   extraWires: WireConnection[],
   lang: Language,
+  boardPresent = true,
 ): HoverCalloutInfo {
   const spec = COMPONENT_CATALOG[comp.type];
   const title = comp.label || (lang === 'th' ? spec.nameTh : spec.nameEn);
   const constPrefix = toConstName(comp.label, comp.type.toUpperCase());
 
-  const g = (pinKey: string) => describeEffectivePin(comp.id, pinKey, components, extraWires).gpio;
+  const g = (pinKey: string) =>
+    describeEffectivePin(comp.id, pinKey, components, extraWires, boardPresent).gpio;
   const fmtGpio = (pinKey: string, fallback: string) => {
     const val = g(pinKey);
     return val !== null ? `D${val} (GPIO ${val})` : fallback;
@@ -1105,77 +1136,156 @@ export function describeComponentPinCallout(
   components: PlacedComponent[],
   extraWires: WireConnection[],
   lang: Language,
+  boardPresent = true,
 ): HoverCalloutInfo {
   const spec = COMPONENT_CATALOG[comp.type];
-  const resolvedGpio = resolveEffectiveGpio(comp.id, pinKey, components, extraWires);
+  const keyLower = pinKey.toLowerCase();
+  const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
+  const anyMcu = getConnectedAnyMcuPin(netlist, comp.id, pinKey);
+  const resolvedGpio =
+    anyMcu?.gpio ?? resolveEffectiveGpio(comp.id, pinKey, components, extraWires, boardPresent);
 
   if (comp.type === 'breadboard') {
     const socket = findBreadboardSocket(pinKey);
     const label = socket?.label ?? pinKey;
     const bus = socket?.busGroup ?? 'tie-strip';
     const isRail = bus.startsWith('rail_');
+    const netId = socket ? netlist.nodeToNetId.get(`comp:${comp.id}:${socket.key}`) : undefined;
+    const net = netId !== undefined ? netlist.nets[netId] : undefined;
+    const busPeers: string[] = [];
+    if (net) {
+      for (const node of net.nodes) {
+        if (node.startsWith('esp:')) {
+          busPeers.push(`ESP32.${node.slice(4)}`);
+        } else if (node.startsWith('comp:')) {
+          const parts = node.split(':');
+          const cId = parts[1];
+          const pk = parts.slice(2).join(':');
+          if (cId === comp.id) continue;
+          const peerComp = components.find((c) => c.id === cId);
+          if (peerComp) busPeers.push(`${peerComp.label}.${pk}`);
+        }
+      }
+    }
     const netText =
       resolvedGpio !== null
         ? lang === 'th'
-          ? `เชื่อมต่อกับ ESP32 D${resolvedGpio} (GPIO ${resolvedGpio}) ผ่านแถว ${bus}`
-          : `Connected to ESP32 D${resolvedGpio} (GPIO ${resolvedGpio}) via ${bus}`
-        : isRail
+          ? `เชื่อมต่อกับ ${anyMcu?.boardLabel ?? 'MCU'} ${anyMcu?.pinLabel ?? `D${resolvedGpio}`} (GPIO ${resolvedGpio}) ผ่านแถว ${bus}`
+          : `Connected to ${anyMcu?.boardLabel ?? 'MCU'} ${anyMcu?.pinLabel ?? `D${resolvedGpio}`} (GPIO ${resolvedGpio}) via ${bus}`
+        : busPeers.length > 0
           ? lang === 'th'
-            ? `รางจ่ายไฟ ${bus.includes('pos') ? '(+)' : '(-)'} เชื่อมถึงกันทั้งแถบ`
-            : `Power rail ${bus.includes('pos') ? '(+)' : '(-)'} — continuous bus`
-          : lang === 'th'
-            ? `แถวเชื่อมต่อ 5 รู (${bus}) · ยังไม่ต่อกับขา GPIO`
-            : `5-hole tie strip (${bus}) · Not connected to a GPIO`;
+            ? `เชื่อมต่อกับ ${busPeers.slice(0, 3).join(', ')} (${bus})`
+            : `Connected to ${busPeers.slice(0, 3).join(', ')} (${bus})`
+          : isRail
+            ? lang === 'th'
+              ? `รางจ่ายไฟ ${bus.includes('pos') ? '(+)' : '(-)'} เชื่อมถึงกันทั้งแถบ`
+              : `Power rail ${bus.includes('pos') ? '(+)' : '(-)'} — continuous bus`
+            : lang === 'th'
+              ? `แถวเชื่อมต่อ 5 รู (${bus}) · ยังไม่ต่อสาย`
+              : `5-hole tie strip (${bus}) · Unconnected`;
 
     const codeHint =
       resolvedGpio !== null
         ? `// Net GPIO ${resolvedGpio} -> digitalWrite(${resolvedGpio}, HIGH);`
-        : isRail
-          ? bus.includes('pos')
-            ? '// + Power Rail (3V3 / 5V)'
-            : '// - Ground Rail (GND)'
-          : `// Plug wire from ESP32 GPIO to ${label} to bridge signal`;
+        : busPeers.length > 0
+          ? `// Shared net (${busPeers.slice(0, 2).join(' <-> ')})`
+          : isRail
+            ? bus.includes('pos')
+              ? '// + Power Rail (3V3 / 5V)'
+              : '// - Ground Rail (GND)'
+            : `// Plug wire from MCU GPIO to ${label} to bridge signal`;
 
     return {
       badge: `BREADBOARD · ${pinKey.toUpperCase()}`,
       title: `${comp.label} · ${label}`,
       subtitle: netText,
       codeHint,
-      accentColor: resolvedGpio !== null ? '#EA580C' : isRail ? (bus.includes('pos') ? '#DC2626' : '#2563EB') : '#0F766E',
+      accentColor:
+        resolvedGpio !== null || busPeers.length > 0
+          ? '#EA580C'
+          : isRail
+            ? bus.includes('pos')
+              ? '#DC2626'
+              : '#2563EB'
+            : '#0F766E',
     };
   }
 
-  const pinDef = spec.pins.find((p) => p.key === pinKey);
-  const directTarget = comp.pinMap[pinKey];
+  const pinDefs = getComponentPinDefs(comp);
+  const pinDef = pinDefs.find((p) => p.key.toLowerCase() === keyLower);
+  const directEntry = Object.entries(comp.pinMap).find(
+    ([k, v]) => Boolean(v) && k.toLowerCase() === keyLower,
+  );
+  const directTarget = boardPresent ? directEntry?.[1] : undefined;
   const pinLabel = pinDef?.label ?? pinKey.toUpperCase();
   const extraPeers = extraWires
     .filter(
       (w) =>
-        (w.from.kind === 'comp' && w.from.compId === comp.id && w.from.pinKey === pinKey) ||
-        (w.to.kind === 'comp' && w.to.compId === comp.id && w.to.pinKey === pinKey),
+        (w.from.kind === 'comp' &&
+          w.from.compId === comp.id &&
+          w.from.pinKey.toLowerCase() === keyLower) ||
+        (w.to.kind === 'comp' &&
+          w.to.compId === comp.id &&
+          w.to.pinKey.toLowerCase() === keyLower),
     )
     .map((w) => {
       const peer =
-        w.from.kind === 'comp' && w.from.compId === comp.id && w.from.pinKey === pinKey
+        w.from.kind === 'comp' &&
+        w.from.compId === comp.id &&
+        w.from.pinKey.toLowerCase() === keyLower
           ? w.to
           : w.from;
-      if (peer.kind === 'esp32') return `ESP32 ${peer.pinLabel}`;
+      if (peer.kind === 'esp32') return `ESP32 · ${peer.pinLabel}`;
       const pc = components.find((c) => c.id === peer.compId);
       return `${pc?.label ?? peer.compId} · ${peer.pinKey}`;
     });
 
+  // Also check if this pin shares an electrical net via breadboard/pass-through with other components
+  const ownMcuGpio = spec.category === 'mcu' ? extractBoardPinGpio(comp.type, pinDef?.key ?? pinKey) : null;
+
   let subtitle: string;
   let codeHint: string;
-  if (resolvedGpio !== null) {
+  if (extraPeers.length > 0 || directTarget) {
+    const targets = [directTarget ? `ESP32 · ${directTarget}` : null, ...extraPeers]
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(', ');
+    if (resolvedGpio !== null && spec.category !== 'mcu') {
+      subtitle =
+        lang === 'th'
+          ? `ต่อกับ ${targets} (GPIO ${resolvedGpio})`
+          : `Wired to ${targets} (GPIO ${resolvedGpio})`;
+      codeHint = `const int ${toConstName(comp.label, comp.type.toUpperCase())}_${pinKey.toUpperCase()} = ${resolvedGpio};`;
+    } else if (ownMcuGpio !== null) {
+      subtitle =
+        lang === 'th'
+          ? `GPIO ${ownMcuGpio} · ต่อกับ ${targets}`
+          : `GPIO ${ownMcuGpio} · Wired to ${targets}`;
+      codeHint = `const int PIN_${pinLabel.replace(/[^A-Za-z0-9_]/g, '')} = ${ownMcuGpio};`;
+    } else {
+      subtitle = lang === 'th' ? `เชื่อมต่อกับ ${targets}` : `Wired to ${targets}`;
+      codeHint = `// Connected (${targets})`;
+    }
+  } else if (resolvedGpio !== null) {
+    const mcuName = anyMcu?.boardLabel ?? 'ESP32';
+    const mcuPin = anyMcu?.pinLabel ?? `D${resolvedGpio}`;
     subtitle =
       lang === 'th'
-        ? `ต่อถึง ESP32 D${resolvedGpio} (GPIO ${resolvedGpio})`
-        : `Wired to ESP32 D${resolvedGpio} (GPIO ${resolvedGpio})`;
+        ? `ต่อถึง ${mcuName} ${mcuPin} (GPIO ${resolvedGpio})`
+        : `Wired to ${mcuName} ${mcuPin} (GPIO ${resolvedGpio})`;
     codeHint = `const int ${toConstName(comp.label, comp.type.toUpperCase())}_${pinKey.toUpperCase()} = ${resolvedGpio};`;
-  } else if (directTarget || extraPeers.length > 0) {
-    const targets = [directTarget, ...extraPeers].filter(Boolean).join(', ');
-    subtitle = lang === 'th' ? `เชื่อมต่อกับ ${targets}` : `Wired to ${targets}`;
-    codeHint = `// Connected (${targets})`;
+  } else if (anyMcu) {
+    subtitle =
+      lang === 'th'
+        ? `ต่อถึง ${anyMcu.boardLabel} · ${anyMcu.pinLabel}`
+        : `Wired to ${anyMcu.boardLabel} · ${anyMcu.pinLabel}`;
+    codeHint = `// Connected to ${anyMcu.boardLabel} ${anyMcu.pinLabel}`;
+  } else if (ownMcuGpio !== null) {
+    subtitle =
+      lang === 'th'
+        ? `ขา GPIO ${ownMcuGpio} · พร้อมต่อสายสัญญาณ`
+        : `GPIO ${ownMcuGpio} · Available pin`;
+    codeHint = `const int PIN_${pinLabel.replace(/[^A-Za-z0-9_]/g, '')} = ${ownMcuGpio};`;
   } else {
     subtitle =
       lang === 'th'
@@ -1183,10 +1293,10 @@ export function describeComponentPinCallout(
         : `Unwired (suggested: ${pinDef?.defaultGpio ?? 'GPIO'})`;
     codeHint =
       pinDef?.kind === 'gnd'
-        ? '// Connect to ESP32 GND'
+        ? '// Connect to MCU GND'
         : pinDef?.kind === 'power3v3' || pinDef?.kind === 'power5v'
-          ? `// Connect to ESP32 ${pinDef.kind === 'power5v' ? 'VIN (5V)' : '3V3'}`
-          : `// Connect ${pinLabel} to an ESP32 GPIO pin`;
+          ? `// Connect to MCU ${pinDef.kind === 'power5v' ? '5V / VIN' : '3V3'}`
+          : `// Connect ${pinLabel} to an MCU GPIO pin`;
   }
 
   return {
@@ -1195,7 +1305,9 @@ export function describeComponentPinCallout(
     subtitle,
     codeHint,
     accentColor:
-      resolvedGpio !== null || directTarget || extraPeers.length > 0 ? '#EA580C' : '#0284C7',
+      resolvedGpio !== null || anyMcu !== null || Boolean(directTarget) || extraPeers.length > 0
+        ? '#EA580C'
+        : '#0284C7',
   };
 }
 
@@ -1205,6 +1317,7 @@ export function describeWireCallout(
   components: PlacedComponent[],
   extraWires: WireConnection[],
   lang: Language,
+  boardPresent = true,
 ): HoverCalloutInfo {
   const fmtEndpoint = (ep: WireEndpointRef): string => {
     if (ep.kind === 'esp32') return `ESP32.${ep.pinLabel}`;
@@ -1213,23 +1326,61 @@ export function describeWireCallout(
   };
 
   let gpio: number | null = null;
-  if (from.kind === 'esp32') gpio = findPinByLabel(from.pinLabel)?.gpio ?? null;
-  else if (to.kind === 'esp32') gpio = findPinByLabel(to.pinLabel)?.gpio ?? null;
-  else gpio = resolveEffectiveGpio(from.compId, from.pinKey, components, extraWires);
+  if (from.kind === 'esp32') {
+    gpio = findPinByLabel(from.pinLabel)?.gpio ?? null;
+  } else if (to.kind === 'esp32') {
+    gpio = findPinByLabel(to.pinLabel)?.gpio ?? null;
+  } else {
+    const cFrom = components.find((c) => c.id === from.compId);
+    const cTo = components.find((c) => c.id === to.compId);
+    if (cFrom && COMPONENT_CATALOG[cFrom.type]?.category === 'mcu') {
+      gpio = extractBoardPinGpio(cFrom.type, from.pinKey);
+    }
+    if (gpio === null && cTo && COMPONENT_CATALOG[cTo.type]?.category === 'mcu') {
+      gpio = extractBoardPinGpio(cTo.type, to.pinKey);
+    }
+    if (gpio === null) {
+      const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
+      gpio =
+        getConnectedAnyMcuPin(netlist, from.compId, from.pinKey)?.gpio ??
+        getConnectedAnyMcuPin(netlist, to.compId, to.pinKey)?.gpio ??
+        null;
+    }
+  }
+
+  const netLabel = (() => {
+    const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
+    const nid =
+      from.kind === 'comp'
+        ? netlist.nodeToNetId.get(`comp:${from.compId}:${from.pinKey}`)
+        : netlist.nodeToNetId.get(`esp:${from.pinLabel}`);
+    const net = nid !== undefined ? netlist.nets[nid] : undefined;
+    if (net?.isGround) return 'GND (0V)';
+    if (net?.isPowered) return net.voltageHint === '3.3V' ? '3.3V Power' : '5V / Power';
+    return null;
+  })();
 
   return {
     badge: lang === 'th' ? 'สายไฟ JUMPER' : 'JUMPER WIRE',
     title: `${fmtEndpoint(from)} ↔ ${fmtEndpoint(to)}`,
     subtitle:
       gpio !== null
-        ? `Signal Net · GPIO ${gpio}`
-        : lang === 'th'
-          ? 'สายเชื่อมต่อ (คลิกเลือกหรือกด Delete เพื่อลบ)'
-          : 'Jumper connection (click to select or Delete)',
+        ? lang === 'th'
+          ? `เชื่อมต่อสัญญาณ · GPIO ${gpio}`
+          : `Connected Signal Net · GPIO ${gpio}`
+        : netLabel
+          ? lang === 'th'
+            ? `เชื่อมต่อรางไฟ · ${netLabel}`
+            : `Connected Power Rail · ${netLabel}`
+          : lang === 'th'
+            ? 'เชื่อมต่อแล้ว (คลิกเลือกหรือกด Delete เพื่อลบ)'
+            : 'Connected jumper (click to select or Delete)',
     codeHint:
       gpio !== null
         ? `// GPIO ${gpio} signal path`
-        : '// Power / GND / Tie-strip bridge',
+        : netLabel
+          ? `// ${netLabel} bus`
+          : '// Signal / Power / Tie-strip bridge',
     accentColor: '#EA580C',
   };
 }

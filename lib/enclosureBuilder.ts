@@ -157,36 +157,166 @@ export function computeAutoFitEnclosurePatch(
     components,
   );
 
-  let finalInnerHeightMm = clamped.innerHeightMm;
+  let fitted: EnclosureConfig = { ...clamped };
+
   if (wireOptions) {
-    const resolvedWires = resolveCircuitWirePaths({
+    // Pass 1: Measure full natural wire footprint (including any pre-organized perimeter waypoints & rigid plug tails)
+    const freeResolved = resolveCircuitWirePaths({
       boardPose,
       boardPresent,
       components,
       extraWires: wireOptions.extraWires ?? [],
       wireRoutes: wireOptions.wireRoutes,
       wireClips: wireOptions.wireClips,
-      enclosureConfig: clamped,
+      enclosureConfig: undefined,
     });
-    const fitReport = evaluateWireEnclosureFit(
-      resolvedWires.wires,
-      clamped,
-      boardPose,
-      boardPresent,
-      components,
-    );
-    if (fitReport.requiredInnerHeightForWiresMm > finalInnerHeightMm) {
-      finalInnerHeightMm = Math.min(160, fitReport.requiredInnerHeightForWiresMm);
+
+    if (freeResolved.wires.length > 0) {
+      let minX = env.minX;
+      let maxX = env.maxX;
+      let minZ = env.minZ;
+      let maxZ = env.maxZ;
+      for (const w of freeResolved.wires) {
+        for (const pt of w.polyline.points) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.z < minZ) minZ = pt.z;
+          if (pt.z > maxZ) maxZ = pt.z;
+        }
+        const p0Tail = w.portStartPos.clone().addScaledVector(w.startNormal, w.startTailMm);
+        const p3Tail = w.portEndPos.clone().addScaledVector(w.endNormal, w.endTailMm);
+        for (const tp of [w.portStartPos, p0Tail, p3Tail, w.portEndPos]) {
+          if (tp.x < minX) minX = tp.x;
+          if (tp.x > maxX) maxX = tp.x;
+          if (tp.z < minZ) minZ = tp.z;
+          if (tp.z > maxZ) maxZ = tp.z;
+        }
+      }
+
+      const wireSidePad = current.style === 'screw_lid' ? 7.2 : hasLip ? 5.2 : 3.8;
+      const combinedW = Math.ceil(Math.max(fitted.innerWidthMm, maxX - minX + wireSidePad * 2));
+      const combinedL = Math.ceil(Math.max(fitted.innerLengthMm, maxZ - minZ + wireSidePad * 2));
+      const combinedOffX = Math.round((minX + maxX) / 2);
+      const combinedOffZ = Math.round((minZ + maxZ) / 2);
+      const wireExpanded = expandEnclosureForCornerClearance(
+        Math.min(360, combinedW),
+        Math.min(360, combinedL),
+        combinedOffX,
+        combinedOffZ,
+        current,
+        {
+          ...env,
+          minX,
+          maxX,
+          minZ,
+          maxZ,
+        },
+        hasLip ? 3.4 : 2.6,
+      );
+
+      fitted = clampEnclosureConfigToHardware(
+        {
+          ...fitted,
+          innerWidthMm: Math.min(360, Math.max(fitted.innerWidthMm, wireExpanded.innerWidthMm)),
+          innerLengthMm: Math.min(360, Math.max(fitted.innerLengthMm, wireExpanded.innerLengthMm)),
+          offsetXMm: combinedOffX,
+          offsetZMm: combinedOffZ,
+        },
+        boardPose,
+        boardPresent,
+        components,
+      );
+    }
+
+    // Pass 2 & 3: Resolve wires inside candidate enclosure and expand any remaining wall/boss/lid interference
+    for (let pass = 0; pass < 2; pass++) {
+      const resolvedWires = resolveCircuitWirePaths({
+        boardPose,
+        boardPresent,
+        components,
+        extraWires: wireOptions.extraWires ?? [],
+        wireRoutes: wireOptions.wireRoutes,
+        wireClips: wireOptions.wireClips,
+        enclosureConfig: fitted,
+      });
+      const fitReport = evaluateWireEnclosureFit(
+        resolvedWires.wires,
+        fitted,
+        boardPose,
+        boardPresent,
+        components,
+      );
+
+      let changed = false;
+      if (fitReport.requiredInnerHeightForWiresMm > fitted.innerHeightMm) {
+        fitted = {
+          ...fitted,
+          innerHeightMm: Math.min(160, Math.ceil(fitReport.requiredInnerHeightForWiresMm)),
+        };
+        changed = true;
+      }
+
+      let maxWallPenX = 0;
+      let maxWallPenZ = 0;
+      let maxBossPen = 0;
+      let maxRoofPen = 0;
+      for (const issue of fitReport.collidingSegments) {
+        if (issue.blockingPart === 'wall') {
+          const ex = Math.abs(issue.xMm - fitted.offsetXMm);
+          const ez = Math.abs(issue.zMm - fitted.offsetZMm);
+          if (ex >= fitted.innerWidthMm / 2 - 4) {
+            maxWallPenX = Math.max(maxWallPenX, issue.penetrationMm);
+          }
+          if (ez >= fitted.innerLengthMm / 2 - 4) {
+            maxWallPenZ = Math.max(maxWallPenZ, issue.penetrationMm);
+          }
+          if (maxWallPenX === 0 && maxWallPenZ === 0) {
+            maxWallPenX = Math.max(maxWallPenX, issue.penetrationMm);
+            maxWallPenZ = Math.max(maxWallPenZ, issue.penetrationMm);
+          }
+        } else if (issue.blockingPart === 'screw_boss') {
+          maxBossPen = Math.max(maxBossPen, issue.penetrationMm);
+        } else {
+          maxRoofPen = Math.max(maxRoofPen, issue.penetrationMm);
+        }
+      }
+
+      if (maxWallPenX > 0 || maxBossPen > 0) {
+        const addW = Math.ceil(Math.max(maxWallPenX, maxBossPen) * 2 + 4);
+        fitted = {
+          ...fitted,
+          innerWidthMm: Math.min(360, fitted.innerWidthMm + addW),
+        };
+        changed = true;
+      }
+      if (maxWallPenZ > 0 || maxBossPen > 0) {
+        const addL = Math.ceil(Math.max(maxWallPenZ, maxBossPen) * 2 + 4);
+        fitted = {
+          ...fitted,
+          innerLengthMm: Math.min(360, fitted.innerLengthMm + addL),
+        };
+        changed = true;
+      }
+      if (maxRoofPen > 0) {
+        fitted = {
+          ...fitted,
+          innerHeightMm: Math.min(160, fitted.innerHeightMm + Math.ceil(maxRoofPen + 2)),
+        };
+        changed = true;
+      }
+
+      if (!changed) break;
+      fitted = clampEnclosureConfigToHardware(fitted, boardPose, boardPresent, components);
     }
   }
 
   return {
-    innerWidthMm: clamped.innerWidthMm,
-    innerLengthMm: clamped.innerLengthMm,
-    innerHeightMm: finalInnerHeightMm,
-    offsetXMm: clamped.offsetXMm,
-    offsetZMm: clamped.offsetZMm,
-    usbCutoutOffsetXMm: Math.round((boardPresent ? boardPose.xMm : clamped.offsetXMm) - clamped.offsetXMm),
+    innerWidthMm: fitted.innerWidthMm,
+    innerLengthMm: fitted.innerLengthMm,
+    innerHeightMm: fitted.innerHeightMm,
+    offsetXMm: fitted.offsetXMm,
+    offsetZMm: fitted.offsetZMm,
+    usbCutoutOffsetXMm: Math.round((boardPresent ? boardPose.xMm : fitted.offsetXMm) - fitted.offsetXMm),
   };
 }
 

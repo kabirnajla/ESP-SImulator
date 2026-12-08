@@ -69,6 +69,7 @@ export interface CircuitNetlist {
   nodeToNetId: Map<string, number>;
   poweredNetIds: Set<number>;
   groundNetIds: Set<number>;
+  primaryMcuId?: string | null;
 }
 
 export interface ComponentPowerCheck {
@@ -345,7 +346,22 @@ export function extractBoardPinGpio(boardType: ComponentType, pinKey: string): n
     };
     return map[k] ?? null;
   }
+  const generic = k.match(/^(?:gpio|gp|io|d)(\d+)$/);
+  if (generic) return Number(generic[1]);
+  const analog = k.match(/^a(\d+)$/);
+  if (analog) return 14 + Number(analog[1]);
   return null;
+}
+
+/**
+ * Returns the primary standalone MCU board when the default ESP32 DevKit V1 is hidden (`boardPresent === false`).
+ */
+export function getPrimaryStandaloneMcu(
+  boardPresent: boolean,
+  components: PlacedComponent[],
+): PlacedComponent | null {
+  if (boardPresent) return null;
+  return components.find((c) => COMPONENT_CATALOG[c.type]?.category === 'mcu') ?? null;
 }
 
 export function getComponentSimulationSupport(
@@ -594,11 +610,19 @@ export function buildCircuitNetlist(
       ensure(compNodeId(c.id, p.key));
     }
 
-    // Union internal ground plane across all GND pins on secondary MCU boards
+    // Union internal ground & power planes across all pins of placed MCU boards
     if (COMPONENT_CATALOG[c.type]?.category === 'mcu') {
       const gndKeys = pinDefs.filter((p) => p.kind === 'gnd').map((p) => compNodeId(c.id, p.key));
       for (let i = 1; i < gndKeys.length; i++) {
         union(gndKeys[0], gndKeys[i]);
+      }
+      const v33Keys = pinDefs.filter((p) => p.kind === 'power3v3').map((p) => compNodeId(c.id, p.key));
+      for (let i = 1; i < v33Keys.length; i++) {
+        union(v33Keys[0], v33Keys[i]);
+      }
+      const v5Keys = pinDefs.filter((p) => p.kind === 'power5v').map((p) => compNodeId(c.id, p.key));
+      for (let i = 1; i < v5Keys.length; i++) {
+        union(v5Keys[0], v5Keys[i]);
       }
     }
 
@@ -675,6 +699,8 @@ export function buildCircuitNetlist(
   const poweredNetIds = new Set<number>();
   const groundNetIds = new Set<number>();
 
+  const primaryStandaloneMcu = getPrimaryStandaloneMcu(boardPresent, components);
+
   let nextId = 0;
   for (const nodes of rootToNodes.values()) {
     const id = nextId++;
@@ -687,6 +713,18 @@ export function buildCircuitNetlist(
         esp32Pins.push(lbl);
         const g = extractGpioNumber(lbl);
         if (g !== null && !esp32Gpios.includes(g)) esp32Gpios.push(g);
+      } else if (primaryStandaloneMcu && n.startsWith(`comp:${primaryStandaloneMcu.id}:`)) {
+        const pKey = n.slice(`comp:${primaryStandaloneMcu.id}:`.length);
+        const pDef = getComponentPinDefs(primaryStandaloneMcu).find((p) => p.key === pKey);
+        if (pDef?.kind === 'gnd' && !esp32Pins.includes('GND')) esp32Pins.push('GND');
+        else if (pDef?.kind === 'power3v3' && !esp32Pins.includes('3V3')) esp32Pins.push('3V3');
+        else if (pDef?.kind === 'power5v' && !esp32Pins.includes('VIN')) esp32Pins.push('VIN');
+        const g = extractBoardPinGpio(primaryStandaloneMcu.type, pKey);
+        if (g !== null) {
+          if (!esp32Gpios.includes(g)) esp32Gpios.push(g);
+          const lbl = pDef?.label ?? pKey.toUpperCase();
+          if (!esp32Pins.includes(lbl)) esp32Pins.push(lbl);
+        }
       }
     }
     nets.push({
@@ -702,7 +740,7 @@ export function buildCircuitNetlist(
 
   const getNet = (node: string): number | undefined => nodeToNetId.get(node);
 
-  // 6. Seed primary power & ground sources
+  // 6. Seed primary power & ground sources (main ESP32 board, placed standalone MCU boards, and external PSUs)
   if (boardPresent) {
     const gndNet = getNet('esp:GND');
     if (gndNet !== undefined) groundNetIds.add(gndNet);
@@ -713,7 +751,15 @@ export function buildCircuitNetlist(
   }
 
   for (const c of components) {
-    if (c.type === 'battery18650' || c.type === 'dc_power_12v') {
+    if (COMPONENT_CATALOG[c.type]?.category === 'mcu') {
+      const pinDefs = getComponentPinDefs(c);
+      for (const p of pinDefs) {
+        const nid = getNet(compNodeId(c.id, p.key));
+        if (nid === undefined) continue;
+        if (p.kind === 'gnd') groundNetIds.add(nid);
+        else if (p.kind === 'power3v3' || p.kind === 'power5v') poweredNetIds.add(nid);
+      }
+    } else if (c.type === 'battery18650' || c.type === 'dc_power_12v') {
       const pNet = getNet(compNodeId(c.id, 'vcc'));
       const gNet = getNet(compNodeId(c.id, 'gnd'));
       if (pNet !== undefined) poweredNetIds.add(pNet);
@@ -798,6 +844,7 @@ export function buildCircuitNetlist(
     nodeToNetId,
     poweredNetIds,
     groundNetIds,
+    primaryMcuId: primaryStandaloneMcu?.id ?? null,
   };
 }
 
@@ -893,7 +940,7 @@ export function getConnectedEsp32Gpio(
   compId: string,
   pinKey: string,
 ): number | null {
-  if (!netlist.boardPresent) return null;
+  if (!netlist.boardPresent && !netlist.primaryMcuId) return null;
   const compById = new Map(netlist.components.map((c) => [c.id, c]));
   const startComp = compById.get(compId);
   if (!startComp) return null;
@@ -955,6 +1002,69 @@ export function getConnectedEsp32Gpio(
         }
       }
     }
+  }
+
+  return null;
+}
+
+/**
+ * Resolves ANY connected MCU pin (main ESP32 DevKit V1 OR any placed standalone MCU board
+ * such as ESP32-S3, ESP32-C3, Arduino, etc.) on the same electrical net as (compId, pinKey).
+ */
+export function getConnectedAnyMcuPin(
+  netlist: CircuitNetlist,
+  compId: string,
+  pinKey: string,
+): { boardId: string; boardLabel: string; pinKey: string; pinLabel: string; gpio: number | null } | null {
+  const compById = new Map(netlist.components.map((c) => [c.id, c]));
+  const startComp = compById.get(compId);
+  if (!startComp) return null;
+
+  let startKey = normalizePinKey(startComp, pinKey);
+  if (startComp.type === 'breadboard') {
+    const sock = findBreadboardSocket(startKey);
+    if (sock) startKey = sock.key;
+  }
+
+  const startNode = compNodeId(compId, startKey);
+  const startNetId = netlist.nodeToNetId.get(startNode);
+  if (startNetId === undefined) return null;
+
+  const net = netlist.nets[startNetId];
+  if (!net) return null;
+
+  if (netlist.boardPresent) {
+    for (const n of net.nodes) {
+      if (n.startsWith('esp:')) {
+        const lbl = n.slice(4);
+        return {
+          boardId: 'esp32',
+          boardLabel: 'ESP32',
+          pinKey: lbl,
+          pinLabel: lbl,
+          gpio: extractGpioNumber(lbl),
+        };
+      }
+    }
+  }
+
+  for (const n of net.nodes) {
+    if (!n.startsWith('comp:')) continue;
+    const parts = n.split(':');
+    if (parts.length < 3) continue;
+    const cId = parts[1];
+    const pKey = parts.slice(2).join(':');
+    if (cId === compId) continue;
+    const c = compById.get(cId);
+    if (!c || COMPONENT_CATALOG[c.type]?.category !== 'mcu') continue;
+    const pDef = getComponentPinDefs(c).find((p) => p.key === pKey);
+    return {
+      boardId: c.id,
+      boardLabel: c.label,
+      pinKey: pKey,
+      pinLabel: pDef?.label ?? pKey.toUpperCase(),
+      gpio: extractBoardPinGpio(c.type, pKey),
+    };
   }
 
   return null;

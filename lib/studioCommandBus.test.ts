@@ -389,3 +389,176 @@ test('organize_wires, inspect_wire_clearance, and set_wiring custom routes work 
   assert.ok(snap.enclosureConfig.innerHeightMm >= 22);
 });
 
+test('Standalone esp32_s3 (boardPresent=false) powers sensors/OLED via MNA, reads analog soil moisture, and supports set_main_board', async () => {
+  let snap = createBaseSnapshot();
+  snap.boardPresent = false;
+
+  const setupRes = await executeStudioCommand(snap, 'studio_execute', {
+    actions: [
+      {
+        action: 'upsert_components',
+        replaceAll: true,
+        items: [
+          { id: 's3-main', type: 'esp32_s3', label: 'ESP32-S3', xMm: 0, zMm: 0, autoWire: false },
+          { id: 'soil-1', type: 'soil_moisture', label: 'Soil Sensor', xMm: 58, zMm: -20, autoWire: false },
+          { id: 'oled-1', type: 'oled', label: 'OLED', xMm: -58, zMm: -15, autoWire: false },
+          { id: 'led-1', type: 'led', label: 'Pump LED', xMm: 58, zMm: 22, autoWire: false },
+        ],
+      },
+      {
+        action: 'set_wiring',
+        connect: [
+          { from: { kind: 'component', compId: 's3-main', pinKey: '3v3' }, to: { kind: 'comp', compId: 'soil-1', pinKey: 'vcc' } },
+          { from: { kind: 'comp', compId: 's3-main', pinKey: 'gnd1' }, to: { kind: 'comp', compId: 'soil-1', pinKey: 'gnd' } },
+          { from: { kind: 'comp', compId: 's3-main', pinKey: 'gpio4' }, to: { kind: 'comp', compId: 'soil-1', pinKey: 'ao' } },
+          { from: { kind: 'comp', compId: 's3-main', pinKey: '3v3' }, to: { kind: 'comp', compId: 'oled-1', pinKey: 'vcc' } },
+          { from: { kind: 'comp', compId: 's3-main', pinKey: 'gnd1' }, to: { kind: 'comp', compId: 'oled-1', pinKey: 'gnd' } },
+          { from: { kind: 'comp', compId: 's3-main', pinKey: 'gpio8' }, to: { kind: 'comp', compId: 'oled-1', pinKey: 'sda' } },
+          { from: { kind: 'comp', compId: 's3-main', pinKey: 'gpio9' }, to: { kind: 'comp', compId: 'oled-1', pinKey: 'scl' } },
+          { from: { kind: 'comp', compId: 's3-main', pinKey: 'gpio5' }, to: { kind: 'comp', compId: 'led-1', pinKey: 'anode' } },
+          { from: { kind: 'comp', compId: 's3-main', pinKey: 'gnd1' }, to: { kind: 'comp', compId: 'led-1', pinKey: 'cathode' } },
+        ],
+      },
+      {
+        action: 'update_firmware',
+        boardId: 's3-main',
+        code: `
+#include <Wire.h>
+#include <Adafruit_SSD1306.h>
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+void setup() {
+  Serial.begin(115200);
+  pinMode(5, OUTPUT);
+  Wire.begin(8, 9);
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+}
+void loop() {
+  int raw = analogRead(4);
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  if (raw > 2000) {
+    digitalWrite(5, HIGH);
+    display.println("DRY_WATERING");
+    Serial.println("SOIL_DRY");
+  } else {
+    digitalWrite(5, LOW);
+    display.println("WET_OK");
+    Serial.println("SOIL_WET");
+  }
+  display.display();
+  delay(200);
+}
+`,
+      },
+    ],
+  });
+  assert.equal(setupRes.ok, true, `Setup failed: ${setupRes.error ?? setupRes.summary}`);
+  snap = setupRes.nextSnapshot!;
+
+  // 1. Validate circuit: zero false VCC/GND power errors on standalone ESP32-S3!
+  const valRes = await executeStudioCommand(snap, 'validate_circuit_and_layout', {});
+  assert.equal(valRes.ok, true);
+  const warnings = (valRes.data.hardwareWarnings as Array<{ severity: string; messageEn: string }>) ?? [];
+  const powerErrors = warnings.filter((w) => w.severity === 'error');
+  assert.equal(powerErrors.length, 0, `Unexpected power errors on standalone S3: ${JSON.stringify(powerErrors)}`);
+
+  // 2. Dry soil (15%) -> high ADC raw -> GPIO 5 HIGH + SOIL_DRY + OLED populated
+  const dryTest = await executeStudioCommand(snap, 'run_test_scenario', {
+    envOverrides: { soilMoisturePct: 15 },
+    durationMs: 1000,
+    assertions: [
+      { kind: 'pin_high', gpio: 5 },
+      { kind: 'serial_contains', value: 'SOIL_DRY' },
+      { kind: 'oled_contains', value: 'DRY_WATERING' },
+    ],
+  });
+  assert.equal(dryTest.ok, true);
+  assert.equal(dryTest.data.passed, true, `Dry soil test failed: ${JSON.stringify(dryTest.data)}`);
+
+  // 3. Wet soil (85%) -> low ADC raw -> GPIO 5 LOW + SOIL_WET
+  const wetTest = await executeStudioCommand(snap, 'run_test_scenario', {
+    envOverrides: { soilMoisturePct: 85 },
+    durationMs: 1000,
+    assertions: [
+      { kind: 'pin_low', gpio: 5 },
+      { kind: 'serial_contains', value: 'SOIL_WET' },
+    ],
+  });
+  assert.equal(wetTest.ok, true);
+  assert.equal(wetTest.data.passed, true, `Wet soil test failed: ${JSON.stringify(wetTest.data)}`);
+
+  // 4. set_main_board restores ESP32 DevKit V1 cleanly
+  const restoreRes = await executeStudioCommand(snap, 'set_main_board', {
+    present: true,
+    pose: { xMm: -20, zMm: 10 },
+  });
+  assert.equal(restoreRes.ok, true);
+  assert.equal(restoreRes.nextSnapshot?.boardPresent, true);
+  assert.equal(restoreRes.nextSnapshot?.boardPose.xMm, -20);
+});
+
+test('control_simulation command/simAction avoids action key collision, set_wiring rejects invalid endpoints, stale wireRoutes prune, and payloads stay compact', async () => {
+  let snap = createBaseSnapshot();
+
+  // 1. control_simulation via studio_execute with command & simAction
+  let simActionSeen: string[] = [];
+  const ctrlRes = await executeStudioCommand(
+    snap,
+    'studio_execute',
+    {
+      actions: [
+        { action: 'control_simulation', command: 'start' },
+        { action: 'control_simulation', simAction: 'stop' },
+      ],
+    },
+    {
+      controlSimulation: (cmd) => {
+        simActionSeen.push(cmd);
+      },
+    },
+  );
+  assert.equal(ctrlRes.ok, true);
+  assert.deepEqual(simActionSeen, ['start', 'stop']);
+
+  // 2. set_wiring rejects invalid connect entries with ok=false and does not mutate extraWires
+  const badWireRes = await executeStudioCommand(snap, 'set_wiring', {
+    connect: [
+      { from: { kind: 'comp', compId: 'missing-comp', pinKey: 'vcc' }, to: { kind: 'esp32', pinLabel: '3V3' } },
+    ],
+  });
+  assert.equal(badWireRes.ok, false);
+  assert.equal(badWireRes.mutated, false);
+  assert.ok(badWireRes.error?.includes('missing-comp'));
+
+  // 3. upsert_components(replaceAll: true) purges stale wireRoutes and wireClips
+  snap.wireRoutes = { 'stale-wire-id': { mode: 'perimeter', waypoints: [{ xMm: 10, yMm: 5, zMm: 10 }] } };
+  snap.wireClips = [{ id: 'clip_old', xMm: 0, yMm: 0, zMm: 20, rotationDeg: 0, widthMm: 8 }];
+  const replaceRes = await executeStudioCommand(snap, 'upsert_components', {
+    replaceAll: true,
+    items: [{ id: 'led-fresh', type: 'led', label: 'Fresh LED', xMm: 45, zMm: 0 }],
+  });
+  assert.equal(replaceRes.ok, true);
+  snap = replaceRes.nextSnapshot!;
+  assert.equal(Object.keys(snap.wireRoutes ?? {}).length, 0);
+  assert.equal((snap.wireClips ?? []).length, 0);
+
+  // 4. Compact breadboard catalog (does not dump 400 pins unless verbose=true)
+  const catCompact = await executeStudioCommand(snap, 'list_catalog_and_pinouts', {});
+  assert.equal(catCompact.ok, true);
+  const items = catCompact.data.items as Array<Record<string, unknown>>;
+  const bb = items.find((i) => i.type === 'breadboard');
+  assert.ok(bb, 'Expected breadboard in prototyping catalog');
+  assert.ok(typeof bb!.pinCount === 'number' && (bb!.pinCount as number) > 100);
+  assert.equal(bb!.pins, undefined, 'Compact catalog should omit raw 400-pin array');
+
+  // 5. Compact organize_wires payload omits wireRoutes dump unless verbose=true
+  const orgCompact = await executeStudioCommand(snap, 'organize_wires', {
+    strategy: 'perimeter_bus',
+  });
+  assert.equal(orgCompact.ok, true);
+  const rep = orgCompact.data.report as Record<string, unknown>;
+  assert.equal(rep.wireRoutes, undefined, 'Compact organize_wires should omit raw wireRoutes');
+  assert.ok(Array.isArray(rep.problemWires));
+});
+
+

@@ -5351,7 +5351,12 @@ export function buildPinSplitterAdapterMesh(spec: SplitterManifoldSpec): PinSpli
   localSpread.normalize();
 
   const disposables: Array<{ dispose: () => void }> = [];
-  const stemHeight = spec.basePinKind === 'female' ? SPLITTER_STEM_H + 0.6 : SPLITTER_STEM_H;
+  const stemHeight =
+    typeof spec.stemHeightMm === 'number' && Number.isFinite(spec.stemHeightMm)
+      ? spec.stemHeightMm
+      : spec.basePinKind === 'female'
+        ? SPLITTER_STEM_H + 0.6
+        : SPLITTER_STEM_H;
 
   // Base contact plugged into the board/breadboard/ring
   if (spec.basePinKind === 'alligator') {
@@ -5386,30 +5391,43 @@ export function buildPinSplitterAdapterMesh(spec: SplitterManifoldSpec): PinSpli
     root.add(baseH, contact);
   }
 
+  // Slender riser post when elevated to clear neighboring 2.54mm DuPont plugs cleanly
+  const forkBaseY = Math.max(2.2, stemHeight - 3.0);
+  if (forkBaseY > 2.6) {
+    const riserH = forkBaseY - 2.0;
+    const riserGeo = new THREE.BoxGeometry(1.72, riserH, 1.72);
+    const riser = new THREE.Mesh(riserGeo, assets.housingMat);
+    riser.position.set(0, 2.0 + riserH * 0.5, 0);
+    riser.castShadow = true;
+    root.add(riser);
+    disposables.push(riserGeo);
+  }
+
   // Molded Y-junction distribution manifold bar oriented along localSpread
   const minOff = Math.min(...spec.ports.map((p) => p.localOffsetMm));
   const maxOff = Math.max(...spec.ports.map((p) => p.localOffsetMm));
-  const spanW = Math.max(4.4, maxOff - minOff + 2.35);
+  const spanW = Math.max(4.6, maxOff - minOff + 2.35);
   const midOff = (minOff + maxOff) * 0.5;
 
   const manifoldGroup = new THREE.Group();
   const spreadYaw = Math.atan2(-localSpread.z, localSpread.x);
   manifoldGroup.rotation.y = spreadYaw;
 
-  const bridgeGeo = new THREE.BoxGeometry(spanW, 1.65, 2.35);
+  const bridgeGeo = new THREE.BoxGeometry(spanW, 1.65, 2.2);
   const bridge = new THREE.Mesh(bridgeGeo, assets.housingMat);
   bridge.position.set(midOff, stemHeight - 0.6, 0);
   bridge.castShadow = true;
   manifoldGroup.add(bridge);
   disposables.push(bridgeGeo);
 
-  // Diagonal molded Y-arms tapering cleanly from base stem to distribution bar ends
+  // Diagonal molded Y-arms tapering cleanly from riser fork to distribution bar ends
   for (const p of spec.ports) {
-    const armLen = Math.hypot(p.localOffsetMm, stemHeight - 2.3);
-    const armGeo = new THREE.BoxGeometry(1.55, Math.max(2.2, armLen), 1.85);
+    const armRise = Math.max(1.4, stemHeight - 0.6 - forkBaseY);
+    const armLen = Math.hypot(p.localOffsetMm, armRise);
+    const armGeo = new THREE.BoxGeometry(1.48, Math.max(1.8, armLen), 1.72);
     const arm = new THREE.Mesh(armGeo, assets.housingMat);
-    arm.position.set(p.localOffsetMm * 0.5, (2.2 + (stemHeight - 0.6)) * 0.5, 0);
-    arm.rotation.z = -Math.atan2(p.localOffsetMm, Math.max(1.2, stemHeight - 2.5));
+    arm.position.set(p.localOffsetMm * 0.5, forkBaseY + armRise * 0.5, 0);
+    arm.rotation.z = -Math.atan2(p.localOffsetMm, armRise);
     arm.castShadow = true;
     manifoldGroup.add(arm);
     disposables.push(armGeo);

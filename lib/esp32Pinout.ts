@@ -85,13 +85,22 @@ export const ESP32_PINS: Esp32PinDef[] = [
 ];
 
 export function findPinByLabel(label: string): Esp32PinDef | undefined {
-  if (label === 'GND_L') return ESP32_PINS.find((p) => p.label === 'GND' && p.side === 'left');
-  if (label === 'GND_R') return ESP32_PINS.find((p) => p.label === 'GND' && p.side === 'right');
-  const normalized = label.replace(/^GPIO/i, 'D');
+  const upper = label.trim().toUpperCase();
+  if (upper === 'GND_L' || upper === 'GND1') {
+    return ESP32_PINS.find((p) => p.label === 'GND' && p.side === 'left');
+  }
+  if (upper === 'GND_R' || upper === 'GND2') {
+    return ESP32_PINS.find((p) => p.label === 'GND' && p.side === 'right');
+  }
+  if (upper === '5V') {
+    return ESP32_PINS.find((p) => p.label === 'VIN');
+  }
+  const normalized = upper.replace(/^GPIO/i, 'D');
   return (
     ESP32_PINS.find((p) => p.label === label) ||
-    ESP32_PINS.find((p) => p.label === normalized) ||
-    ESP32_PINS.find((p) => p.gpio !== null && `GPIO${p.gpio}` === label.toUpperCase())
+    ESP32_PINS.find((p) => p.label.toUpperCase() === upper) ||
+    ESP32_PINS.find((p) => p.label.toUpperCase() === normalized) ||
+    ESP32_PINS.find((p) => p.gpio !== null && `GPIO${p.gpio}` === upper)
   );
 }
 

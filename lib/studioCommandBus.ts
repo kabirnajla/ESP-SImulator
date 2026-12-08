@@ -1,5 +1,16 @@
-import { autoAssignComponentPinMap, COMPONENT_CATALOG } from './esp32Pinout';
-import { auditCircuitWiring, buildCircuitNetlist } from './circuitNetlist';
+import {
+  autoAssignComponentPinMap,
+  COMPONENT_CATALOG,
+  findBreadboardSocket,
+  findPinByLabel,
+  getComponentPinDefs,
+} from './esp32Pinout';
+import {
+  auditCircuitWiring,
+  buildCircuitNetlist,
+  getBoardGpioProfile,
+  getPrimaryStandaloneMcu,
+} from './circuitNetlist';
 import { solveCircuitMna } from './circuitMna';
 import { verifySketchInBrowser } from './clientCompileCheck';
 import {
@@ -416,7 +427,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
     name: 'studio_execute',
     category: 'gateway',
     description:
-      'Batch-execute one or more ESP32 Studio actions sequentially in one turn with a single Undo checkpoint. Each item in actions requires "action" plus its parameters: upsert_components ({items, replaceAll?}), remove_components ({ids}), set_wiring ({connect?, disconnectExtraWireIds?, disconnectComponentPins?, wireRoutes?, wireClips?, removeClipIds?}), organize_wires ({strategy, wireIds?, preserveCustom?, bundleBy?, addClips?}), inspect_wire_clearance ({}), update_firmware ({boardId?, code, engineMode?}), compile_firmware ({board?, boardId?}), control_simulation ({action: "start"|"stop"|"reset"}), set_environment_inputs ({temperatureC?, humidityPct?, distanceCm?, lightLux?, motionDetected?, gasPpm?, soilMoisturePct?, potValues?, buttonStates?}), run_test_scenario ({durationMs?, envOverrides?, assertions?}), design_enclosure ({patch?, autoFit?, showInSimulator?, addCutout?}), capture_3d_viewport ({cameraPreset?}), validate_circuit_and_layout ({}), read_debug_telemetry ({}), link_hardware_board ({sceneBoardId?, probeHandshakeBanner?, includeTwinShim?}).',
+      'Batch-execute one or more ESP32 Studio actions sequentially in one turn with a single Undo checkpoint. Each item in actions requires "action" plus its parameters: set_main_board ({present: boolean, pose?: {xMm?, zMm?, rotationDeg?}}), upsert_components ({items, replaceAll?}), remove_components ({ids}), set_wiring ({connect?: [{from: {kind:"esp32", pinLabel:"D2"} | {kind:"comp", compId, pinKey}, to: {kind:"esp32", pinLabel} | {kind:"comp", compId, pinKey}, color?, route?}], disconnectExtraWireIds?, disconnectComponentPins?, wireRoutes?, wireClips?, removeClipIds?}), organize_wires ({strategy, wireIds?, preserveCustom?, bundleBy?, addClips?, verbose?}), inspect_wire_clearance ({verbose?}), update_firmware ({boardId?, code, engineMode?}), compile_firmware ({board?, boardId?}), control_simulation ({command: "start"|"stop"|"reset"}), set_environment_inputs ({temperatureC?, humidityPct?, distanceCm?, lightLux?, motionDetected?, gasPpm?, soilMoisturePct?, potValues?, buttonStates?}), run_test_scenario ({durationMs?, envOverrides?, assertions?}), design_enclosure ({patch?, autoFit?, showInSimulator?, addCutout?}), capture_3d_viewport ({cameraPreset?}), validate_circuit_and_layout ({}), read_debug_telemetry ({}), link_hardware_board ({sceneBoardId?, probeHandshakeBanner?, includeTwinShim?}).',
     mutatesWorkspace: true,
     inputSchema: {
       type: 'object',
@@ -431,6 +442,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
               action: {
                 type: 'string',
                 enum: [
+                  'set_main_board',
                   'upsert_components',
                   'remove_components',
                   'set_wiring',
@@ -595,10 +607,13 @@ export function runDeterministicTestScenario(params: {
   }
 
   const mna = solveCircuitMna({
+    boardPresent: params.snapshot.boardPresent,
     components: params.snapshot.components,
     extraWires: params.snapshot.extraWires,
     pins: simState.pins,
     envInputs: testEnv,
+    wireSdaPin: runtime.wireSdaPin,
+    wireSclPin: runtime.wireSclPin,
   });
   const serialTexts = simState.serialLogs.map((l) => l.text);
   const oledTexts = simState.oledCommands
@@ -881,9 +896,10 @@ export async function executeStudioCommand(
               delete copy.action;
               delete copy.tool;
               if (actionName === 'control_simulation' && typeof copy.action !== 'string') {
-                if (typeof copy.mode === 'string') copy.action = copy.mode;
+                if (typeof copy.command === 'string') copy.action = copy.command;
+                else if (typeof copy.simAction === 'string') copy.action = copy.simAction;
+                else if (typeof copy.mode === 'string') copy.action = copy.mode;
                 else if (typeof copy.state === 'string') copy.action = copy.state;
-                else if (typeof copy.command === 'string') copy.action = copy.command;
               }
               return copy;
             })();
@@ -953,6 +969,184 @@ export async function executeStudioCommand(
   return executeSingleStudioCommand(snapshot, toolName, args, hooks);
 }
 
+function pruneStaleWireRoutes(
+  wireRoutes: Record<string, WireRouteSpec> | undefined,
+  components: PlacedComponent[],
+  extraWires: WireConnection[],
+  boardPresent: boolean,
+): Record<string, WireRouteSpec> {
+  if (!wireRoutes) return {};
+  const validIds = new Set<string>();
+  if (boardPresent) {
+    for (const c of components) {
+      for (const [pinKey, target] of Object.entries(c.pinMap)) {
+        if (target) validIds.add(makePinMapWireId(c.id, pinKey));
+      }
+    }
+  }
+  for (const ew of extraWires) {
+    validIds.add(makeExtraWireId(ew.id));
+  }
+  const pruned: Record<string, WireRouteSpec> = {};
+  for (const [k, v] of Object.entries(wireRoutes)) {
+    if (validIds.has(k)) pruned[k] = v;
+  }
+  return pruned;
+}
+
+function validateAndNormalizeWireEndpoint(
+  raw: unknown,
+  role: 'from' | 'to',
+  index: number,
+  components: PlacedComponent[],
+  boardPresent: boolean,
+): { ok: true; endpoint: WireEndpointRef } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ok: false,
+      error: `connect[${index}].${role} must be an object: { kind: "esp32", pinLabel } or { kind: "comp", compId, pinKey }`,
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawKind = typeof obj.kind === 'string' ? obj.kind.trim().toLowerCase() : '';
+
+  if (rawKind === 'esp32') {
+    if (!boardPresent) {
+      return {
+        ok: false,
+        error: `connect[${index}].${role} targets kind="esp32" while boardPresent is false. Either call set_main_board({ present: true }) or wire to a placed standalone MCU component using { kind: "comp", compId, pinKey }.`,
+      };
+    }
+    const pinLabel = typeof obj.pinLabel === 'string' ? obj.pinLabel.trim() : '';
+    if (!pinLabel) {
+      return {
+        ok: false,
+        error: `connect[${index}].${role} (kind="esp32") requires a non-empty string "pinLabel" (e.g. "D2", "3V3", "GND").`,
+      };
+    }
+    const found = findPinByLabel(pinLabel);
+    if (!found) {
+      return {
+        ok: false,
+        error: `connect[${index}].${role} has unknown ESP32 pinLabel "${pinLabel}". Use labels like D2, D4, D21, D22, 3V3, VIN, GND.`,
+      };
+    }
+    return { ok: true, endpoint: { kind: 'esp32', pinLabel: found.label } };
+  }
+
+  if (rawKind === 'comp' || rawKind === 'component') {
+    const compId = typeof obj.compId === 'string' ? obj.compId.trim() : '';
+    const pinKeyRaw = typeof obj.pinKey === 'string' ? obj.pinKey.trim() : '';
+    if (!compId || !pinKeyRaw) {
+      return {
+        ok: false,
+        error: `connect[${index}].${role} (kind="comp") requires non-empty "compId" and "pinKey".`,
+      };
+    }
+    const comp = components.find((c) => c.id === compId);
+    if (!comp) {
+      return {
+        ok: false,
+        error: `connect[${index}].${role} references unknown compId "${compId}". Placed IDs: ${components.map((c) => c.id).join(', ') || '(none)'}.`,
+      };
+    }
+    if (comp.type === 'breadboard') {
+      const sock = findBreadboardSocket(pinKeyRaw);
+      if (!sock) {
+        return {
+          ok: false,
+          error: `connect[${index}].${role} has invalid breadboard socket "${pinKeyRaw}" on "${compId}". Use sockets like a1..j30 or rail holes pl1..pl25, nl1..nl25, pr1..pr25, nr1..nr25.`,
+        };
+      }
+      return { ok: true, endpoint: { kind: 'comp', compId: comp.id, pinKey: sock.key } };
+    }
+    const pinDefs = getComponentPinDefs(comp);
+    const lowerRaw = pinKeyRaw.toLowerCase();
+    const resolvePinDef = () => {
+      const exact = pinDefs.find((p) => p.key === pinKeyRaw);
+      if (exact) return exact;
+      const ci = pinDefs.find((p) => p.key.toLowerCase() === lowerRaw);
+      if (ci) return ci;
+      // Safe MCU GPIO aliases: gpio4 <-> io4 / gp4 / d4
+      const gpioMatch = lowerRaw.match(/^(?:gpio|io|gp|d)(\d+)$/);
+      if (gpioMatch) {
+        const num = gpioMatch[1];
+        const candidates = [`io${num}`, `gpio${num}`, `gp${num}`, `d${num}`];
+        const found = pinDefs.find((p) => candidates.includes(p.key.toLowerCase()));
+        if (found) return found;
+      }
+      // Safe power/ground aliases
+      if (lowerRaw === 'gnd1' || lowerRaw === 'gnd_left') {
+        return pinDefs.find((p) => ['gnd_l', 'gnd', 'gnd1', 'gnd_r1'].includes(p.key.toLowerCase()));
+      }
+      if (lowerRaw === 'gnd2' || lowerRaw === 'gnd_right') {
+        return pinDefs.find((p) => ['gnd_r1', 'gnd_r3', 'gnd', 'gnd2', 'gnd_l'].includes(p.key.toLowerCase()));
+      }
+      if (lowerRaw === 'gnd') {
+        return pinDefs.find((p) => p.key.toLowerCase().startsWith('gnd'));
+      }
+      if (lowerRaw === 'vin' || lowerRaw === '5v' || lowerRaw === 'vbus') {
+        return pinDefs.find((p) => ['5v', 'vin', 'vbus', 'vcc'].includes(p.key.toLowerCase()));
+      }
+      if (lowerRaw === '3v3' || lowerRaw === '3.3v') {
+        return pinDefs.find((p) => ['3v3', '3v3_2', '3v', 'vcc'].includes(p.key.toLowerCase()));
+      }
+      return undefined;
+    };
+    const ci = resolvePinDef();
+    if (!ci) {
+      return {
+        ok: false,
+        error: `connect[${index}].${role} has invalid pinKey "${pinKeyRaw}" for component "${comp.id}" (${comp.type}). Valid pinKeys: ${pinDefs.map((p) => p.key).join(', ')}.`,
+      };
+    }
+    return { ok: true, endpoint: { kind: 'comp', compId: comp.id, pinKey: ci.key } };
+  }
+
+  return {
+    ok: false,
+    error: `connect[${index}].${role}.kind must be "esp32" or "comp" (got ${JSON.stringify(obj.kind)}). Expected { from: { kind: "esp32", pinLabel } | { kind: "comp", compId, pinKey }, to: ... }.`,
+  };
+}
+
+function summarizeWireFitReport(
+  report: ReturnType<typeof evaluateWireEnclosureFit>,
+  verbose: boolean,
+  wireRoutes: Record<string, WireRouteSpec>,
+  wireClips: WireClipAnchor[],
+): Record<string, unknown> {
+  if (verbose) {
+    return {
+      ...report,
+      wireRoutes,
+      wireClips,
+    };
+  }
+  const problemWireIds = new Set<string>();
+  for (const c of report.collidingSegments) problemWireIds.add(c.wireId);
+  for (const o of report.occludedItems) problemWireIds.add(o.wireId);
+  for (const b of report.bendRadiusWarnings) problemWireIds.add(b.wireId);
+
+  return {
+    wireCount: report.wireCount,
+    peakWireYmm: report.peakWireYmm,
+    enclosureRoofClearanceMm: report.enclosureRoofClearanceMm,
+    requiredInnerHeightForWiresMm: report.requiredInnerHeightForWiresMm,
+    recommendedInnerHeightMm: report.recommendedInnerHeightMm,
+    fitsInsideEnclosure: report.fitsInsideEnclosure,
+    remainingCollisionCount: report.collidingSegments.length,
+    occlusionCount: report.occludedItems.length,
+    bendWarningCount: report.bendRadiusWarnings.length,
+    routeModeCounts: report.routeModeCounts,
+    collidingSegments: report.collidingSegments.slice(0, 12),
+    occludedItems: report.occludedItems.slice(0, 12),
+    bendRadiusWarnings: report.bendRadiusWarnings.slice(0, 12),
+    problemWires: report.perWireStats.filter((w) => problemWireIds.has(w.wireId)),
+    customRouteCount: Object.keys(wireRoutes).length,
+    clipCount: wireClips.length,
+  };
+}
+
 async function executeSingleStudioCommand(
   snapshot: StudioWorkspaceSnapshot,
   toolName: string,
@@ -960,6 +1154,52 @@ async function executeSingleStudioCommand(
   hooks: StudioCommandHooks = {},
 ): Promise<StudioCommandResult> {
   switch (toolName) {
+    case 'set_main_board': {
+      const nextPresent =
+        typeof args.present === 'boolean' ? args.present : snapshot.boardPresent;
+      const posePatch =
+        args.pose && typeof args.pose === 'object' ? (args.pose as Partial<BoardPose>) : {};
+      const nextBoardPose: BoardPose = {
+        xMm: typeof posePatch.xMm === 'number' ? posePatch.xMm : snapshot.boardPose.xMm,
+        zMm: typeof posePatch.zMm === 'number' ? posePatch.zMm : snapshot.boardPose.zMm,
+        rotationDeg:
+          typeof posePatch.rotationDeg === 'number'
+            ? posePatch.rotationDeg
+            : snapshot.boardPose.rotationDeg,
+      };
+      const nextWireRoutes = pruneStaleWireRoutes(
+        snapshot.wireRoutes,
+        snapshot.components,
+        snapshot.extraWires,
+        nextPresent,
+      );
+      const nextEnclosure = clampEnclosureConfigToHardware(
+        snapshot.enclosureConfig,
+        nextBoardPose,
+        nextPresent,
+        snapshot.components,
+      );
+      return {
+        ok: true,
+        toolName,
+        mutated: true,
+        summary: nextPresent
+          ? `Main ESP32 DevKit V1 enabled at (${nextBoardPose.xMm}, ${nextBoardPose.zMm}) mm`
+          : 'Main ESP32 DevKit V1 hidden (standalone MCU mode)',
+        data: {
+          boardPresent: nextPresent,
+          boardPose: nextBoardPose,
+        },
+        nextSnapshot: {
+          ...snapshot,
+          boardPresent: nextPresent,
+          boardPose: nextBoardPose,
+          wireRoutes: nextWireRoutes,
+          enclosureConfig: nextEnclosure,
+        },
+      };
+    }
+
     case 'get_workspace_state': {
       return {
         ok: true,
@@ -993,21 +1233,43 @@ async function executeSingleStudioCommand(
 
     case 'list_catalog_and_pinouts': {
       const filterCat = typeof args.category === 'string' ? args.category.trim().toLowerCase() : '';
+      const includeAllPins = args.verbose === true;
       const entries = Object.values(COMPONENT_CATALOG)
         .filter((item) => !filterCat || item.category === filterCat)
-        .map((item) => ({
-          type: item.type,
-          nameEn: item.nameEn,
-          nameTh: item.nameTh,
-          category: item.category,
-          footprintMm: item.footprintMm,
-          pins: item.pins.map((p) => ({
-            key: p.key,
-            label: p.label,
-            kind: p.kind,
-            defaultGpio: p.defaultGpio,
-          })),
-        }));
+        .map((item) => {
+          if (!includeAllPins && item.pins.length > 48) {
+            return {
+              type: item.type,
+              nameEn: item.nameEn,
+              nameTh: item.nameTh,
+              category: item.category,
+              footprintMm: item.footprintMm,
+              pinCount: item.pins.length,
+              pinSummary:
+                item.type === 'breadboard'
+                  ? 'rows a1-j30 (300 tie-points in 5-hole strips a-e & f-j) + power rails pl1-pl25, nl1-nl25, pr1-pr25, nr1-nr25 (100 tie-points)'
+                  : `${item.pins.length} pins (pass verbose: true to expand all)`,
+              samplePins: item.pins.slice(0, 8).map((p) => ({
+                key: p.key,
+                label: p.label,
+                kind: p.kind,
+              })),
+            };
+          }
+          return {
+            type: item.type,
+            nameEn: item.nameEn,
+            nameTh: item.nameTh,
+            category: item.category,
+            footprintMm: item.footprintMm,
+            pins: item.pins.map((p) => ({
+              key: p.key,
+              label: p.label,
+              kind: p.kind,
+              defaultGpio: p.defaultGpio,
+            })),
+          };
+        });
       return {
         ok: true,
         toolName,
@@ -1054,12 +1316,24 @@ async function executeSingleStudioCommand(
 
       let nextComps = args.replaceAll === true ? [] : [...snapshot.components];
       const nextExtraWires = args.replaceAll === true ? [] : [...snapshot.extraWires];
+      let nextBoardPresent = snapshot.boardPresent;
+      let nextBoardPose = { ...snapshot.boardPose };
       const upsertedIds: string[] = [];
 
       for (let i = 0; i < Math.min(rawItems.length, 40); i++) {
         const raw = rawItems[i];
         if (!raw || typeof raw !== 'object') continue;
         const obj = raw as Record<string, unknown>;
+        if (String(obj.type ?? '') === 'esp32_devkit_v1' || obj.id === 'main' || obj.id === 'esp32') {
+          nextBoardPresent = true;
+          nextBoardPose = {
+            xMm: typeof obj.xMm === 'number' ? obj.xMm : nextBoardPose.xMm,
+            zMm: typeof obj.zMm === 'number' ? obj.zMm : nextBoardPose.zMm,
+            rotationDeg: typeof obj.rotationDeg === 'number' ? obj.rotationDeg : nextBoardPose.rotationDeg,
+          };
+          upsertedIds.push('main');
+          continue;
+        }
         const existingIdx =
           typeof obj.id === 'string' ? nextComps.findIndex((c) => c.id === obj.id) : -1;
 
@@ -1077,8 +1351,8 @@ async function executeSingleStudioCommand(
             prevZ: cur.zMm,
             halfW: fp.halfW,
             halfL: fp.halfL,
-            boardPose: snapshot.boardPose,
-            boardPresent: snapshot.boardPresent,
+            boardPose: nextBoardPose,
+            boardPresent: nextBoardPresent,
             components: nextComps,
             enclosureConfig: snapshot.showEnclosureInSim ? snapshot.enclosureConfig : null,
           });
@@ -1098,8 +1372,8 @@ async function executeSingleStudioCommand(
           if (!spec) continue;
           const spawn = findNonOverlappingSpawn(
             type,
-            snapshot.boardPose,
-            snapshot.boardPresent,
+            nextBoardPose,
+            nextBoardPresent,
             nextComps,
             snapshot.showEnclosureInSim ? snapshot.enclosureConfig : null,
           );
@@ -1107,7 +1381,8 @@ async function executeSingleStudioCommand(
             typeof obj.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(obj.id)
               ? obj.id
               : `${type}-mcp-${Date.now()}-${i}`;
-          const autoWire = obj.autoWire !== false && spec.category !== 'mcu' && type !== 'breadboard';
+          const autoWire =
+            nextBoardPresent && obj.autoWire !== false && spec.category !== 'mcu' && type !== 'breadboard';
           const pinMap = autoWire
             ? autoAssignComponentPinMap(type, nextComps, nextExtraWires)
             : {};
@@ -1139,8 +1414,8 @@ async function executeSingleStudioCommand(
               prevZ: spawn.zMm,
               halfW: fp.halfW,
               halfL: fp.halfL,
-              boardPose: snapshot.boardPose,
-              boardPresent: snapshot.boardPresent,
+              boardPose: nextBoardPose,
+              boardPresent: nextBoardPresent,
               components: nextComps,
               enclosureConfig: snapshot.showEnclosureInSim ? snapshot.enclosureConfig : null,
             });
@@ -1153,10 +1428,24 @@ async function executeSingleStudioCommand(
         }
       }
 
+      const nextWireRoutes =
+        args.replaceAll === true
+          ? {}
+          : pruneStaleWireRoutes(snapshot.wireRoutes, nextComps, nextExtraWires, nextBoardPresent);
+      const nextWireClips = args.replaceAll === true ? [] : [...(snapshot.wireClips ?? [])];
+      const nextBoardCodes =
+        args.replaceAll === true
+          ? Object.fromEntries(
+              Object.entries(snapshot.boardCodes).filter(([id]) =>
+                nextComps.some((c) => c.id === id),
+              ),
+            )
+          : snapshot.boardCodes;
+
       const nextEnclosure = clampEnclosureConfigToHardware(
         snapshot.enclosureConfig,
-        snapshot.boardPose,
-        snapshot.boardPresent,
+        nextBoardPose,
+        nextBoardPresent,
         nextComps,
       );
 
@@ -1165,11 +1454,16 @@ async function executeSingleStudioCommand(
         toolName,
         mutated: true,
         summary: `Upserted ${upsertedIds.length} component(s): ${upsertedIds.join(', ')}`,
-        data: { upsertedIds, totalComponents: nextComps.length },
+        data: { upsertedIds, totalComponents: nextComps.length, boardPresent: nextBoardPresent },
         nextSnapshot: {
           ...snapshot,
+          boardPresent: nextBoardPresent,
+          boardPose: nextBoardPose,
           components: nextComps,
           extraWires: nextExtraWires,
+          wireRoutes: nextWireRoutes,
+          wireClips: nextWireClips,
+          boardCodes: nextBoardCodes,
           enclosureConfig: nextEnclosure,
         },
       };
@@ -1248,20 +1542,74 @@ async function executeSingleStudioCommand(
       }
 
       if (Array.isArray(args.connect)) {
-        for (const item of args.connect) {
-          if (!item || typeof item !== 'object') continue;
+        const validationErrors: string[] = [];
+        const validatedPairs: Array<{
+          from: WireEndpointRef;
+          to: WireEndpointRef;
+          color?: string;
+          route?: WireRouteSpec;
+        }> = [];
+
+        for (let idx = 0; idx < args.connect.length; idx++) {
+          const item = args.connect[idx];
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            validationErrors.push(
+              `connect[${idx}] must be an object { from, to, color?, route? }`,
+            );
+            continue;
+          }
           const pair = item as {
-            from?: WireEndpointRef;
-            to?: WireEndpointRef;
-            color?: string;
-            route?: WireRouteSpec;
+            from?: unknown;
+            to?: unknown;
+            color?: unknown;
+            route?: unknown;
           };
-          if (!pair.from || !pair.to) continue;
+          const vFrom = validateAndNormalizeWireEndpoint(
+            pair.from,
+            'from',
+            idx,
+            nextComps,
+            snapshot.boardPresent,
+          );
+          const vTo = validateAndNormalizeWireEndpoint(
+            pair.to,
+            'to',
+            idx,
+            nextComps,
+            snapshot.boardPresent,
+          );
+          if (!vFrom.ok) validationErrors.push(vFrom.error);
+          if (!vTo.ok) validationErrors.push(vTo.error);
+          if (vFrom.ok && vTo.ok) {
+            validatedPairs.push({
+              from: vFrom.endpoint,
+              to: vTo.endpoint,
+              color: typeof pair.color === 'string' ? pair.color : undefined,
+              route:
+                pair.route && typeof pair.route === 'object'
+                  ? (pair.route as WireRouteSpec)
+                  : undefined,
+            });
+          }
+        }
+
+        if (validationErrors.length > 0) {
+          return {
+            ok: false,
+            toolName,
+            mutated: false,
+            summary: `Rejected ${validationErrors.length} invalid wire endpoint(s) in set_wiring`,
+            data: { validationErrors },
+            error: validationErrors.slice(0, 5).join(' | '),
+          };
+        }
+
+        for (const pair of validatedPairs) {
           const res = connectAnyWire(nextComps, nextWires, pair.from, pair.to, pair.color);
           nextComps = res.components;
           nextWires = res.extraWires;
           connectedCount++;
-          if (pair.route && typeof pair.route === 'object') {
+          if (pair.route) {
             if (res.createdExtraWireId) {
               nextWireRoutes[makeExtraWireId(res.createdExtraWireId)] = pair.route;
             } else if (pair.from.kind === 'comp' && pair.to.kind === 'esp32') {
@@ -1314,23 +1662,30 @@ async function executeSingleStudioCommand(
         }
       }
 
+      const prunedRoutes = pruneStaleWireRoutes(
+        nextWireRoutes,
+        nextComps,
+        nextWires,
+        snapshot.boardPresent,
+      );
+
       return {
         ok: true,
         toolName,
         mutated: true,
-        summary: `Updated wiring (+${connectedCount} connected, -${disconnectedCount} disconnected, ${Object.keys(nextWireRoutes).length} custom routes, ${nextClips.length} clips)`,
+        summary: `Updated wiring (+${connectedCount} connected, -${disconnectedCount} disconnected, ${Object.keys(prunedRoutes).length} custom routes, ${nextClips.length} clips)`,
         data: {
           connectedCount,
           disconnectedCount,
           extraWireCount: nextWires.length,
-          customRouteCount: Object.keys(nextWireRoutes).length,
+          customRouteCount: Object.keys(prunedRoutes).length,
           clipCount: nextClips.length,
         },
         nextSnapshot: {
           ...snapshot,
           components: nextComps,
           extraWires: nextWires,
-          wireRoutes: nextWireRoutes,
+          wireRoutes: prunedRoutes,
           wireClips: nextClips,
         },
       };
@@ -1358,6 +1713,12 @@ async function executeSingleStudioCommand(
       const strategy = strategyRaw as WireOrganizeStrategy;
       const bundleBy: WireBundleGrouping =
         args.bundleBy === 'side' || args.bundleBy === 'none' ? args.bundleBy : 'power_signal';
+      const cleanInputRoutes = pruneStaleWireRoutes(
+        snapshot.wireRoutes,
+        snapshot.components,
+        snapshot.extraWires,
+        snapshot.boardPresent,
+      );
       const result = organizeCircuitWires({
         strategy,
         wireIds: Array.isArray(args.wireIds) ? args.wireIds.map(String) : undefined,
@@ -1368,10 +1729,18 @@ async function executeSingleStudioCommand(
         boardPresent: snapshot.boardPresent,
         components: snapshot.components,
         extraWires: snapshot.extraWires,
-        wireRoutes: snapshot.wireRoutes,
+        wireRoutes: cleanInputRoutes,
         wireClips: snapshot.wireClips,
         enclosureConfig: snapshot.enclosureConfig,
       });
+
+      const finalWireRoutes = pruneStaleWireRoutes(
+        result.wireRoutes,
+        snapshot.components,
+        snapshot.extraWires,
+        snapshot.boardPresent,
+      );
+      const verbose = args.verbose === true;
 
       return {
         ok: true,
@@ -1387,25 +1756,32 @@ async function executeSingleStudioCommand(
           strategy,
           organizedCount: result.organizedCount,
           physicallySkipped: result.physicallySkipped,
-          report: result.report,
-          wireRoutes: result.wireRoutes,
-          wireClips: result.wireClips,
+          report: summarizeWireFitReport(result.report, verbose, finalWireRoutes, result.wireClips),
+          ...(verbose
+            ? { wireRoutes: finalWireRoutes, wireClips: result.wireClips }
+            : { customRouteCount: Object.keys(finalWireRoutes).length, clipCount: result.wireClips.length }),
         },
         nextSnapshot: {
           ...snapshot,
-          wireRoutes: result.wireRoutes,
+          wireRoutes: finalWireRoutes,
           wireClips: result.wireClips,
         },
       };
     }
 
     case 'inspect_wire_clearance': {
+      const cleanRoutes = pruneStaleWireRoutes(
+        snapshot.wireRoutes,
+        snapshot.components,
+        snapshot.extraWires,
+        snapshot.boardPresent,
+      );
       const resolved = resolveCircuitWirePaths({
         boardPose: snapshot.boardPose,
         boardPresent: snapshot.boardPresent,
         components: snapshot.components,
         extraWires: snapshot.extraWires,
-        wireRoutes: snapshot.wireRoutes,
+        wireRoutes: cleanRoutes,
         wireClips: snapshot.wireClips,
         enclosureConfig: snapshot.enclosureConfig,
       });
@@ -1416,6 +1792,7 @@ async function executeSingleStudioCommand(
         snapshot.boardPresent,
         snapshot.components,
       );
+      const verbose = args.verbose === true;
       return {
         ok: true,
         toolName,
@@ -1423,11 +1800,7 @@ async function executeSingleStudioCommand(
         summary: report.fitsInsideEnclosure
           ? `Wires clear enclosure (+${report.enclosureRoofClearanceMm}mm roof margin, ${report.occludedItems.length} occlusions, ${report.bendRadiusWarnings.length} bend warnings)`
           : `${report.collidingSegments.length} wire-enclosure collision(s) detected — need innerHeight >= ${report.requiredInnerHeightForWiresMm}mm`,
-        data: {
-          ...report,
-          wireRoutes: snapshot.wireRoutes ?? {},
-          wireClips: snapshot.wireClips ?? [],
-        },
+        data: summarizeWireFitReport(report, verbose, cleanRoutes, snapshot.wireClips ?? []),
       };
     }
 
@@ -1438,23 +1811,37 @@ async function executeSingleStudioCommand(
         snapshot.extraWires,
       );
       const wiringAudit = auditCircuitWiring(netlist);
+      const primaryStandaloneMcu = getPrimaryStandaloneMcu(
+        snapshot.boardPresent,
+        snapshot.components,
+      );
+      const boardProfile = getBoardGpioProfile(primaryStandaloneMcu?.type ?? 'esp32_devkit_v1');
       const mna = solveCircuitMna({
+        boardPresent: snapshot.boardPresent,
         components: snapshot.components,
         extraWires: snapshot.extraWires,
         pins: snapshot.simState.pins,
         envInputs: snapshot.envInputs,
+        wireSdaPin: boardProfile.defaultSda,
+        wireSclPin: boardProfile.defaultScl,
       });
       const overlaps = checkLayoutOverlaps(
         snapshot.boardPresent,
         snapshot.boardPose,
         snapshot.components,
       );
+      const cleanRoutes = pruneStaleWireRoutes(
+        snapshot.wireRoutes,
+        snapshot.components,
+        snapshot.extraWires,
+        snapshot.boardPresent,
+      );
       const resolvedWires = resolveCircuitWirePaths({
         boardPose: snapshot.boardPose,
         boardPresent: snapshot.boardPresent,
         components: snapshot.components,
         extraWires: snapshot.extraWires,
-        wireRoutes: snapshot.wireRoutes,
+        wireRoutes: cleanRoutes,
         wireClips: snapshot.wireClips,
         enclosureConfig: snapshot.enclosureConfig,
       });
@@ -1486,13 +1873,19 @@ async function executeSingleStudioCommand(
           overvoltageGpio: mna.overvoltageGpio,
           totalCurrentMa: Number(mna.totalCurrentMa.toFixed(1)),
           faultMessage: mna.faultMessage,
+          i2cDevices: mna.i2cDevices,
           wiringAudit: wiringAudit.map((w) => ({
             severity: w.severity,
             messageEn: w.messageEn,
             messageTh: w.messageTh,
           })),
           overlaps,
-          wireFit,
+          wireFit: summarizeWireFitReport(
+            wireFit,
+            args.verbose === true,
+            cleanRoutes,
+            snapshot.wireClips ?? [],
+          ),
         },
       };
     }
@@ -1554,15 +1947,16 @@ async function executeSingleStudioCommand(
     }
 
     case 'control_simulation': {
-      const action = args.action;
+      const action =
+        args.command ?? args.simAction ?? args.mode ?? args.state ?? args.action;
       if (action !== 'start' && action !== 'stop' && action !== 'reset') {
         return {
           ok: false,
           toolName,
           mutated: false,
-          summary: 'Invalid simulation action',
+          summary: 'Invalid simulation command',
           data: {},
-          error: 'action must be start | stop | reset',
+          error: 'command (or simAction/mode/state) must be "start" | "stop" | "reset"',
         };
       }
       hooks.controlSimulation?.(action);
@@ -1570,8 +1964,8 @@ async function executeSingleStudioCommand(
         ok: true,
         toolName,
         mutated: true,
-        summary: `Simulation action executed: ${action}`,
-        data: { action },
+        summary: `Simulation command executed: ${action}`,
+        data: { command: action, action },
       };
     }
 
@@ -1690,6 +2084,12 @@ async function executeSingleStudioCommand(
         };
       }
 
+      const prunedWireRoutes = pruneStaleWireRoutes(
+        snapshot.wireRoutes,
+        snapshot.components,
+        snapshot.extraWires,
+        snapshot.boardPresent,
+      );
       if (args.autoFit === true) {
         const autoPatch = computeAutoFitEnclosurePatch(
           snapshot.boardPose,
@@ -1698,7 +2098,7 @@ async function executeSingleStudioCommand(
           snapshot.boardPresent,
           {
             extraWires: snapshot.extraWires,
-            wireRoutes: snapshot.wireRoutes,
+            wireRoutes: prunedWireRoutes,
             wireClips: snapshot.wireClips,
           },
         );

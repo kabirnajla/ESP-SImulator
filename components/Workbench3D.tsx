@@ -31,6 +31,7 @@ import {
 } from '@/lib/esp32Model';
 import {
   buildClipGuidedWaypoints,
+  computeWireEnclosureBounds,
   makeExtraWireId,
   makePinMapWireId,
   resolveWireRouteSpec,
@@ -2362,6 +2363,7 @@ export default function Workbench3D({
           customWaypoints: effWps.length > 0 ? effWps : undefined,
           targetMaxY: pw.routeSpec.maxHeightMm,
           minYFloorMm,
+          enclosureBounds: showEnc ? computeWireEnclosureBounds(st.enclosureConfig) : undefined,
         };
 
         const wire = buildJumperWireMesh(
@@ -4169,6 +4171,7 @@ export default function Workbench3D({
                 st.components,
                 st.extraWires,
                 st.lang,
+                st.boardPresent,
               );
             }
           }
@@ -4212,7 +4215,14 @@ export default function Workbench3D({
           if (wh) {
             _tmpVecC.copy(wh.startPos).add(wh.endPos).multiplyScalar(0.5);
             _tmpVecC.y += circuitRoot.position.y + 8;
-            const info = describeWireCallout(eps.from, eps.to, st.components, st.extraWires, st.lang);
+            const info = describeWireCallout(
+              eps.from,
+              eps.to,
+              st.components,
+              st.extraWires,
+              st.lang,
+              st.boardPresent,
+            );
             const key = `wire:${getWireMetaLabel(wireHit.wire)}`;
             const projected = projectCallout(key, _tmpVecC, info, vm.w, vm.h);
             applyCalloutDom(projected);
@@ -4312,7 +4322,13 @@ export default function Workbench3D({
               circuitRoot.position.y + comp.yMm + Math.min(26, effH * 0.85) + 2.6,
               comp.zMm,
             );
-            const info = describeComponentCallout(comp, st.components, st.extraWires, st.lang);
+            const info = describeComponentCallout(
+              comp,
+              st.components,
+              st.extraWires,
+              st.lang,
+              st.boardPresent,
+            );
             const projected = projectCallout(
               `comp:${comp.id}`,
               _tmpVecC,

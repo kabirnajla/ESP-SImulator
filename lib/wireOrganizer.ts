@@ -639,11 +639,13 @@ export function resolveCircuitWirePaths(input: {
             : 1.0
           : 1.4;
 
+    const enclosureBounds = computeWireEnclosureBounds(enclosureConfig);
     const routeOptions: WireRouteBuildOptions = {
       routeMode: pw.routeSpec.mode,
       customWaypoints: effectiveWaypoints.length > 0 ? effectiveWaypoints : undefined,
       targetMaxY: pw.routeSpec.maxHeightMm,
       minYFloorMm,
+      enclosureBounds,
     };
 
     const curve = buildRoutedWireCurve(
@@ -786,10 +788,18 @@ function detectWireOcclusions(
       let crosses = false;
       for (let i = 3; i < pts.length - 3; i++) {
         const pt = pts[i];
-        // Ignore points very close to own plug root on the owning board
+        // Ignore points directly above own plug root / vertical DuPont boot on the owning board
         const owns = z.id === ownerA || z.id === ownerB;
-        if (owns && (pt.distanceTo(w.portStartPos) < 9.5 || pt.distanceTo(w.portEndPos) < 9.5)) {
-          continue;
+        if (owns) {
+          const nearStartStem =
+            z.id === ownerA &&
+            (pt.distanceTo(w.portStartPos) < 9.5 ||
+              Math.hypot(pt.x - w.portStartPos.x, pt.z - w.portStartPos.z) < 3.6);
+          const nearEndStem =
+            z.id === ownerB &&
+            (pt.distanceTo(w.portEndPos) < 9.5 ||
+              Math.hypot(pt.x - w.portEndPos.x, pt.z - w.portEndPos.z) < 3.6);
+          if (nearStartStem || nearEndStem) continue;
         }
         if (
           pt.x >= zMinX &&
@@ -954,9 +964,9 @@ export function evaluateWireEnclosureFit(
       },
     );
 
-    let worstWireIssue: WireCollisionIssue | null = null;
+    let worstWireIssue = null as WireCollisionIssue | null;
     let anyRigidTailCollision = false;
-    let rigidIssue: WireCollisionIssue | null = null;
+    let rigidIssue = null as WireCollisionIssue | null;
     for (const s of inspectPts) {
       const ex = s.pt.x - enclosureConfig.offsetXMm;
       const ez = s.pt.z - enclosureConfig.offsetZMm;
@@ -1110,8 +1120,7 @@ export function evaluateWireEnclosureFit(
     wireCount: wires.length,
     peakWireYmm: Number(peakWireYmm.toFixed(2)),
     enclosureRoofClearanceMm,
-    fitsInsideEnclosure:
-      !hasEnc || !hasTopRoof || collidingSegments.length === 0,
+    fitsInsideEnclosure: !hasEnc || collidingSegments.length === 0,
     requiredInnerHeightForWiresMm: Math.max(16, maxRequiredInnerHeight),
     recommendedInnerHeightMm: Math.max(
       16,
@@ -1134,34 +1143,249 @@ export function evaluateWireEnclosureFit(
   };
 }
 
+export function computeWireEnclosureBounds(
+  enclosureConfig?: EnclosureConfig | null,
+): { minX: number; maxX: number; minZ: number; maxZ: number; maxY?: number } | undefined {
+  if (!enclosureConfig) return undefined;
+  const innerW = Math.max(34, enclosureConfig.innerWidthMm);
+  const innerL = Math.max(50, enclosureConfig.innerLengthMm);
+  const innerH =
+    enclosureConfig.style === 'open_frame'
+      ? Math.min(Math.max(14, enclosureConfig.innerHeightMm), 18)
+      : Math.max(14, enclosureConfig.innerHeightMm);
+  const lipInset = getEnclosureLipInsetMm(enclosureConfig);
+  const baseWallMargin =
+    Math.max(2.6, lipInset + 1.8) + (enclosureConfig.style === 'screw_lid' ? 4.4 : 0);
+  const halfW = innerW / 2;
+  const halfL = innerL / 2;
+  const effMarginX = Math.min(baseWallMargin, Math.max(1.8, halfW - 4));
+  const effMarginZ = Math.min(baseWallMargin, Math.max(1.8, halfL - 4));
+
+  const minX = enclosureConfig.offsetXMm - halfW + effMarginX;
+  const maxX = enclosureConfig.offsetXMm + halfW - effMarginX;
+  const minZ = enclosureConfig.offsetZMm - halfL + effMarginZ;
+  const maxZ = enclosureConfig.offsetZMm + halfL - effMarginZ;
+
+  const hasTopRoof =
+    enclosureConfig.style !== 'open_frame' && enclosureConfig.lidStyle !== 'none';
+  let maxY: number | undefined;
+  if (hasTopRoof) {
+    const standoff = enclosureConfig.includePcbStandoffs
+      ? enclosureConfig.standoffHeightMm
+      : 0.5;
+    const hasLip =
+      enclosureConfig.style !== 'screw_lid' && enclosureConfig.style !== 'sloped_console';
+    const lipH = hasLip ? Math.max(1.0, enclosureConfig.lipHeightMm) : 0;
+    const drop =
+      enclosureConfig.style === 'sloped_console'
+        ? Math.max(0, Math.min(enclosureConfig.slopeDropMm, Math.max(0, innerH - 10)))
+        : 0;
+    maxY = Math.max(4.0, innerH - standoff - lipH - drop * 0.5 - 1.5);
+  }
+
+  return { minX, maxX, minZ, maxZ, maxY };
+}
+
 function clampPointInsideBounds(
   xMm: number,
   zMm: number,
   enclosureConfig?: EnclosureConfig | null,
-): { xMm: number; zMm: number } {
-  if (!enclosureConfig) return { xMm, zMm };
-  const margin =
-    Math.max(2.6, getEnclosureLipInsetMm(enclosureConfig) + 2.2) +
-    (enclosureConfig.style === 'screw_lid' ? 4.2 : 0);
-  const minX = enclosureConfig.offsetXMm - enclosureConfig.innerWidthMm / 2 + margin;
-  const maxX = enclosureConfig.offsetXMm + enclosureConfig.innerWidthMm / 2 - margin;
-  const minZ = enclosureConfig.offsetZMm - enclosureConfig.innerLengthMm / 2 + margin;
-  const maxZ = enclosureConfig.offsetZMm + enclosureConfig.innerLengthMm / 2 - margin;
-  return {
-    xMm: minX < maxX ? Math.max(minX, Math.min(maxX, xMm)) : xMm,
-    zMm: minZ < maxZ ? Math.max(minZ, Math.min(maxZ, zMm)) : zMm,
-  };
+): { xMm: number; zMm: number; clamped: boolean } {
+  if (!enclosureConfig) return { xMm, zMm, clamped: false };
+  const bounds = computeWireEnclosureBounds(enclosureConfig);
+  if (!bounds) return { xMm, zMm, clamped: false };
+
+  let nx =
+    bounds.minX < bounds.maxX
+      ? Math.max(bounds.minX, Math.min(bounds.maxX, xMm))
+      : enclosureConfig.offsetXMm;
+  let nz =
+    bounds.minZ < bounds.maxZ
+      ? Math.max(bounds.minZ, Math.min(bounds.maxZ, zMm))
+      : enclosureConfig.offsetZMm;
+  let clamped = Math.abs(nx - xMm) > 0.05 || Math.abs(nz - zMm) > 0.05;
+
+  const innerW = Math.max(34, enclosureConfig.innerWidthMm);
+  const innerL = Math.max(50, enclosureConfig.innerLengthMm);
+  const { innerCornerR, innerChamferInset } = computeEnclosureCornerRadius(enclosureConfig);
+
+  // Push away from corner M3 screw bosses when screw_lid is active
+  if (enclosureConfig.style === 'screw_lid') {
+    const boss = computeScrewBossCenter(
+      innerW,
+      innerL,
+      innerCornerR,
+      innerChamferInset,
+      enclosureConfig.shapeProfile,
+      3.2,
+    );
+    const ex = nx - enclosureConfig.offsetXMm;
+    const ez = nz - enclosureConfig.offsetZMm;
+    const bx = Math.sign(ex || 1) * boss.bossCenterX;
+    const bz = Math.sign(ez || 1) * boss.bossCenterZ;
+    const dist = Math.hypot(ex - bx, ez - bz);
+    const minClear = 3.2 + WIRE_RADIUS_MM + 1.4;
+    if (dist < minClear) {
+      // Push inward toward enclosure center
+      const toCenterX = -ex;
+      const toCenterZ = -ez;
+      const len = Math.hypot(toCenterX, toCenterZ) || 1;
+      const push = minClear - dist + 0.6;
+      nx += (toCenterX / len) * push;
+      nz += (toCenterZ / len) * push;
+      clamped = true;
+    }
+  }
+
+  // Pull inward if rounded/chamfered corner cuts into waypoint
+  for (let iter = 0; iter < 6; iter++) {
+    const ex = nx - enclosureConfig.offsetXMm;
+    const ez = nz - enclosureConfig.offsetZMm;
+    const inside = isPointInsideInnerProfile(
+      ex,
+      ez,
+      innerW,
+      innerL,
+      innerCornerR,
+      enclosureConfig.shapeProfile,
+      enclosureConfig.style,
+      WIRE_RADIUS_MM + 1.4,
+      innerChamferInset,
+    );
+    if (inside) break;
+    nx = enclosureConfig.offsetXMm + ex * 0.92;
+    nz = enclosureConfig.offsetZMm + ez * 0.92;
+    clamped = true;
+  }
+
+  return { xMm: nx, zMm: nz, clamped };
 }
 
-function buildPerimeterDetourWaypoints(
+function segmentIntersectsRect2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  let t0 = 0;
+  let t1 = 1;
+  const checks: Array<[number, number]> = [
+    [-dx, ax - minX],
+    [dx, maxX - ax],
+    [-dz, az - minZ],
+    [dz, maxZ - az],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-6) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+type PerimeterSideKey = 'N' | 'S' | 'W' | 'E' | 'NW' | 'NE' | 'SW' | 'SE';
+
+function scorePerimeterCandidate(
+  p0: THREE.Vector3,
+  p3: THREE.Vector3,
+  pts: Array<{ xMm: number; zMm: number; clamped: boolean }>,
+  zones: KeepoutZone[],
+  ownerA: string,
+  ownerB: string,
+): number {
+  const chain: Array<{ x: number; z: number }> = [
+    { x: p0.x, z: p0.z },
+    ...pts.map((p) => ({ x: p.xMm, z: p.zMm })),
+    { x: p3.x, z: p3.z },
+  ];
+  let score = 0;
+  for (let i = 0; i < chain.length - 1; i++) {
+    const a = chain[i];
+    const b = chain[i + 1];
+    const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+    score += segLen;
+    if (segLen < 0.5) continue;
+
+    // Slight trim on first/last segment near own pin so exiting an owned board doesn't get penalized
+    const isFirst = i === 0;
+    const isLast = i === chain.length - 2;
+    for (const z of zones) {
+      const isOwner = z.id === ownerA || z.id === ownerB;
+      if (z.occlusionType === 'display') {
+        // Never cross an OLED/LCD display face (even if owned, leave strictly from its pin edge!)
+        const pad = isOwner ? -1.4 : 2.2;
+        const zMinX = z.minX - pad;
+        const zMaxX = z.maxX + pad;
+        const zMinZ = z.minZ - pad;
+        const zMaxZ = z.maxZ + pad;
+        if (zMinX < zMaxX && zMinZ < zMaxZ) {
+          const trimFrac = Math.min(0.18, 2.5 / Math.max(segLen, 1));
+          const ax = isFirst && z.id === ownerA ? a.x + (b.x - a.x) * trimFrac : a.x;
+          const az = isFirst && z.id === ownerA ? a.z + (b.z - a.z) * trimFrac : a.z;
+          const bx = isLast && z.id === ownerB ? b.x - (b.x - a.x) * trimFrac : b.x;
+          const bz = isLast && z.id === ownerB ? b.z - (b.z - a.z) * trimFrac : b.z;
+          if (segmentIntersectsRect2D(ax, az, bx, bz, zMinX, zMaxX, zMinZ, zMaxZ)) {
+            score += 920;
+          }
+        }
+        // Extra preference: approach an owned display from the side its pin sits on (prevents spline overshoot over glass)
+        if (isOwner) {
+          const zMidZ = (z.minZ + z.maxZ) * 0.5;
+          if (isFirst && z.id === ownerA) {
+            const pinIsNorth = a.z < zMidZ;
+            const goingWrongSide = pinIsNorth ? b.z > a.z + 1.2 : b.z < a.z - 1.2;
+            if (goingWrongSide) score += 750;
+          }
+          if (isLast && z.id === ownerB) {
+            const pinIsNorth = b.z < zMidZ;
+            const comingWrongSide = pinIsNorth ? a.z > b.z + 1.2 : a.z < b.z - 1.2;
+            if (comingWrongSide) score += 750;
+          }
+        }
+        continue;
+      }
+
+      if (isOwner && (isFirst || isLast)) continue;
+      const inset = isOwner ? 2.2 : 0.6;
+      const zMinX = z.minX + inset;
+      const zMaxX = z.maxX - inset;
+      const zMinZ = z.minZ + inset;
+      const zMaxZ = z.maxZ - inset;
+      if (zMinX >= zMaxX || zMinZ >= zMaxZ) continue;
+      if (segmentIntersectsRect2D(a.x, a.z, b.x, b.z, zMinX, zMaxX, zMinZ, zMaxZ)) {
+        score += z.occlusionType === 'mcu' ? 340 : 210;
+      }
+    }
+  }
+  for (const p of pts) {
+    if (p.clamped) score += 28;
+  }
+  return score;
+}
+
+function chooseBestPerimeterSide(
   p0: THREE.Vector3,
   p3: THREE.Vector3,
   zones: KeepoutZone[],
-  laneY: number,
-  laneOffset: number,
+  ownerA: string,
+  ownerB: string,
   enclosureConfig?: EnclosureConfig | null,
-): WireWaypoint[] {
-  // Compute outer keepout hull across all hardware
+): PerimeterSideKey {
   let envMinX = Math.min(p0.x, p3.x);
   let envMaxX = Math.max(p0.x, p3.x);
   let envMinZ = Math.min(p0.z, p3.z);
@@ -1173,68 +1397,268 @@ function buildPerimeterDetourWaypoints(
     if (z.maxZ > envMaxZ) envMaxZ = z.maxZ;
   }
 
-  const outerPad = 7.0 + laneOffset * 1.95;
+  const probePad = 4.6;
+  const northZ = envMinZ - probePad;
+  const southZ = envMaxZ + probePad;
+  const westX = envMinX - probePad;
+  const eastX = envMaxX + probePad;
+
+  const candidates: Array<{ side: PerimeterSideKey; pts: Array<{ xMm: number; zMm: number; clamped: boolean }> }> = [
+    { side: 'N', pts: [clampPointInsideBounds(p0.x, northZ, enclosureConfig), clampPointInsideBounds(p3.x, northZ, enclosureConfig)] },
+    { side: 'S', pts: [clampPointInsideBounds(p0.x, southZ, enclosureConfig), clampPointInsideBounds(p3.x, southZ, enclosureConfig)] },
+    { side: 'W', pts: [clampPointInsideBounds(westX, p0.z, enclosureConfig), clampPointInsideBounds(westX, p3.z, enclosureConfig)] },
+    { side: 'E', pts: [clampPointInsideBounds(eastX, p0.z, enclosureConfig), clampPointInsideBounds(eastX, p3.z, enclosureConfig)] },
+    {
+      side: 'NW',
+      pts: [
+        clampPointInsideBounds(p0.x, northZ, enclosureConfig),
+        clampPointInsideBounds(westX, northZ, enclosureConfig),
+        clampPointInsideBounds(westX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'NW',
+      pts: [
+        clampPointInsideBounds(westX, p0.z, enclosureConfig),
+        clampPointInsideBounds(westX, northZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, northZ, enclosureConfig),
+      ],
+    },
+    {
+      side: 'NE',
+      pts: [
+        clampPointInsideBounds(p0.x, northZ, enclosureConfig),
+        clampPointInsideBounds(eastX, northZ, enclosureConfig),
+        clampPointInsideBounds(eastX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'NE',
+      pts: [
+        clampPointInsideBounds(eastX, p0.z, enclosureConfig),
+        clampPointInsideBounds(eastX, northZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, northZ, enclosureConfig),
+      ],
+    },
+    {
+      side: 'SW',
+      pts: [
+        clampPointInsideBounds(p0.x, southZ, enclosureConfig),
+        clampPointInsideBounds(westX, southZ, enclosureConfig),
+        clampPointInsideBounds(westX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'SW',
+      pts: [
+        clampPointInsideBounds(westX, p0.z, enclosureConfig),
+        clampPointInsideBounds(westX, southZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, southZ, enclosureConfig),
+      ],
+    },
+    {
+      side: 'SE',
+      pts: [
+        clampPointInsideBounds(p0.x, southZ, enclosureConfig),
+        clampPointInsideBounds(eastX, southZ, enclosureConfig),
+        clampPointInsideBounds(eastX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'SE',
+      pts: [
+        clampPointInsideBounds(eastX, p0.z, enclosureConfig),
+        clampPointInsideBounds(eastX, southZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, southZ, enclosureConfig),
+      ],
+    },
+  ];
+
+  let bestSide: PerimeterSideKey = 'N';
+  let bestScore = Infinity;
+  for (const c of candidates) {
+    const sc = scorePerimeterCandidate(p0, p3, c.pts, zones, ownerA, ownerB);
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestSide = c.side;
+    }
+  }
+  return bestSide;
+}
+
+function buildPerimeterDetourWaypoints(
+  p0: THREE.Vector3,
+  p3: THREE.Vector3,
+  zones: KeepoutZone[],
+  ownerA: string,
+  ownerB: string,
+  laneY: number,
+  colIdx: number,
+  preferredSide: PerimeterSideKey | null,
+  enclosureConfig?: EnclosureConfig | null,
+): WireWaypoint[] {
+  // Compute tight outer keepout hull across all hardware so wires hug boards neatly & save space
+  let envMinX = Math.min(p0.x, p3.x);
+  let envMaxX = Math.max(p0.x, p3.x);
+  let envMinZ = Math.min(p0.z, p3.z);
+  let envMaxZ = Math.max(p0.z, p3.z);
+  for (const z of zones) {
+    if (z.minX < envMinX) envMinX = z.minX;
+    if (z.maxX > envMaxX) envMaxX = z.maxX;
+    if (z.minZ < envMinZ) envMinZ = z.minZ;
+    if (z.maxZ > envMaxZ) envMaxZ = z.maxZ;
+  }
+
+  // Tight space-saving 2D ribbon pitch: 3.5mm base offset from board edges + 2.25mm per parallel lane
+  const outerPad = 3.5 + colIdx * 2.25;
   const northZ = envMinZ - outerPad;
   const southZ = envMaxZ + outerPad;
   const westX = envMinX - outerPad;
   const eastX = envMaxX + outerPad;
 
-  // Evaluate 4 candidate 2-point / 3-point perimeter channels & pick shortest that keeps bend radius >= 5mm
-  const candidates: Array<{ score: number; pts: Array<{ xMm: number; zMm: number }> }> = [];
+  const allCandidates: Array<{
+    side: PerimeterSideKey;
+    pts: Array<{ xMm: number; zMm: number; clamped: boolean }>;
+  }> = [
+    {
+      side: 'N',
+      pts: [
+        clampPointInsideBounds(p0.x, northZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, northZ, enclosureConfig),
+      ],
+    },
+    {
+      side: 'S',
+      pts: [
+        clampPointInsideBounds(p0.x, southZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, southZ, enclosureConfig),
+      ],
+    },
+    {
+      side: 'W',
+      pts: [
+        clampPointInsideBounds(westX, p0.z, enclosureConfig),
+        clampPointInsideBounds(westX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'E',
+      pts: [
+        clampPointInsideBounds(eastX, p0.z, enclosureConfig),
+        clampPointInsideBounds(eastX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'NW',
+      pts: [
+        clampPointInsideBounds(p0.x, northZ, enclosureConfig),
+        clampPointInsideBounds(westX, northZ, enclosureConfig),
+        clampPointInsideBounds(westX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'NW',
+      pts: [
+        clampPointInsideBounds(westX, p0.z, enclosureConfig),
+        clampPointInsideBounds(westX, northZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, northZ, enclosureConfig),
+      ],
+    },
+    {
+      side: 'NE',
+      pts: [
+        clampPointInsideBounds(p0.x, northZ, enclosureConfig),
+        clampPointInsideBounds(eastX, northZ, enclosureConfig),
+        clampPointInsideBounds(eastX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'NE',
+      pts: [
+        clampPointInsideBounds(eastX, p0.z, enclosureConfig),
+        clampPointInsideBounds(eastX, northZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, northZ, enclosureConfig),
+      ],
+    },
+    {
+      side: 'SW',
+      pts: [
+        clampPointInsideBounds(p0.x, southZ, enclosureConfig),
+        clampPointInsideBounds(westX, southZ, enclosureConfig),
+        clampPointInsideBounds(westX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'SW',
+      pts: [
+        clampPointInsideBounds(westX, p0.z, enclosureConfig),
+        clampPointInsideBounds(westX, southZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, southZ, enclosureConfig),
+      ],
+    },
+    {
+      side: 'SE',
+      pts: [
+        clampPointInsideBounds(p0.x, southZ, enclosureConfig),
+        clampPointInsideBounds(eastX, southZ, enclosureConfig),
+        clampPointInsideBounds(eastX, p3.z, enclosureConfig),
+      ],
+    },
+    {
+      side: 'SE',
+      pts: [
+        clampPointInsideBounds(eastX, p0.z, enclosureConfig),
+        clampPointInsideBounds(eastX, southZ, enclosureConfig),
+        clampPointInsideBounds(p3.x, southZ, enclosureConfig),
+      ],
+    },
+  ];
 
-  // 1. North gutter
-  {
-    const a = clampPointInsideBounds(p0.x, northZ, enclosureConfig);
-    const b = clampPointInsideBounds(p3.x, northZ, enclosureConfig);
-    const len =
-      Math.hypot(a.xMm - p0.x, a.zMm - p0.z) +
-      Math.hypot(b.xMm - a.xMm, b.zMm - a.zMm) +
-      Math.hypot(p3.x - b.xMm, p3.z - b.zMm);
-    candidates.push({ score: len, pts: [a, b] });
-  }
-  // 2. South gutter
-  {
-    const a = clampPointInsideBounds(p0.x, southZ, enclosureConfig);
-    const b = clampPointInsideBounds(p3.x, southZ, enclosureConfig);
-    const len =
-      Math.hypot(a.xMm - p0.x, a.zMm - p0.z) +
-      Math.hypot(b.xMm - a.xMm, b.zMm - a.zMm) +
-      Math.hypot(p3.x - b.xMm, p3.z - b.zMm);
-    candidates.push({ score: len, pts: [a, b] });
-  }
-  // 3. West gutter
-  {
-    const a = clampPointInsideBounds(westX, p0.z, enclosureConfig);
-    const b = clampPointInsideBounds(westX, p3.z, enclosureConfig);
-    const len =
-      Math.hypot(a.xMm - p0.x, a.zMm - p0.z) +
-      Math.hypot(b.xMm - a.xMm, b.zMm - a.zMm) +
-      Math.hypot(p3.x - b.xMm, p3.z - b.zMm);
-    candidates.push({ score: len, pts: [a, b] });
-  }
-  // 4. East gutter
-  {
-    const a = clampPointInsideBounds(eastX, p0.z, enclosureConfig);
-    const b = clampPointInsideBounds(eastX, p3.z, enclosureConfig);
-    const len =
-      Math.hypot(a.xMm - p0.x, a.zMm - p0.z) +
-      Math.hypot(b.xMm - a.xMm, b.zMm - a.zMm) +
-      Math.hypot(p3.x - b.xMm, p3.z - b.zMm);
-    candidates.push({ score: len, pts: [a, b] });
-  }
+  const pool = preferredSide
+    ? allCandidates.filter((c) => c.side === preferredSide)
+    : allCandidates;
+  const scored = pool.map((c) => ({
+    score: scorePerimeterCandidate(p0, p3, c.pts, zones, ownerA, ownerB),
+    pts: c.pts,
+  }));
+  scored.sort((a, b) => a.score - b.score);
 
-  candidates.sort((a, b) => a.score - b.score);
-  const chosen = candidates[0].pts;
+  const encBounds = computeWireEnclosureBounds(enclosureConfig);
+  const safeY =
+    encBounds?.maxY !== undefined
+      ? Math.max(2.0, Math.min(laneY, encBounds.maxY - 0.6))
+      : Math.max(2.0, laneY);
+
+  const chosen = scored[0].pts;
   const deduped: WireWaypoint[] = [];
   for (const pt of chosen) {
     if (
       deduped.length === 0 ||
-      Math.hypot(pt.xMm - deduped[deduped.length - 1].xMm, pt.zMm - deduped[deduped.length - 1].zMm) >= 5.5
+      Math.hypot(pt.xMm - deduped[deduped.length - 1].xMm, pt.zMm - deduped[deduped.length - 1].zMm) >= 4.2
     ) {
       deduped.push({
         xMm: Number(pt.xMm.toFixed(2)),
-        yMm: Number(laneY.toFixed(2)),
+        yMm: Number(safeY.toFixed(2)),
         zMm: Number(pt.zMm.toFixed(2)),
+      });
+    }
+  }
+  // Insert a mid-gutter anchor on long straight runs (> 26mm) so Catmull-Rom stays flat & razor-straight
+  if (deduped.length === 2) {
+    const runLen = Math.hypot(
+      deduped[1].xMm - deduped[0].xMm,
+      deduped[1].zMm - deduped[0].zMm,
+    );
+    if (runLen > 26) {
+      const mid = clampPointInsideBounds(
+        (deduped[0].xMm + deduped[1].xMm) * 0.5,
+        (deduped[0].zMm + deduped[1].zMm) * 0.5,
+        enclosureConfig,
+      );
+      deduped.splice(1, 0, {
+        xMm: Number(mid.xMm.toFixed(2)),
+        yMm: Number(safeY.toFixed(2)),
+        zMm: Number(mid.zMm.toFixed(2)),
       });
     }
   }
@@ -1243,7 +1667,8 @@ function buildPerimeterDetourWaypoints(
 
 /**
  * Organizes wires using one of five engineering dressing strategies while honestly
- * respecting physical constraints (standoff gap, bend radius, rigid DuPont headers).
+ * respecting physical constraints (standoff gap, bend radius, rigid DuPont headers,
+ * non-overlapping 2D ribbon lanes, and enclosure walls/roof/screw bosses).
  */
 export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresResult {
   const {
@@ -1260,7 +1685,7 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
   } = input;
 
   const baseRoutes: Record<string, WireRouteSpec> = { ...(input.wireRoutes ?? {}) };
-  let nextClips: WireClipAnchor[] = [...(input.wireClips ?? [])];
+  const nextClips: WireClipAnchor[] = [...(input.wireClips ?? [])];
   const zones = computeKeepoutZones(boardPose, boardPresent, components);
 
   const preResolved = resolveCircuitWirePaths({
@@ -1324,7 +1749,6 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
       ? Math.max(0, boardPose.yMm ?? 0)
       : 0;
 
-  // Deterministic ordering by bundle group then pin height
   const getBundleKey = (w: ResolvedWireInstance): string => {
     if (bundleBy === 'none') return 'default';
     if (bundleBy === 'side') {
@@ -1336,19 +1760,70 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
     return 'signal_bus';
   };
 
-  const gutterLaneByGroup = new Map<string, number>();
+  const bundleRank = (key: string): number =>
+    key === 'power_pos' ? 0 : key === 'ground_bus' ? 1 : key === 'north_bus' ? 0 : 2;
 
-  for (let idx = 0; idx < preResolved.wires.length; idx++) {
-    const w = preResolved.wires[idx];
+  // Determine how many horizontal parallel columns fit cleanly in the perimeter gutter
+  const encBounds = computeWireEnclosureBounds(enclosureConfig);
+  let ribbonCols = 4;
+  if (encBounds && zones.length > 0) {
+    let hwMinX = Infinity;
+    let hwMaxX = -Infinity;
+    let hwMinZ = Infinity;
+    let hwMaxZ = -Infinity;
+    for (const z of zones) {
+      if (z.minX < hwMinX) hwMinX = z.minX;
+      if (z.maxX > hwMaxX) hwMaxX = z.maxX;
+      if (z.minZ < hwMinZ) hwMinZ = z.minZ;
+      if (z.maxZ > hwMaxZ) hwMaxZ = z.maxZ;
+    }
+    const minCorridor = Math.max(
+      2.2,
+      Math.min(
+        hwMinX - encBounds.minX,
+        encBounds.maxX - hwMaxX,
+        hwMinZ - encBounds.minZ,
+        encBounds.maxZ - hwMaxZ,
+      ),
+    );
+    ribbonCols = Math.max(2, Math.min(4, Math.floor((minCorridor - 2.0) / 2.15) + 1));
+  }
+
+  // Sort wires deterministically by bundle group then endpoint position so parallel ribbon runs never braid
+  const orderedWires = [...preResolved.wires].sort((a, b) => {
+    const ba = bundleRank(getBundleKey(a));
+    const bb = bundleRank(getBundleKey(b));
+    if (ba !== bb) return ba - bb;
+    const da = a.portStartPos.x + a.portEndPos.x + (a.portStartPos.z + a.portEndPos.z) * 0.5;
+    const db = b.portStartPos.x + b.portEndPos.x + (b.portStartPos.z + b.portEndPos.z) * 0.5;
+    return da - db;
+  });
+
+  // Per-corridor monotonic slot counter: guarantees every wire in a gutter gets a UNIQUE (col, tier) slot!
+  const corridorSlotMap = new Map<string, number>();
+  const allocCorridorSlot = (side: PerimeterSideKey): { col: number; tier: number } => {
+    const key = side.length === 2 ? side[0] : side;
+    const slot = corridorSlotMap.get(key) ?? 0;
+    corridorSlotMap.set(key, slot + 1);
+    return {
+      col: slot % ribbonCols,
+      tier: Math.floor(slot / ribbonCols),
+    };
+  };
+
+  let underPcbSlot = 0;
+
+  for (let idx = 0; idx < orderedWires.length; idx++) {
+    const w = orderedWires[idx];
     if (targetIdSet && !targetIdSet.has(w.wireId)) continue;
     if (preserveCustom && w.routeSpec.mode === 'custom') continue;
     if (strategy === 'clear_displays' && !occludingWireIds.has(w.wireId)) continue;
 
     const p0Tail = w.portStartPos.clone().addScaledVector(w.startNormal, w.startTailMm);
     const p3Tail = w.portEndPos.clone().addScaledVector(w.endNormal, w.endTailMm);
+    const ownerA = getEndpointOwnerZoneId(w.from);
+    const ownerB = getEndpointOwnerZoneId(w.to);
     const bundleGroup = getBundleKey(w);
-    const groupSlot = gutterLaneByGroup.get(bundleGroup) ?? 0;
-    gutterLaneByGroup.set(bundleGroup, groupSlot + 1);
 
     if (strategy === 'under_pcb') {
       if (underPcbStandoffGap < 4.0) {
@@ -1358,12 +1833,18 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
           reasonEn: `Under-PCB cavity is only ${underPcbStandoffGap.toFixed(1)}mm (< 4.0mm needed); routed around perimeter instead`,
           reasonTh: `ช่องว่างใต้ PCB สูงเพียง ${underPcbStandoffGap.toFixed(1)} มม. (< 4.0 มม. ที่ต้องการ) จึงเดินอ้อมขอบแทน`,
         });
+        const side = chooseBestPerimeterSide(p0Tail, p3Tail, zones, ownerA, ownerB, enclosureConfig);
+        const { col, tier } = allocCorridorSlot(side);
+        const laneY = 2.2 + tier * 2.15;
         const waypoints = buildPerimeterDetourWaypoints(
           p0Tail,
           p3Tail,
           zones,
-          2.6 + (groupSlot % 3) * 1.9,
-          groupSlot % 4,
+          ownerA,
+          ownerB,
+          laneY,
+          col,
+          side,
           enclosureConfig,
         );
         baseRoutes[w.wireId] = {
@@ -1380,19 +1861,30 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
         : Math.max(1.4, (boardPose.yMm ?? 0) * 0.45);
       const midA = p0Tail.clone().lerp(p3Tail, 0.25);
       const midB = p0Tail.clone().lerp(p3Tail, 0.75);
-      const laneShift = ((groupSlot % 5) - 2) * 1.9;
+      const laneShift = (underPcbSlot - 2) * 2.15;
+      underPcbSlot++;
+      const aClamped = clampPointInsideBounds(
+        midA.x + laneShift * 0.4,
+        midA.z + laneShift * 0.4,
+        enclosureConfig,
+      );
+      const bClamped = clampPointInsideBounds(
+        midB.x + laneShift * 0.4,
+        midB.z + laneShift * 0.4,
+        enclosureConfig,
+      );
       baseRoutes[w.wireId] = {
         mode: 'under_pcb',
         waypoints: [
           {
-            xMm: Number((midA.x + laneShift * 0.4).toFixed(2)),
+            xMm: Number(aClamped.xMm.toFixed(2)),
             yMm: Number(underY.toFixed(2)),
-            zMm: Number((midA.z + laneShift * 0.4).toFixed(2)),
+            zMm: Number(aClamped.zMm.toFixed(2)),
           },
           {
-            xMm: Number((midB.x + laneShift * 0.4).toFixed(2)),
+            xMm: Number(bClamped.xMm.toFixed(2)),
             yMm: Number(underY.toFixed(2)),
-            zMm: Number((midB.z + laneShift * 0.4).toFixed(2)),
+            zMm: Number(bClamped.zMm.toFixed(2)),
           },
         ],
         bundleGroup,
@@ -1402,13 +1894,69 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
     }
 
     if (strategy === 'perimeter_bus' || strategy === 'clear_displays') {
-      const laneY = 2.6 + (groupSlot % 3) * 1.95;
+      const distXZ = Math.hypot(p3Tail.x - p0Tail.x, p3Tail.z - p0Tail.z);
+      const crossesAnyZone =
+        occludingWireIds.has(w.wireId) ||
+        zones.some((z) => {
+          const isOwner = z.id === ownerA || z.id === ownerB;
+          if (z.occlusionType === 'display') {
+            const pad = isOwner ? -1.4 : 2.0;
+            const zMinX = z.minX - pad;
+            const zMaxX = z.maxX + pad;
+            const zMinZ = z.minZ - pad;
+            const zMaxZ = z.maxZ + pad;
+            if (zMinX >= zMaxX || zMinZ >= zMaxZ) return false;
+            const trimFrac = Math.min(0.18, 2.5 / Math.max(distXZ, 1));
+            const ax = z.id === ownerA ? p0Tail.x + (p3Tail.x - p0Tail.x) * trimFrac : p0Tail.x;
+            const az = z.id === ownerA ? p0Tail.z + (p3Tail.z - p0Tail.z) * trimFrac : p0Tail.z;
+            const bx = z.id === ownerB ? p3Tail.x - (p3Tail.x - p0Tail.x) * trimFrac : p3Tail.x;
+            const bz = z.id === ownerB ? p3Tail.z - (p3Tail.z - p0Tail.z) * trimFrac : p3Tail.z;
+            return segmentIntersectsRect2D(ax, az, bx, bz, zMinX, zMaxX, zMinZ, zMaxZ);
+          }
+          if (isOwner) return false;
+          return segmentIntersectsRect2D(
+            p0Tail.x,
+            p0Tail.z,
+            p3Tail.x,
+            p3Tail.z,
+            z.minX - 0.8,
+            z.maxX + 0.8,
+            z.minZ - 0.8,
+            z.maxZ + 0.8,
+          );
+        });
+
+      // Short, unobstructed adjacent links (e.g. Transistor -> Fan, ESP32 -> adjacent Button) stay tight & direct
+      // instead of swinging around the far perimeter of the whole circuit, with staggered heights so parallel links never collide!
+      if (strategy === 'perimeter_bus' && distXZ <= 36 && !crossesAnyZone) {
+        const localSlot = corridorSlotMap.get('LOCAL') ?? 0;
+        corridorSlotMap.set('LOCAL', localSlot + 1);
+        const maxEnvelopeCeiling = encBounds?.maxY ?? 22.0;
+        const lowTargetY = Math.min(
+          maxEnvelopeCeiling,
+          Math.max(4.8, Math.max(p0Tail.y, p3Tail.y) + 1.4 + (localSlot % 4) * 2.15),
+        );
+        baseRoutes[w.wireId] = {
+          mode: 'low_profile',
+          maxHeightMm: Number(lowTargetY.toFixed(1)),
+          bundleGroup,
+        };
+        organizedCount++;
+        continue;
+      }
+
+      const side = chooseBestPerimeterSide(p0Tail, p3Tail, zones, ownerA, ownerB, enclosureConfig);
+      const { col, tier } = allocCorridorSlot(side);
+      const laneY = 2.4 + tier * 2.25;
       const waypoints = buildPerimeterDetourWaypoints(
         p0Tail,
         p3Tail,
         zones,
+        ownerA,
+        ownerB,
         laneY,
-        groupSlot % 4,
+        col,
+        side,
         enclosureConfig,
       );
       baseRoutes[w.wireId] = {
@@ -1421,32 +1969,40 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
     }
 
     if (strategy === 'low_profile') {
-      const maxEnvelopeCeiling = enclosureConfig
-        ? Math.max(
-            4.5,
-            enclosureConfig.innerHeightMm -
-              (enclosureConfig.includePcbStandoffs ? enclosureConfig.standoffHeightMm : 0.5) -
-              (enclosureConfig.style !== 'open_frame' &&
-              enclosureConfig.style !== 'screw_lid' &&
-              enclosureConfig.style !== 'sloped_console'
-                ? enclosureConfig.lipHeightMm
-                : 0) -
-              2.2,
-          )
-        : 16.5;
+      const maxEnvelopeCeiling = encBounds?.maxY ?? 16.5;
       const lowTargetY = Math.min(
         maxEnvelopeCeiling,
-        Math.max(4.5, Math.max(p0Tail.y, p3Tail.y) + 1.8),
+        Math.max(4.2, Math.max(p0Tail.y, p3Tail.y) + 1.6),
       );
-      // If straight line hits tall keepout or display, push around laterally at floor level rather than arching high
-      if (occludingWireIds.has(w.wireId) || w.stats.peakYmm > maxEnvelopeCeiling) {
-        const laneY = Math.min(lowTargetY, 3.2 + (groupSlot % 3) * 1.9);
+      const side = chooseBestPerimeterSide(p0Tail, p3Tail, zones, ownerA, ownerB, enclosureConfig);
+      const { col, tier } = allocCorridorSlot(side);
+      const directCrossesObstacle =
+        occludingWireIds.has(w.wireId) ||
+        w.stats.peakYmm > maxEnvelopeCeiling ||
+        zones.some((z) => {
+          if (z.id === ownerA || z.id === ownerB) return false;
+          return segmentIntersectsRect2D(
+            p0Tail.x,
+            p0Tail.z,
+            p3Tail.x,
+            p3Tail.z,
+            z.minX,
+            z.maxX,
+            z.minZ,
+            z.maxZ,
+          );
+        });
+      if (directCrossesObstacle) {
+        const laneY = Math.min(lowTargetY, 2.2 + tier * 2.15);
         const waypoints = buildPerimeterDetourWaypoints(
           p0Tail,
           p3Tail,
           zones,
+          ownerA,
+          ownerB,
           laneY,
-          groupSlot % 3,
+          col,
+          side,
           enclosureConfig,
         );
         baseRoutes[w.wireId] = {
@@ -1479,8 +2035,8 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
       if (z.maxZ > maxZ) maxZ = z.maxZ;
     }
     const cx = (minX + maxX) / 2;
-    const north = clampPointInsideBounds(cx, minZ - 7.5, enclosureConfig);
-    const south = clampPointInsideBounds(cx, maxZ + 7.5, enclosureConfig);
+    const north = clampPointInsideBounds(cx, minZ - 6.0, enclosureConfig);
+    const south = clampPointInsideBounds(cx, maxZ + 6.0, enclosureConfig);
     const candidates: WireClipAnchor[] = [
       { id: 'clip_auto_n', xMm: Math.round(north.xMm), yMm: 0, zMm: Math.round(north.zMm), rotationDeg: 90, widthMm: 9 },
       { id: 'clip_auto_s', xMm: Math.round(south.xMm), yMm: 0, zMm: Math.round(south.zMm), rotationDeg: 90, widthMm: 9 },

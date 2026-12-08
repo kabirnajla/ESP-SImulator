@@ -407,3 +407,262 @@ test('evaluateWireEnclosureFit detects rigid DuPont plug roof collisions, sharp 
   );
 });
 
+import {
+  describeComponentCallout,
+  describeComponentPinCallout,
+  describeWireCallout,
+} from './hardwareSnippets';
+import type { WireConnection } from './types';
+
+test('Hover callouts accurately report connected targets on standalone MCU extraWires (never false "ยังไม่ต่อสาย")', () => {
+  const components: PlacedComponent[] = [
+    {
+      id: 's3-main',
+      type: 'esp32_s3',
+      label: 'ESP32-S3',
+      xMm: 0,
+      zMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    },
+    {
+      id: 'soil-1',
+      type: 'soil_moisture',
+      label: 'Soil Sensor',
+      xMm: 58,
+      zMm: -20,
+      rotationDeg: 0,
+      pinMap: {},
+    },
+  ];
+  const extraWires: WireConnection[] = [
+    {
+      id: 'w-vcc',
+      from: { kind: 'comp', compId: 's3-main', pinKey: '3v3' },
+      to: { kind: 'comp', compId: 'soil-1', pinKey: 'vcc' },
+      color: '#DC2626',
+    },
+    {
+      id: 'w-gnd',
+      from: { kind: 'comp', compId: 's3-main', pinKey: 'gnd_l' },
+      to: { kind: 'comp', compId: 'soil-1', pinKey: 'gnd' },
+      color: '#1E293B',
+    },
+    {
+      id: 'w-ao',
+      from: { kind: 'comp', compId: 's3-main', pinKey: 'io4' },
+      to: { kind: 'comp', compId: 'soil-1', pinKey: 'ao' },
+      color: '#16A34A',
+    },
+  ];
+
+  // 1. Pin hover on connected sensor AO pin must show ESP32-S3 IO4 / GPIO4, NOT "ยังไม่ต่อสาย"
+  const pinInfo = describeComponentPinCallout(
+    components[1],
+    'ao',
+    components,
+    extraWires,
+    'th',
+    false,
+  );
+  const pinText = `${pinInfo.title} ${pinInfo.subtitle} ${pinInfo.codeHint}`;
+  assert.ok(
+    !pinText.includes('ยังไม่ต่อสาย') && !pinText.includes('ยังไม่ต่อขา GPIO'),
+    `Connected sensor pin falsely reported disconnected: ${pinText}`,
+  );
+  assert.ok(
+    pinText.includes('ESP32-S3') || pinText.includes('GPIO4') || pinText.includes('io4'),
+    `Expected connected MCU reference in pin callout, got: ${pinText}`,
+  );
+
+  // 2. Wire hover on extraWire between standalone MCU & sensor must report connected signal/GPIO
+  const wireInfo = describeWireCallout(
+    extraWires[2].from,
+    extraWires[2].to,
+    components,
+    extraWires,
+    'th',
+    false,
+  );
+  const wireText = `${wireInfo.title} ${wireInfo.subtitle} ${wireInfo.codeHint}`;
+  assert.ok(
+    !wireText.includes('ยังไม่ต่อสาย') && !wireText.includes('ยังไม่ต่อขา GPIO'),
+    `Connected wire falsely reported disconnected: ${wireText}`,
+  );
+
+  // 3. Component hover on sensor wired purely via extraWires must not claim "ยังไม่ต่อสาย"
+  const compInfo = describeComponentCallout(components[1], components, extraWires, 'th', false);
+  const compText = `${compInfo.title} ${compInfo.subtitle} ${compInfo.codeHint}`;
+  assert.ok(
+    !compText.includes('ยังไม่ต่อสาย'),
+    `Connected component falsely reported disconnected: ${compText}`,
+  );
+});
+
+test('Adjacent 2.54mm shared-pin splitters tier cleanly with zero manifold overlap and >= 2.6mm port spacing', () => {
+  const requests = [
+    // Pin A at x=0, z=0 (3 wires)
+    ...[-15, 0, 15].map((fz, i) => ({
+      wireSlotId: `a${i}:from`,
+      canonicalPinKey: 'comp:s3:3v3',
+      basePos: new THREE.Vector3(0, 10.6, 0),
+      baseNormal: new THREE.Vector3(0, 1, 0),
+      farPos: new THREE.Vector3(40, 4, fz),
+      wireColor: '#DC2626',
+      basePinKind: 'male' as const,
+    })),
+    // Neighbor Pin B 2.54mm away at x=0, z=2.54 (3 wires)
+    ...[-15, 0, 15].map((fz, i) => ({
+      wireSlotId: `b${i}:from`,
+      canonicalPinKey: 'comp:s3:gnd_l',
+      basePos: new THREE.Vector3(0, 10.6, 2.54),
+      baseNormal: new THREE.Vector3(0, 1, 0),
+      farPos: new THREE.Vector3(40, 4, fz),
+      wireColor: '#1E293B',
+      basePinKind: 'male' as const,
+    })),
+  ];
+
+  const { splitters } = computeSharedPinPorts(requests);
+  assert.equal(splitters.length, 2);
+  for (const sp of splitters) {
+    for (let i = 0; i < sp.ports.length; i++) {
+      for (let j = i + 1; j < sp.ports.length; j++) {
+        assert.ok(
+          sp.ports[i].portPos.distanceTo(sp.ports[j].portPos) >= 2.6,
+          'Splitter port spacing must be >= 2.6mm so DuPont ferrules never touch',
+        );
+      }
+    }
+  }
+  // Neighboring splitters must be staggered vertically or separated in XZ so their bars never clip
+  const [s0, s1] = splitters;
+  const heightDiff = Math.abs(s0.stemHeightMm - s1.stemHeightMm);
+  assert.ok(
+    heightDiff >= 3.0,
+    `Adjacent 2.54mm splitters must vertically stagger tiers (>= 3.0mm), got diff=${heightDiff.toFixed(2)}mm`,
+  );
+});
+
+test('Dense 12-wire standalone ESP32-S3 circuit achieves 0 enclosure collisions, 0 display occlusions, and 0 mid-span wire overlaps', () => {
+  const boardPose = { xMm: 0, zMm: 0, rotationDeg: 0 };
+  const components: PlacedComponent[] = [
+    { id: 's3', type: 'esp32_s3', label: 'ESP32-S3', xMm: 0, zMm: 0, rotationDeg: 0, pinMap: {} },
+    { id: 'oled', type: 'oled', label: 'OLED', xMm: -58, zMm: -16, rotationDeg: 0, pinMap: {} },
+    { id: 'soil', type: 'soil_moisture', label: 'Soil', xMm: 58, zMm: -18, rotationDeg: 0, pinMap: {} },
+    { id: 'dht', type: 'dht22', label: 'DHT22', xMm: 58, zMm: 20, rotationDeg: 0, pinMap: {} },
+    { id: 'led', type: 'led', label: 'LED', xMm: -58, zMm: 22, rotationDeg: 0, pinMap: {} },
+  ];
+  const extraWires: WireConnection[] = [
+    // OLED (4 wires)
+    { id: 'w1', from: { kind: 'comp', compId: 's3', pinKey: '3v3' }, to: { kind: 'comp', compId: 'oled', pinKey: 'vcc' }, color: '#DC2626' },
+    { id: 'w2', from: { kind: 'comp', compId: 's3', pinKey: 'gnd_l' }, to: { kind: 'comp', compId: 'oled', pinKey: 'gnd' }, color: '#1E293B' },
+    { id: 'w3', from: { kind: 'comp', compId: 's3', pinKey: 'io8' }, to: { kind: 'comp', compId: 'oled', pinKey: 'sda' }, color: '#2563EB' },
+    { id: 'w4', from: { kind: 'comp', compId: 's3', pinKey: 'io9' }, to: { kind: 'comp', compId: 'oled', pinKey: 'scl' }, color: '#7C3AED' },
+    // Soil (3 wires)
+    { id: 'w5', from: { kind: 'comp', compId: 's3', pinKey: '3v3' }, to: { kind: 'comp', compId: 'soil', pinKey: 'vcc' }, color: '#DC2626' },
+    { id: 'w6', from: { kind: 'comp', compId: 's3', pinKey: 'gnd_l' }, to: { kind: 'comp', compId: 'soil', pinKey: 'gnd' }, color: '#1E293B' },
+    { id: 'w7', from: { kind: 'comp', compId: 's3', pinKey: 'io4' }, to: { kind: 'comp', compId: 'soil', pinKey: 'ao' }, color: '#16A34A' },
+    // DHT22 (3 wires)
+    { id: 'w8', from: { kind: 'comp', compId: 's3', pinKey: '3v3' }, to: { kind: 'comp', compId: 'dht', pinKey: 'vcc' }, color: '#DC2626' },
+    { id: 'w9', from: { kind: 'comp', compId: 's3', pinKey: 'gnd_r1' }, to: { kind: 'comp', compId: 'dht', pinKey: 'gnd' }, color: '#1E293B' },
+    { id: 'w10', from: { kind: 'comp', compId: 's3', pinKey: 'io6' }, to: { kind: 'comp', compId: 'dht', pinKey: 'data' }, color: '#EA580C' },
+    // LED (2 wires)
+    { id: 'w11', from: { kind: 'comp', compId: 's3', pinKey: 'io5' }, to: { kind: 'comp', compId: 'led', pinKey: 'anode' }, color: '#F59E0B' },
+    { id: 'w12', from: { kind: 'comp', compId: 's3', pinKey: 'gnd_r1' }, to: { kind: 'comp', compId: 'led', pinKey: 'cathode' }, color: '#1E293B' },
+  ];
+
+  // 1. Organize wires neatly around perimeter
+  const organized = organizeCircuitWires({
+    strategy: 'perimeter_bus',
+    bundleBy: 'power_signal',
+    boardPose,
+    boardPresent: false,
+    components,
+    extraWires,
+  });
+
+  // 2. Auto-fit enclosure around both hardware AND organized wires
+  const encPatch = computeAutoFitEnclosurePatch(
+    boardPose,
+    components,
+    { ...DEFAULT_ENCLOSURE_CONFIG, style: 'screw_lid' },
+    false,
+    {
+      extraWires,
+      wireRoutes: organized.wireRoutes,
+      wireClips: organized.wireClips,
+    },
+  );
+  const encCfg = { ...DEFAULT_ENCLOSURE_CONFIG, style: 'screw_lid' as const, ...encPatch };
+
+  // 3. Re-organize inside enclosure and verify fit
+  const orgInEnc = organizeCircuitWires({
+    strategy: 'perimeter_bus',
+    bundleBy: 'power_signal',
+    boardPose,
+    boardPresent: false,
+    components,
+    extraWires,
+    wireRoutes: organized.wireRoutes,
+    enclosureConfig: encCfg,
+  });
+  const resolved = resolveCircuitWirePaths({
+    boardPose,
+    boardPresent: false,
+    components,
+    extraWires,
+    wireRoutes: orgInEnc.wireRoutes,
+    wireClips: orgInEnc.wireClips,
+    enclosureConfig: encCfg,
+  });
+  assert.equal(resolved.wires.length, 12, 'All 12 standalone S3 wires must resolve');
+  const fit = evaluateWireEnclosureFit(resolved.wires, encCfg, boardPose, false, components);
+
+  assert.equal(
+    fit.fitsInsideEnclosure,
+    true,
+    `Expected 0 enclosure collisions after autoFit + organize, got: ${JSON.stringify(fit.collidingSegments)}`,
+  );
+  const displayOcclusions = fit.occludedItems.filter((o) => o.occlusionType === 'display');
+  assert.equal(
+    displayOcclusions.length,
+    0,
+    `Expected 0 OLED display occlusions, got: ${JSON.stringify(displayOcclusions)}`,
+  );
+
+  // 4. Verify zero mid-span wire-on-wire overlap (< 1.55mm) across all 12 wires
+  for (let i = 0; i < resolved.wires.length; i++) {
+    for (let j = i + 1; j < resolved.wires.length; j++) {
+      const wa = resolved.wires[i];
+      const wb = resolved.wires[j];
+      let minDist = Infinity;
+      for (let sa = 5; sa < wa.polyline.points.length - 5; sa++) {
+        const pa = wa.polyline.points[sa];
+        if (
+          pa.distanceTo(wa.portStartPos) < 10 ||
+          pa.distanceTo(wa.portEndPos) < 10
+        ) {
+          continue;
+        }
+        for (let sb = 5; sb < wb.polyline.points.length - 5; sb++) {
+          const pb = wb.polyline.points[sb];
+          if (
+            pb.distanceTo(wb.portStartPos) < 10 ||
+            pb.distanceTo(wb.portEndPos) < 10
+          ) {
+            continue;
+          }
+          const d = pa.distanceTo(pb);
+          if (d < minDist) minDist = d;
+        }
+      }
+      assert.ok(
+        minDist >= 1.5,
+        `Mid-span overlap between ${wa.label} and ${wb.label}: minDist=${minDist.toFixed(2)}mm`,
+      );
+    }
+  }
+});
+
+

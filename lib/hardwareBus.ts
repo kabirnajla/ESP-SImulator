@@ -4,7 +4,9 @@ import {
   buildCircuitNetlist,
   checkComponentPower,
   CircuitNetlist,
+  getBoardGpioProfile,
   getConnectedEsp32Gpio,
+  getPrimaryStandaloneMcu,
   WiringAuditWarning,
 } from './circuitNetlist';
 import type { HalSimConfigInput } from './cppHalCompiler';
@@ -45,14 +47,17 @@ export interface EvaluateHardwareBusInput {
  */
 export function evaluateHardwareBus(input: EvaluateHardwareBusInput): HardwareBusSnapshot {
   const boardPresent = input.boardPresent ?? true;
-  const wireSdaPin = input.wireSdaPin ?? 21;
-  const wireSclPin = input.wireSclPin ?? 22;
+  const primaryStandaloneMcu = getPrimaryStandaloneMcu(boardPresent, input.components);
+  const defaultProfile = getBoardGpioProfile(primaryStandaloneMcu?.type ?? 'esp32_devkit_v1');
+  const wireSdaPin = input.wireSdaPin ?? defaultProfile.defaultSda;
+  const wireSclPin = input.wireSclPin ?? defaultProfile.defaultScl;
 
   const netlist =
     input.netlist ?? buildCircuitNetlist(boardPresent, input.components, input.extraWires);
   const wiringAudit = auditCircuitWiring(netlist);
 
   const electrical = solveCircuitMna({
+    boardPresent,
     components: input.components,
     extraWires: input.extraWires,
     pins: input.pins,
