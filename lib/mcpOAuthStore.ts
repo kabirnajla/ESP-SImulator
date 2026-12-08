@@ -562,8 +562,9 @@ export function bindOAuthAccessTokenToBridge(
 ): boolean {
   const rec = authenticateOAuthAccessToken(token);
   if (!rec) return false;
+  const state = getOAuthState();
   rec.boundBridgeSessionId = bridgeSessionId;
-  getOAuthState().persistence?.saveAccessToken({
+  state.persistence?.saveAccessToken({
     tokenHashHex: rec.tokenHash.toString('hex'),
     tokenId: rec.tokenId,
     clientId: rec.clientId,
@@ -571,6 +572,18 @@ export function bindOAuthAccessTokenToBridge(
     boundBridgeSessionId: rec.boundBridgeSessionId,
     expiresAt: rec.expiresAt,
   });
+  for (const [refreshHashHex, refreshRec] of state.refreshTokens.entries()) {
+    if (refreshRec.clientId === rec.clientId) {
+      refreshRec.boundBridgeSessionId = bridgeSessionId;
+      state.persistence?.saveRefreshToken({
+        tokenHashHex: refreshHashHex,
+        clientId: refreshRec.clientId,
+        scope: refreshRec.scope,
+        boundBridgeSessionId: refreshRec.boundBridgeSessionId,
+        expiresAt: refreshRec.expiresAt,
+      });
+    }
+  }
   return true;
 }
 

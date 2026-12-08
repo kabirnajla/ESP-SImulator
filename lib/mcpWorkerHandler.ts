@@ -5,11 +5,13 @@ import {
   createBridgeSession,
   deleteMcpClientSession,
   getActiveBridgeCount,
+  getCapturedViewportPng,
   handleMcpJsonRpcWithContext,
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_INFO,
   pollBridgeCommand,
   SUPPORTED_MCP_PROTOCOL_VERSIONS,
+  touchBridgeSession,
   type JsonRpcRequest,
   type JsonRpcResponse,
 } from './mcpBridgeStore';
@@ -29,6 +31,59 @@ import { MCP_TOOL_DEFINITIONS, type StudioCommandResult } from './studioCommandB
 
 const MAX_MCP_BODY_BYTES = 256 * 1024;
 const MAX_BATCH_SIZE = 20;
+const BRIDGE_COOKIE_NAME = 'esp32_mcp_bridge';
+const BRIDGE_COOKIE_MAX_AGE = 24 * 60 * 60;
+
+function extractBridgeCookie(request: Request): string | null {
+  const rawCookie = request.headers.get('cookie');
+  if (!rawCookie) return null;
+  for (const part of rawCookie.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    if (name !== BRIDGE_COOKIE_NAME) continue;
+    const value = part.slice(idx + 1).trim();
+    try {
+      const decoded = decodeURIComponent(value);
+      return decoded.startsWith('mcp_') ? decoded : null;
+    } catch {
+      return value.startsWith('mcp_') ? value : null;
+    }
+  }
+  return null;
+}
+
+function buildBridgeSetCookie(token: string, origin: string): string {
+  const isHttps = origin.startsWith('https://');
+  const attrs = [
+    `${BRIDGE_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${BRIDGE_COOKIE_MAX_AGE}`,
+  ];
+  if (isHttps) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  return attrs.join('; ');
+}
+
+function buildBridgeClearCookie(origin: string): string {
+  const isHttps = origin.startsWith('https://');
+  const attrs = [
+    `${BRIDGE_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (isHttps) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  return attrs.join('; ');
+}
 
 function jsonResponse(
   body: unknown,
@@ -260,6 +315,7 @@ async function handleCoreMcpRequest(request: Request): Promise<Response> {
 
     const token = extractBearerToken(request);
     const incomingMcpSessionId = request.headers.get('mcp-session-id')?.trim() || null;
+    const publicOrigin = getPublicOriginFromRequest(request);
 
     if (Array.isArray(parsed)) {
       if (parsed.length === 0 || parsed.length > MAX_BATCH_SIZE) {
@@ -289,6 +345,7 @@ async function handleCoreMcpRequest(request: Request): Promise<Response> {
         const outcome = await handleMcpJsonRpcWithContext(item as JsonRpcRequest, {
           sessionToken: token,
           mcpSessionId: resolvedSessionId ?? null,
+          publicOrigin,
         });
         if (outcome.mcpSessionId) resolvedSessionId = outcome.mcpSessionId;
         if (outcome.protocolVersion) resolvedProtocolVersion = outcome.protocolVersion;
@@ -319,6 +376,7 @@ async function handleCoreMcpRequest(request: Request): Promise<Response> {
     const outcome = await handleMcpJsonRpcWithContext(parsed as JsonRpcRequest, {
       sessionToken: token,
       mcpSessionId: incomingMcpSessionId,
+      publicOrigin,
     });
 
     const headers = buildMcpHeaders({
@@ -389,6 +447,7 @@ async function handleGeminiMcpRequest(request: Request): Promise<Response> {
 
 async function handleBridgeRequest(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
+  const origin = getPublicOriginFromRequest(request);
 
   if (method === 'OPTIONS') {
     return new Response(null, {
@@ -398,7 +457,27 @@ async function handleBridgeRequest(request: Request): Promise<Response> {
   }
 
   if (method === 'GET') {
-    const token = extractAuthorizationBearerOnly(request);
+    const url = new URL(request.url);
+    const token = extractAuthorizationBearerOnly(request) || extractBridgeCookie(request);
+
+    if (url.searchParams.get('action') === 'status') {
+      const sess = authenticateBridgeToken(token);
+      if (!sess || !token) {
+        return jsonResponse({ ok: true, active: false });
+      }
+      touchBridgeSession(sess);
+      return jsonResponse(
+        {
+          ok: true,
+          active: true,
+          sessionId: sess.sessionId,
+          sessionToken: token,
+          createdAt: sess.createdAt,
+        },
+        { headers: { 'Set-Cookie': buildBridgeSetCookie(token, origin) } },
+      );
+    }
+
     const sess = authenticateBridgeToken(token);
     if (!sess || !token) {
       return jsonResponse(
@@ -406,7 +485,6 @@ async function handleBridgeRequest(request: Request): Promise<Response> {
         { status: 401 },
       );
     }
-    const url = new URL(request.url);
     const waitMs = Math.max(500, Math.min(18000, Number(url.searchParams.get('waitMs') || 12000)));
     const command = await pollBridgeCommand(token, waitMs);
     return jsonResponse({ ok: true, sessionId: sess.sessionId, command });
@@ -419,6 +497,7 @@ async function handleBridgeRequest(request: Request): Promise<Response> {
     const body = (await request.json().catch(() => null)) as {
       action?: unknown;
       projectName?: unknown;
+      forceNew?: unknown;
       commandId?: unknown;
       result?: unknown;
     } | null;
@@ -428,14 +507,35 @@ async function handleBridgeRequest(request: Request): Promise<Response> {
     }
 
     if (body.action === 'start') {
+      const existingCookieToken = extractBridgeCookie(request);
+      if (body.forceNew !== true && existingCookieToken) {
+        const existingSess = authenticateBridgeToken(existingCookieToken);
+        if (existingSess) {
+          touchBridgeSession(existingSess);
+          return jsonResponse(
+            {
+              ok: true,
+              resumed: true,
+              sessionId: existingSess.sessionId,
+              sessionToken: existingCookieToken,
+              createdAt: existingSess.createdAt,
+            },
+            { headers: { 'Set-Cookie': buildBridgeSetCookie(existingCookieToken, origin) } },
+          );
+        }
+      }
+
       const projectName =
         typeof body.projectName === 'string' ? body.projectName.slice(0, 120) : 'ESP32 Studio';
       const created = createBridgeSession(projectName);
-      return jsonResponse({ ok: true, ...created });
+      return jsonResponse(
+        { ok: true, resumed: false, ...created },
+        { headers: { 'Set-Cookie': buildBridgeSetCookie(created.sessionToken, origin) } },
+      );
     }
 
     if (body.action === 'result') {
-      const token = extractAuthorizationBearerOnly(request);
+      const token = extractAuthorizationBearerOnly(request) || extractBridgeCookie(request);
       if (!token || !authenticateBridgeToken(token)) {
         return jsonResponse({ ok: false, error: 'Unauthorized bridge token' }, { status: 401 });
       }
@@ -455,12 +555,12 @@ async function handleBridgeRequest(request: Request): Promise<Response> {
     if (!isSameOriginMutation(request)) {
       return jsonResponse({ ok: false, error: 'Cross-origin bridge request blocked' }, { status: 403 });
     }
-    const token = extractAuthorizationBearerOnly(request);
-    if (!token) {
-      return jsonResponse({ ok: false, error: 'Missing Authorization token' }, { status: 401 });
-    }
-    const closed = closeBridgeSession(token);
-    return jsonResponse({ ok: closed });
+    const token = extractAuthorizationBearerOnly(request) || extractBridgeCookie(request);
+    const closed = token ? closeBridgeSession(token) : false;
+    return jsonResponse(
+      { ok: closed },
+      { headers: { 'Set-Cookie': buildBridgeClearCookie(origin) } },
+    );
   }
 
   return jsonResponse({ ok: false, error: 'Method not allowed' }, { status: 405 });
@@ -655,6 +755,8 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
     }
 
     let bridgeSessionId: string | null = null;
+    let mintedBridgeCookie: string | null = null;
+
     if (bridgeToken) {
       const matched = authenticateBridgeToken(bridgeToken);
       if (!matched) {
@@ -668,6 +770,20 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
         );
       }
       bridgeSessionId = matched.sessionId;
+    } else {
+      // Auto-bind to this browser's existing MCP Bridge cookie, or pre-create one
+      // so the Studio tab immediately receives Gemini commands with zero manual token pasting.
+      const cookieToken = extractBridgeCookie(request);
+      const matchedCookie = authenticateBridgeToken(cookieToken);
+      if (matchedCookie && cookieToken) {
+        touchBridgeSession(matchedCookie);
+        bridgeSessionId = matchedCookie.sessionId;
+        mintedBridgeCookie = buildBridgeSetCookie(cookieToken, origin);
+      } else {
+        const autoCreated = createBridgeSession('ESP32 Studio');
+        bridgeSessionId = autoCreated.sessionId;
+        mintedBridgeCookie = buildBridgeSetCookie(autoCreated.sessionToken, origin);
+      }
     }
 
     const issued = issueAuthorizationCode({
@@ -689,7 +805,10 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
     callbackUrl.searchParams.set('code', issued.code);
     if (state) callbackUrl.searchParams.set('state', state);
     callbackUrl.searchParams.set('iss', origin);
-    return jsonResponse({ ok: true, redirectTo: callbackUrl.toString() });
+    return jsonResponse(
+      { ok: true, redirectTo: callbackUrl.toString(), autoBound: Boolean(bridgeSessionId) },
+      mintedBridgeCookie ? { headers: { 'Set-Cookie': mintedBridgeCookie } } : {},
+    );
   }
 
   return jsonResponse({ error: 'method_not_allowed' }, { status: 405 });
@@ -779,6 +898,7 @@ export function isMcpWorkerRoute(pathname: string): boolean {
     clean === '/api/mcp' ||
     clean === '/api/mcp/gemini' ||
     clean === '/api/mcp/bridge' ||
+    clean.startsWith('/api/mcp/captures/') ||
     clean === '/api/mcp/oauth/register' ||
     clean === '/api/mcp/oauth/authorize' ||
     clean === '/api/mcp/oauth/token' ||
@@ -791,7 +911,7 @@ export function isMcpWorkerRoute(pathname: string): boolean {
 
 /**
  * Framework-agnostic Web Standard router handling all MCP Streamable HTTP,
- * OAuth 2.1 + PKCE + DCR, RFC 9728 discovery, and Live Browser Bridge endpoints.
+ * OAuth 2.1 + PKCE + DCR, RFC 9728 discovery, Live Browser Bridge, and hosted 3D captures.
  * Returns null if the pathname should fall through to Static Assets.
  */
 export async function handleMcpWorkerRequest(request: Request): Promise<Response | null> {
@@ -807,6 +927,28 @@ export async function handleMcpWorkerRequest(request: Request): Promise<Response
       mcp: true,
       protocolVersion: MCP_PROTOCOL_VERSION,
       activeBridgeSessions: getActiveBridgeCount(),
+    });
+  }
+
+  if (pathname.startsWith('/api/mcp/captures/')) {
+    if (method !== 'GET' && method !== 'HEAD') {
+      return jsonResponse({ error: 'method_not_allowed' }, { status: 405 });
+    }
+    const rawId = pathname.slice('/api/mcp/captures/'.length);
+    const capture = getCapturedViewportPng(rawId);
+    if (!capture) {
+      return jsonResponse({ ok: false, error: 'Capture not found or expired' }, { status: 404 });
+    }
+    const pngCopy = new Uint8Array(capture.pngBytes.byteLength);
+    pngCopy.set(capture.pngBytes);
+    return new Response(method === 'HEAD' ? null : new Blob([pngCopy], { type: 'image/png' }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        'Content-Length': String(pngCopy.byteLength),
+        'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+      },
     });
   }
 

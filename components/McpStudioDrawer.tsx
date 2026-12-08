@@ -533,11 +533,11 @@ void loop() {
                     <div className="text-[11px] text-stone-600 mt-0.5">
                       {bridgeState.connected
                         ? lang === 'th'
-                          ? `กำลังเปิดรับคำสั่งจาก AI Client (Session ${bridgeState.sessionId})`
-                          : `Listening for external MCP AI clients (${bridgeState.sessionId})`
+                          ? `เปิดรับคำสั่งอัตโนมัติและคงสถานะข้ามการรีเฟรช (Session ${bridgeState.sessionId})`
+                          : `Auto-listening & persisted across reloads (${bridgeState.sessionId})`
                         : lang === 'th'
-                          ? 'ปิดอยู่ — กดเปิดเพื่อสร้าง Token เชื่อมต่อจาก Cursor, Claude Desktop หรือ Gemini CLI'
-                          : 'Stopped — start to issue an ephemeral Bearer token for external MCP clients'}
+                          ? 'ปิดอยู่ชั่วคราว — กดเปิดเพื่อให้ AI เชื่อมต่อและคงสถานะไว้อัตโนมัติหลังรีเฟรช'
+                          : 'Stopped — start to resume live AI connection and persist across reloads'}
                     </div>
                   </div>
                   {bridgeState.connected ? (
@@ -687,8 +687,13 @@ void loop() {
                   <ol className="list-decimal list-inside text-[11px] text-stone-700 space-y-1 leading-relaxed">
                     <li>
                       {lang === 'th'
-                        ? 'นำ URL ด้านบน (/api/mcp/gemini) ไปวางในช่อง "URL ของเซิร์ฟเวอร์ MCP" บน Gemini Web (รองรับ OAuth 2.1 + PKCE + DCR อัตโนมัติ)'
-                        : 'Paste the /api/mcp/gemini URL above into "MCP Server URL" on Gemini Web (supports OAuth 2.1 + PKCE + automatic DCR).'}
+                        ? 'นำ URL ด้านบน (/api/mcp/gemini) ไปวางในช่อง "URL ของเซิร์ฟเวอร์ MCP" บน Gemini Web แล้วกดอนุญาตบนเบราว์เซอร์เดียวกัน — ระบบจะผูกกับหน้า 3D Studio นี้ให้อัตโนมัติโดยไม่ต้องวาง Token ซ้ำ และรองรับสั่งแคปภาพ 3D (capture_3d_viewport) แสดงในแชทได้ทันที'
+                        : 'Paste /api/mcp/gemini into "MCP Server URL" on Gemini Web and approve OAuth in this browser — it auto-binds to this live 3D Studio tab across reloads and returns hosted 3D screenshot links for chat.'}
+                    </li>
+                    <li>
+                      {lang === 'th'
+                        ? 'หากเคยเชื่อม Gemini Web ไว้ก่อนหน้านี้หรือเชื่อมจากเบราว์เซอร์อื่น ให้กด "คัดลอกคำสั่งเชื่อมแชท" ด้านล่างแล้วส่งในแชท Gemini 1 ครั้ง (หรือเชื่อมใหม่ในเบราว์เซอร์นี้เพื่อผูกอัตโนมัติ)'
+                        : 'If you connected Gemini Web earlier or from another browser profile, copy and send the one-time chat pair command below (or reconnect once to auto-bind).'}
                     </li>
                     <li>
                       {lang === 'th'

@@ -1885,11 +1885,20 @@ export default function Esp32StudioApp({
       const beforeSnap = latestWorkspaceRef.current;
       const result = await executeStudioCommand(beforeSnap, toolName, args, {
         captureViewport: async (cameraPreset?: string) => {
+          if (!captureViewportRef.current) {
+            setActiveSection('simulator');
+            for (let attempt = 0; attempt < 20; attempt += 1) {
+              await new Promise((r) => window.setTimeout(r, 80));
+              if (captureViewportRef.current) break;
+            }
+          }
           if (
             cameraPreset &&
             ['iso', 'top', 'front', 'side', 'enclosure', 'print_bed'].includes(cameraPreset)
           ) {
             triggerCamera(cameraPreset as CameraPreset);
+            await new Promise((r) => window.setTimeout(r, 180));
+          } else {
             await new Promise((r) => window.setTimeout(r, 120));
           }
           return captureViewportRef.current?.() ?? null;
@@ -1950,11 +1959,19 @@ export default function Esp32StudioApp({
     });
   }, [applyStudioSnapshot, lang, showCodeFeedback]);
 
+  const MCP_BRIDGE_DISABLED_KEY = 'esp32_mcp_bridge_disabled';
+
   const handleStartMcpBridge = useCallback(async () => {
+    try {
+      window.localStorage.removeItem(MCP_BRIDGE_DISABLED_KEY);
+    } catch {
+      // Ignore storage restrictions
+    }
     setMcpBridgeState((prev) => ({ ...prev, connecting: true, error: null, staticModeOnly: false }));
     try {
       const res = await fetch('/api/mcp/bridge', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'start' }),
       });
@@ -2001,6 +2018,11 @@ export default function Esp32StudioApp({
   }, []);
 
   const handleStopMcpBridge = useCallback(async () => {
+    try {
+      window.localStorage.setItem(MCP_BRIDGE_DISABLED_KEY, '1');
+    } catch {
+      // Ignore storage restrictions
+    }
     const token = mcpTokenRef.current;
     mcpTokenRef.current = null;
     setMcpBridgeState((prev) => ({
@@ -2011,17 +2033,40 @@ export default function Esp32StudioApp({
       sessionToken: null,
       error: null,
     }));
-    if (token) {
-      try {
-        await fetch('/api/mcp/bridge', {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-      } catch {
-        // Ignore network errors on close
-      }
+    try {
+      await fetch('/api/mcp/bridge', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+    } catch {
+      // Ignore network errors on close
     }
   }, []);
+
+  // Auto-start / auto-resume MCP Bridge on page load unless user explicitly stopped it.
+  // Because /api/mcp/bridge stores the live session in a same-origin HttpOnly cookie,
+  // refreshing the tab preserves the exact same sessionId so Gemini Web stays attached.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let disabledByUser = false;
+    try {
+      disabledByUser = window.localStorage.getItem(MCP_BRIDGE_DISABLED_KEY) === '1';
+    } catch {
+      disabledByUser = false;
+    }
+    if (disabledByUser) return;
+    let cancelled = false;
+    const timerId = window.setTimeout(() => {
+      if (!cancelled) {
+        void handleStartMcpBridge();
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [handleStartMcpBridge]);
 
   // Background long-poll worker receiving external MCP tool calls while bridge is active
   const runMcpToolRef = useRef(handleRunMcpTool);
@@ -2040,19 +2085,33 @@ export default function Esp32StudioApp({
         try {
           const res = await fetch('/api/mcp/bridge?waitMs=12000', {
             method: 'GET',
+            credentials: 'same-origin',
             headers: { Authorization: `Bearer ${activeToken}` },
             signal: abortCtrl.signal,
           });
           if (res.status === 401) {
             if (!cancelled) {
               mcpTokenRef.current = null;
-              setMcpBridgeState((prev) => ({
-                ...prev,
-                connected: false,
-                sessionId: null,
-                sessionToken: null,
-                error: 'MCP bridge session expired.',
-              }));
+              let disabledByUser = false;
+              try {
+                disabledByUser = window.localStorage.getItem(MCP_BRIDGE_DISABLED_KEY) === '1';
+              } catch {
+                disabledByUser = false;
+              }
+              if (!disabledByUser) {
+                await new Promise((r) => window.setTimeout(r, 800));
+                if (!cancelled) {
+                  void handleStartMcpBridge();
+                }
+              } else {
+                setMcpBridgeState((prev) => ({
+                  ...prev,
+                  connected: false,
+                  sessionId: null,
+                  sessionToken: null,
+                  error: 'MCP bridge session expired.',
+                }));
+              }
             }
             break;
           }
@@ -2075,6 +2134,7 @@ export default function Esp32StudioApp({
             );
             await fetch('/api/mcp/bridge', {
               method: 'POST',
+              credentials: 'same-origin',
               headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${activeToken}`,
@@ -2106,7 +2166,7 @@ export default function Esp32StudioApp({
       cancelled = true;
       abortCtrl.abort();
     };
-  }, [mcpBridgeState.connected, mcpBridgeState.sessionToken]);
+  }, [handleStartMcpBridge, mcpBridgeState.connected, mcpBridgeState.sessionToken]);
 
   // Load shared public/owned cloud project when URL includes ?project=<id>
   useEffect(() => {

@@ -1,5 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
+  hydrateBridgeSessions,
+  setBridgePersistenceAdapter,
+  setCapturePersistenceAdapter,
+  type SerializedBridgeSession,
+  type StoredViewportCapture,
+} from '../lib/mcpBridgeStore';
+import {
   hydrateOAuthStore,
   setOAuthPersistenceAdapter,
   type SerializedOAuthAccessToken,
@@ -58,10 +65,25 @@ interface RefreshTokenRow extends Record<string, unknown> {
   expires_at: number;
 }
 
+interface BridgeSessionRow extends Record<string, unknown> {
+  session_id: string;
+  token_hash_hex: string;
+  created_at: number;
+  last_heartbeat_at: number;
+  project_name: string;
+}
+
+interface CaptureRow extends Record<string, unknown> {
+  capture_id: string;
+  png_base64: string;
+  created_at: number;
+  expires_at: number;
+}
+
 /**
  * SQLite-backed Durable Object (Cloudflare Workers Free Plan compatible)
  * hosting the shared MCP 2025-03-26 Streamable HTTP server, OAuth 2.1 + PKCE + DCR store,
- * and live browser bridge long-poll coordinator.
+ * persistent live browser bridge sessions, and hosted 3D viewport PNG captures.
  */
 export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
   private initialized = false;
@@ -109,13 +131,35 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
       );
     `);
 
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS bridge_sessions (
+        session_id TEXT PRIMARY KEY,
+        token_hash_hex TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_heartbeat_at INTEGER NOT NULL,
+        project_name TEXT NOT NULL
+      );
+    `);
+
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS mcp_captures (
+        capture_id TEXT PRIMARY KEY,
+        png_base64 TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+    `);
+
     const now = Date.now();
     sql.exec('DELETE FROM oauth_access_tokens WHERE expires_at <= ?', now);
     sql.exec('DELETE FROM oauth_refresh_tokens WHERE expires_at <= ?', now);
+    sql.exec('DELETE FROM bridge_sessions WHERE last_heartbeat_at <= ?', now - 24 * 60 * 60 * 1000);
+    sql.exec('DELETE FROM mcp_captures WHERE expires_at <= ?', now);
 
     const clientRows = sql.exec<ClientRow>('SELECT * FROM oauth_clients').toArray();
     const accessRows = sql.exec<AccessTokenRow>('SELECT * FROM oauth_access_tokens').toArray();
     const refreshRows = sql.exec<RefreshTokenRow>('SELECT * FROM oauth_refresh_tokens').toArray();
+    const bridgeRows = sql.exec<BridgeSessionRow>('SELECT * FROM bridge_sessions').toArray();
 
     const clients: SerializedOAuthClient[] = clientRows.map((r) => {
       let redirectUris: string[] = [];
@@ -154,7 +198,16 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
       expiresAt: Number(r.expires_at),
     }));
 
+    const bridgeSessions: SerializedBridgeSession[] = bridgeRows.map((r) => ({
+      sessionId: r.session_id,
+      tokenHashHex: r.token_hash_hex,
+      createdAt: Number(r.created_at),
+      lastHeartbeatAt: Number(r.last_heartbeat_at),
+      projectName: r.project_name,
+    }));
+
     hydrateOAuthStore({ clients, accessTokens, refreshTokens });
+    hydrateBridgeSessions(bridgeSessions);
 
     setOAuthPersistenceAdapter({
       saveClient(client) {
@@ -213,6 +266,67 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
           'UPDATE oauth_refresh_tokens SET bound_bridge_session_id = NULL WHERE bound_bridge_session_id = ?',
           bridgeSessionId,
         );
+      },
+    });
+
+    setBridgePersistenceAdapter({
+      saveSession(session) {
+        sql.exec(
+          `INSERT OR REPLACE INTO bridge_sessions
+            (session_id, token_hash_hex, created_at, last_heartbeat_at, project_name)
+           VALUES (?, ?, ?, ?, ?)`,
+          session.sessionId,
+          session.tokenHashHex,
+          session.createdAt,
+          session.lastHeartbeatAt,
+          session.projectName,
+        );
+      },
+      deleteSession(sessionId) {
+        sql.exec('DELETE FROM bridge_sessions WHERE session_id = ?', sessionId);
+      },
+    });
+
+    setCapturePersistenceAdapter({
+      saveCapture(capture) {
+        const pngBase64 = Buffer.from(
+          capture.pngBytes.buffer,
+          capture.pngBytes.byteOffset,
+          capture.pngBytes.byteLength,
+        ).toString('base64');
+        sql.exec(
+          `INSERT OR REPLACE INTO mcp_captures
+            (capture_id, png_base64, created_at, expires_at)
+           VALUES (?, ?, ?, ?)`,
+          capture.captureId,
+          pngBase64,
+          capture.createdAt,
+          capture.expiresAt,
+        );
+        // Keep SQLite capture table compact (max 20 newest captures)
+        sql.exec(
+          `DELETE FROM mcp_captures
+           WHERE capture_id NOT IN (
+             SELECT capture_id FROM mcp_captures ORDER BY created_at DESC LIMIT 20
+           )`,
+        );
+      },
+      deleteCapture(captureId) {
+        sql.exec('DELETE FROM mcp_captures WHERE capture_id = ?', captureId);
+      },
+      getCapture(captureId): StoredViewportCapture | null {
+        const rows = sql
+          .exec<CaptureRow>('SELECT * FROM mcp_captures WHERE capture_id = ? LIMIT 1', captureId)
+          .toArray();
+        const row = rows[0];
+        if (!row) return null;
+        const buf = Buffer.from(row.png_base64, 'base64');
+        return {
+          captureId: row.capture_id,
+          pngBytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+          createdAt: Number(row.created_at),
+          expiresAt: Number(row.expires_at),
+        };
       },
     });
 

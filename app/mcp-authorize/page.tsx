@@ -27,6 +27,7 @@ function McpAuthorizeContent() {
     try {
       const res = await fetch('/api/mcp/oauth/authorize', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           approved,
@@ -98,19 +99,19 @@ function McpAuthorizeContent() {
                 htmlFor="bridge-token-input"
                 className="block text-xs font-semibold text-stone-800"
               >
-                Studio Session Token (ไม่บังคับ)
+                Studio Session Token (ไม่บังคับ — ผูกอัตโนมัติในเบราว์เซอร์นี้)
               </label>
               <input
                 id="bridge-token-input"
                 type="password"
                 value={bridgeToken}
                 onChange={(e) => setBridgeToken(e.target.value)}
-                placeholder="mcp_... (วางเพื่อผูกเข้าหน้า 3D Studio ทันที หรือเว้นว่างไว้)"
+                placeholder="เว้นว่างไว้เพื่อผูกกับแท็บ ESP32 Studio นี้โดยอัตโนมัติ"
                 className="w-full rounded-xl border border-[#CDBEAA] bg-white px-3 py-2 text-xs font-mono text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#EA580C]/40"
               />
               <p className="text-[11px] text-stone-600 leading-relaxed">
-                หากเว้นว่างไว้ คุณยังเชื่อม Gemini Web ได้ทันที และค่อยผูกเข้าหน้า 3D Studio ภายหลังผ่านคำสั่ง{' '}
-                <code className="font-mono">attach_studio_session</code>
+                เมื่อกดอนุญาต ระบบจะผูก Gemini Web เข้ากับแท็บ ESP32 Studio บนเบราว์เซอร์นี้ให้ทันทีและคงสถานะไว้แม้รีเฟรชหน้าเว็บ
+                (ใส่รหัส <code className="font-mono">mcp_...</code> เฉพาะกรณีต้องการผูกกับแท็บจากเครื่องอื่น)
               </p>
             </div>
 

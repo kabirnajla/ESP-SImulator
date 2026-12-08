@@ -9,6 +9,7 @@ import {
   type JsonRpcRequest,
   type JsonRpcResponse,
 } from '@/lib/mcpBridgeStore';
+import { getPublicOriginFromRequest } from '@/lib/mcpOAuthStore';
 import { MCP_TOOL_DEFINITIONS } from '@/lib/studioCommandBus';
 
 export const runtime = 'nodejs';
@@ -150,6 +151,7 @@ export async function POST(request: Request) {
 
     const token = extractBearerToken(request);
     const incomingMcpSessionId = request.headers.get('mcp-session-id')?.trim() || null;
+    const publicOrigin = getPublicOriginFromRequest(request);
 
     // JSON-RPC 2.0 batch support (required by Streamable HTTP 2025-03-26)
     if (Array.isArray(parsed)) {
@@ -180,6 +182,7 @@ export async function POST(request: Request) {
         const outcome = await handleMcpJsonRpcWithContext(item as JsonRpcRequest, {
           sessionToken: token,
           mcpSessionId: resolvedSessionId ?? null,
+          publicOrigin,
         });
         if (outcome.mcpSessionId) resolvedSessionId = outcome.mcpSessionId;
         if (outcome.protocolVersion) resolvedProtocolVersion = outcome.protocolVersion;
@@ -211,6 +214,7 @@ export async function POST(request: Request) {
     const outcome = await handleMcpJsonRpcWithContext(parsed as JsonRpcRequest, {
       sessionToken: token,
       mcpSessionId: incomingMcpSessionId,
+      publicOrigin,
     });
 
     const headers = buildMcpHeaders({

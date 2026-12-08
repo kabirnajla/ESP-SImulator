@@ -57,12 +57,45 @@ interface McpClientSessionRecord {
   failedAttachAttempts: number;
 }
 
-const SESSION_TTL_MS = 30 * 60 * 1000;
+export interface SerializedBridgeSession {
+  sessionId: string;
+  tokenHashHex: string;
+  createdAt: number;
+  lastHeartbeatAt: number;
+  projectName: string;
+}
+
+export interface BridgePersistenceAdapter {
+  saveSession(session: SerializedBridgeSession): void;
+  deleteSession(sessionId: string): void;
+}
+
+export interface StoredViewportCapture {
+  captureId: string;
+  pngBytes: Uint8Array;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface CapturePersistenceAdapter {
+  saveCapture(capture: StoredViewportCapture): void;
+  deleteCapture(captureId: string): void;
+  getCapture(captureId: string): StoredViewportCapture | null;
+}
+
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const COMMAND_TIMEOUT_MS = 22 * 1000;
 const MAX_FAILED_ATTACH_ATTEMPTS = 8;
+const CAPTURE_TTL_MS = 60 * 60 * 1000;
+const MAX_CAPTURES = 20;
+const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
+const CAPTURE_ID_RE = /^cap_[a-f0-9]{32}$/;
 
 const GLOBAL_STORE_KEY = '__esp32StudioMcpBridgeSessions__';
 const GLOBAL_CLIENT_SESSIONS_KEY = '__esp32StudioMcpClientSessions__';
+const GLOBAL_BRIDGE_PERSIST_KEY = '__esp32StudioMcpBridgePersist__';
+const GLOBAL_CAPTURES_KEY = '__esp32StudioMcpViewportCaptures__';
+const GLOBAL_CAPTURE_PERSIST_KEY = '__esp32StudioMcpCapturePersist__';
 
 function getSessionMap(): Map<string, BridgeSessionRecord> {
   const g = globalThis as unknown as Record<string, unknown>;
@@ -78,6 +111,149 @@ function getClientSessionMap(): Map<string, McpClientSessionRecord> {
     g[GLOBAL_CLIENT_SESSIONS_KEY] = new Map<string, McpClientSessionRecord>();
   }
   return g[GLOBAL_CLIENT_SESSIONS_KEY] as Map<string, McpClientSessionRecord>;
+}
+
+function getBridgePersistence(): BridgePersistenceAdapter | null {
+  const g = globalThis as unknown as Record<string, unknown>;
+  return (g[GLOBAL_BRIDGE_PERSIST_KEY] as BridgePersistenceAdapter | null) ?? null;
+}
+
+export function setBridgePersistenceAdapter(adapter: BridgePersistenceAdapter | null): void {
+  const g = globalThis as unknown as Record<string, unknown>;
+  g[GLOBAL_BRIDGE_PERSIST_KEY] = adapter;
+}
+
+export function hydrateBridgeSessions(sessions: SerializedBridgeSession[]): void {
+  const map = getSessionMap();
+  const now = Date.now();
+  for (const s of sessions) {
+    if (now - s.lastHeartbeatAt > SESSION_TTL_MS) continue;
+    if (map.has(s.sessionId)) continue;
+    map.set(s.sessionId, {
+      sessionId: s.sessionId,
+      tokenHash: Buffer.from(s.tokenHashHex, 'hex'),
+      createdAt: s.createdAt,
+      lastHeartbeatAt: s.lastHeartbeatAt,
+      projectName: s.projectName.slice(0, 120),
+      queue: [],
+      inFlight: new Map(),
+      waiters: [],
+    });
+  }
+}
+
+function getCaptureMap(): Map<string, StoredViewportCapture> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (!(g[GLOBAL_CAPTURES_KEY] instanceof Map)) {
+    g[GLOBAL_CAPTURES_KEY] = new Map<string, StoredViewportCapture>();
+  }
+  return g[GLOBAL_CAPTURES_KEY] as Map<string, StoredViewportCapture>;
+}
+
+function getCapturePersistence(): CapturePersistenceAdapter | null {
+  const g = globalThis as unknown as Record<string, unknown>;
+  return (g[GLOBAL_CAPTURE_PERSIST_KEY] as CapturePersistenceAdapter | null) ?? null;
+}
+
+export function setCapturePersistenceAdapter(adapter: CapturePersistenceAdapter | null): void {
+  const g = globalThis as unknown as Record<string, unknown>;
+  g[GLOBAL_CAPTURE_PERSIST_KEY] = adapter;
+}
+
+function pruneExpiredCaptures(): void {
+  const map = getCaptureMap();
+  const persist = getCapturePersistence();
+  const now = Date.now();
+  for (const [id, rec] of map.entries()) {
+    if (rec.expiresAt <= now) {
+      map.delete(id);
+      persist?.deleteCapture(id);
+    }
+  }
+}
+
+export function saveCapturedViewportPng(dataUrl: string): {
+  captureId: string;
+  byteLength: number;
+} | null {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) {
+    return null;
+  }
+  const base64 = dataUrl.slice('data:image/png;base64,'.length).trim();
+  if (!base64 || base64.length > Math.ceil((MAX_CAPTURE_BYTES * 4) / 3) + 16) {
+    return null;
+  }
+  const buf = Buffer.from(base64, 'base64');
+  // Verify PNG magic signature (89 50 4E 47 0D 0A 1A 0A)
+  if (
+    buf.byteLength < 16 ||
+    buf.byteLength > MAX_CAPTURE_BYTES ||
+    buf[0] !== 0x89 ||
+    buf[1] !== 0x50 ||
+    buf[2] !== 0x4e ||
+    buf[3] !== 0x47
+  ) {
+    return null;
+  }
+
+  pruneExpiredCaptures();
+  const map = getCaptureMap();
+  const persist = getCapturePersistence();
+  while (map.size >= MAX_CAPTURES) {
+    const oldest = map.keys().next().value;
+    if (!oldest) break;
+    map.delete(oldest);
+    persist?.deleteCapture(oldest);
+  }
+
+  const now = Date.now();
+  const captureId = `cap_${randomBytes(16).toString('hex')}`;
+  const rec: StoredViewportCapture = {
+    captureId,
+    pngBytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+    createdAt: now,
+    expiresAt: now + CAPTURE_TTL_MS,
+  };
+  map.set(captureId, rec);
+  persist?.saveCapture(rec);
+  return { captureId, byteLength: buf.byteLength };
+}
+
+export function getCapturedViewportPng(rawId: string): StoredViewportCapture | null {
+  const normalized = rawId.trim().replace(/\.png$/i, '');
+  if (!CAPTURE_ID_RE.test(normalized)) return null;
+  pruneExpiredCaptures();
+  const map = getCaptureMap();
+  const inMem = map.get(normalized);
+  if (inMem) {
+    if (inMem.expiresAt <= Date.now()) {
+      map.delete(normalized);
+      getCapturePersistence()?.deleteCapture(normalized);
+      return null;
+    }
+    return inMem;
+  }
+  const persisted = getCapturePersistence()?.getCapture(normalized) ?? null;
+  if (!persisted) return null;
+  if (persisted.expiresAt <= Date.now()) {
+    getCapturePersistence()?.deleteCapture(normalized);
+    return null;
+  }
+  map.set(normalized, persisted);
+  return persisted;
+}
+
+export function resetBridgeStoreForTests(): void {
+  const map = getSessionMap();
+  for (const sess of map.values()) {
+    for (const cmd of sess.queue) clearTimeout(cmd.timer);
+    for (const cmd of sess.inFlight.values()) clearTimeout(cmd.timer);
+  }
+  map.clear();
+  getClientSessionMap().clear();
+  getCaptureMap().clear();
+  setBridgePersistenceAdapter(null);
+  setCapturePersistenceAdapter(null);
 }
 
 function hashToken(token: string): Buffer {
@@ -100,6 +276,7 @@ function pruneExpiredSessions(): void {
       }
       for (const w of sess.waiters) w(null);
       map.delete(id);
+      getBridgePersistence()?.deleteSession(id);
       for (const client of clientMap.values()) {
         if (client.boundBridgeSessionId === id) {
           client.boundBridgeSessionId = null;
@@ -168,18 +345,44 @@ export function createBridgeSession(projectName = 'ESP32 Studio'): {
   const sessionToken = `mcp_${randomBytes(24).toString('hex')}`;
   const now = Date.now();
 
+  const tokenHash = hashToken(sessionToken);
+  const cleanProjectName = projectName.slice(0, 120);
+
   getSessionMap().set(sessionId, {
     sessionId,
-    tokenHash: hashToken(sessionToken),
+    tokenHash,
     createdAt: now,
     lastHeartbeatAt: now,
-    projectName: projectName.slice(0, 120),
+    projectName: cleanProjectName,
     queue: [],
     inFlight: new Map(),
     waiters: [],
   });
 
+  getBridgePersistence()?.saveSession({
+    sessionId,
+    tokenHashHex: tokenHash.toString('hex'),
+    createdAt: now,
+    lastHeartbeatAt: now,
+    projectName: cleanProjectName,
+  });
+
   return { sessionId, sessionToken, createdAt: now };
+}
+
+export function touchBridgeSession(sess: BridgeSessionRecord): void {
+  const now = Date.now();
+  const shouldPersist = now - sess.lastHeartbeatAt > 60_000;
+  sess.lastHeartbeatAt = now;
+  if (shouldPersist) {
+    getBridgePersistence()?.saveSession({
+      sessionId: sess.sessionId,
+      tokenHashHex: sess.tokenHash.toString('hex'),
+      createdAt: sess.createdAt,
+      lastHeartbeatAt: sess.lastHeartbeatAt,
+      projectName: sess.projectName,
+    });
+  }
 }
 
 export function authenticateBridgeToken(token: string | null | undefined): BridgeSessionRecord | null {
@@ -210,6 +413,7 @@ export function closeBridgeSession(token: string): boolean {
   }
   for (const w of sess.waiters) w(null);
   getSessionMap().delete(sess.sessionId);
+  getBridgePersistence()?.deleteSession(sess.sessionId);
   for (const client of getClientSessionMap().values()) {
     if (client.boundBridgeSessionId === sess.sessionId) {
       client.boundBridgeSessionId = null;
@@ -271,7 +475,7 @@ export function pollBridgeCommand(
 ): Promise<{ commandId: string; toolName: string; args: Record<string, unknown> } | null> {
   const sess = authenticateBridgeToken(sessionToken);
   if (!sess) return Promise.resolve(null);
-  sess.lastHeartbeatAt = Date.now();
+  touchBridgeSession(sess);
 
   const next = sess.queue.shift();
   if (next) {
@@ -318,7 +522,7 @@ export function completeBridgeCommand(
 ): boolean {
   const sess = authenticateBridgeToken(sessionToken);
   if (!sess) return false;
-  sess.lastHeartbeatAt = Date.now();
+  touchBridgeSession(sess);
 
   const pending = sess.inFlight.get(commandId);
   if (!pending) return false;
@@ -388,6 +592,7 @@ function buildStatelessDefaultSnapshot(): StudioWorkspaceSnapshot {
 export interface McpJsonRpcContext {
   sessionToken?: string | null;
   mcpSessionId?: string | null;
+  publicOrigin?: string | null;
 }
 
 export interface McpJsonRpcOutcome {
@@ -480,7 +685,7 @@ export async function handleMcpJsonRpcWithContext(
             prompts: { listChanged: false },
           },
           instructions:
-            'ESP32 Studio MCP Server: Design 3D circuits, connect wires, edit and compile ESP32 firmware, run simulations, and configure 3D-printable STL enclosures. If connected without an Authorization header (such as from Gemini Web), ask the user for their ephemeral Session Token from the Studio MCP AI drawer and call attach_studio_session first to control their live 3D workspace.',
+            'ESP32 Studio MCP Server: Design 3D circuits, connect wires, edit and compile ESP32 firmware, run simulations, and configure 3D-printable STL enclosures. When capture_3d_viewport returns an imageUrl and markdownImage, embed markdownImage directly in your reply so the user sees the 3D screenshot inline in chat. If a workspace is not attached yet, ask the user for their mcp_ Session Token from ESP32 Studio and call attach_studio_session once.',
         },
       },
     };
@@ -804,6 +1009,40 @@ export async function handleMcpJsonRpcWithContext(
         const sanitizedArgs = { ...toolArgs };
         delete sanitizedArgs.sessionToken;
         const result = await dispatchToolToBridgeRecord(activeBridge, toolName, sanitizedArgs);
+        let responseData = result.data;
+        let inlinePngBase64: string | null = null;
+
+        if (
+          toolName === 'capture_3d_viewport' &&
+          typeof result.data.imageDataUrl === 'string' &&
+          result.data.imageDataUrl.startsWith('data:image/png;base64,')
+        ) {
+          inlinePngBase64 = result.data.imageDataUrl.replace('data:image/png;base64,', '');
+          const savedCapture = saveCapturedViewportPng(result.data.imageDataUrl);
+          const cleanOrigin = ctx.publicOrigin?.replace(/\/+$/, '') || '';
+          const imageUrl =
+            savedCapture && cleanOrigin
+              ? `${cleanOrigin}/api/mcp/captures/${savedCapture.captureId}.png`
+              : null;
+          const restData = { ...result.data };
+          delete restData.imageDataUrl;
+          responseData = {
+            ...restData,
+            ...(savedCapture
+              ? {
+                  captureId: savedCapture.captureId,
+                  imageBytes: savedCapture.byteLength,
+                }
+              : {}),
+            ...(imageUrl
+              ? {
+                  imageUrl,
+                  markdownImage: `![ESP32 Studio 3D Viewport](${imageUrl})`,
+                }
+              : {}),
+          };
+        }
+
         const content: Array<Record<string, unknown>> = [
           {
             type: 'text',
@@ -811,7 +1050,7 @@ export async function handleMcpJsonRpcWithContext(
               {
                 ok: result.ok,
                 summary: result.summary,
-                data: result.data,
+                data: responseData,
                 error: result.error,
               },
               null,
@@ -819,15 +1058,11 @@ export async function handleMcpJsonRpcWithContext(
             ),
           },
         ];
-        if (
-          toolName === 'capture_3d_viewport' &&
-          typeof result.data.imageDataUrl === 'string' &&
-          result.data.imageDataUrl.startsWith('data:image/png;base64,')
-        ) {
+        if (inlinePngBase64) {
           content.push({
             type: 'image',
             mimeType: 'image/png',
-            data: result.data.imageDataUrl.replace('data:image/png;base64,', ''),
+            data: inlinePngBase64,
           });
         }
         return {
