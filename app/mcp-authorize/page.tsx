@@ -2,10 +2,12 @@
 
 import React, { Suspense, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { CheckCircle2, Cpu, ShieldCheck, XCircle } from 'lucide-react';
+import { CheckCircle2, Cpu, ShieldCheck, UserCheck, XCircle } from 'lucide-react';
+import { useFirebaseAuth } from '@/components/FirebaseProvider';
 
 function McpAuthorizeContent() {
   const params = useSearchParams();
+  const { user } = useFirebaseAuth();
   const clientId = params.get('client_id') || '';
   const clientName = params.get('client_name') || 'External MCP Client';
   const redirectUri = params.get('redirect_uri') || '';
@@ -25,6 +27,7 @@ function McpAuthorizeContent() {
     setSubmitting(true);
     setError(null);
     try {
+      const firebaseIdToken = approved && user ? await user.getIdToken().catch(() => null) : null;
       const res = await fetch('/api/mcp/oauth/authorize', {
         method: 'POST',
         credentials: 'same-origin',
@@ -39,6 +42,7 @@ function McpAuthorizeContent() {
           code_challenge_method: codeChallengeMethod,
           resource,
           bridge_token: bridgeToken.trim() || undefined,
+          firebase_id_token: firebaseIdToken || undefined,
         }),
       });
       const data = (await res.json()) as { ok?: boolean; redirectTo?: string; error?: string };
@@ -94,6 +98,26 @@ function McpAuthorizeContent() {
               </div>
             </div>
 
+            {user ? (
+              <div
+                data-testid="mcp-oauth-firebase-binding"
+                className="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-950 flex items-start gap-2"
+              >
+                <UserCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold">ผูกกับบัญชี Firebase อัตโนมัติ (Permanent Account Link)</div>
+                  <div className="text-[11px] text-emerald-800">
+                    เชื่อมต่อภายใต้ <span className="font-mono font-semibold">{user.email || user.uid}</span> —
+                    ไม่ว่าคุณจะรีเฟรชหรือเปิดแท็บใหม่ Gemini Web จะส่งคำสั่งเข้าแท็บล่าสุดให้เสมอ
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[#D6C6AF] bg-[#EFE4D3] px-3.5 py-2.5 text-[11px] text-stone-700 leading-relaxed">
+                โหมดผู้เยี่ยมชม: ระบบจะผูกผ่านคุกกี้เบราว์เซอร์เดียวกันอัตโนมัติ (หากต้องการผูกข้ามอุปกรณ์ถาวร กรุณาล็อกอินบัญชี Firebase บนหน้าหลัก ESP32 Studio)
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label
                 htmlFor="bridge-token-input"
@@ -106,12 +130,11 @@ function McpAuthorizeContent() {
                 type="password"
                 value={bridgeToken}
                 onChange={(e) => setBridgeToken(e.target.value)}
-                placeholder="เว้นว่างไว้เพื่อผูกกับแท็บ ESP32 Studio นี้โดยอัตโนมัติ"
+                placeholder="เว้นว่างไว้เพื่อผูกกับแท็บ ESP32 Studio อัตโนมัติ"
                 className="w-full rounded-xl border border-[#CDBEAA] bg-white px-3 py-2 text-xs font-mono text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#EA580C]/40"
               />
               <p className="text-[11px] text-stone-600 leading-relaxed">
-                เมื่อกดอนุญาต ระบบจะผูก Gemini Web เข้ากับแท็บ ESP32 Studio บนเบราว์เซอร์นี้ให้ทันทีและคงสถานะไว้แม้รีเฟรชหน้าเว็บ
-                (ใส่รหัส <code className="font-mono">mcp_...</code> เฉพาะกรณีต้องการผูกกับแท็บจากเครื่องอื่น)
+                เมื่อกดอนุญาต Gemini Web จะใช้งานเครื่องมือ <code className="font-mono">studio_inspect</code> และ <code className="font-mono">studio_execute</code> กับแท็บที่เปิดอยู่ได้ทันที
               </p>
             </div>
 

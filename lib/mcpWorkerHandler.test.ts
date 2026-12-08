@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import {
   hydrateOAuthStore,
   resetOAuthStoreForTests,
@@ -39,9 +39,11 @@ function sha256Base64Url(input: string): string {
 }
 
 test('isMcpWorkerRoute matches MCP/OAuth/discovery routes and lets frontend routes pass to ASSETS', async () => {
+  assert.equal(isMcpWorkerRoute('/mcp'), true);
   assert.equal(isMcpWorkerRoute('/api/mcp'), true);
   assert.equal(isMcpWorkerRoute('/api/mcp/gemini'), true);
   assert.equal(isMcpWorkerRoute('/api/mcp/bridge'), true);
+  assert.equal(isMcpWorkerRoute('/api/mcp/studio-key'), true);
   assert.equal(isMcpWorkerRoute('/api/mcp/oauth/register'), true);
   assert.equal(isMcpWorkerRoute('/api/mcp/oauth/authorize'), true);
   assert.equal(isMcpWorkerRoute('/api/mcp/oauth/token'), true);
@@ -179,6 +181,8 @@ test('full Cloudflare Worker Gemini Web OAuth 2.1 + PKCE + SQLite persistence + 
   );
   assert.ok(approveRes);
   assert.equal(approveRes.status, 200);
+  const approveCookie = (approveRes.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(approveCookie, /^esp32_mcp_bridge=mcp_/);
   const approveBody = (await approveRes.json()) as { ok: boolean; redirectTo: string };
   assert.equal(approveBody.ok, true);
   const callbackParsed = new URL(approveBody.redirectTo);
@@ -260,11 +264,11 @@ test('full Cloudflare Worker Gemini Web OAuth 2.1 + PKCE + SQLite persistence + 
   const mcpSessionId = initRes.headers.get('mcp-session-id') || '';
   assert.ok(mcpSessionId.startsWith('mcpsess_'));
 
-  // 9. Start live browser bridge + attach via Gemini Web + execute live tool round-trip
+  // 9. Resume browser bridge via HttpOnly cookie & execute studio_inspect round-trip (NO attach_studio_session needed)
   const bridgeStartRes = await handleMcpWorkerRequest(
     makeRequest('/api/mcp/bridge', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', origin: ORIGIN },
+      headers: { 'content-type': 'application/json', origin: ORIGIN, cookie: approveCookie },
       body: JSON.stringify({ action: 'start', projectName: 'Cloudflare Live Test' }),
     }),
   );
@@ -274,31 +278,11 @@ test('full Cloudflare Worker Gemini Web OAuth 2.1 + PKCE + SQLite persistence + 
     ok: boolean;
     sessionId: string;
     sessionToken: string;
+    resumed?: boolean;
   };
   assert.equal(bridgeStart.ok, true);
+  assert.equal(bridgeStart.resumed, true);
   assert.ok(bridgeStart.sessionToken.startsWith('mcp_'));
-
-  const attachRes = await handleMcpWorkerRequest(
-    makeRequest('/api/mcp/gemini', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${tokens.access_token}`,
-        'mcp-session-id': mcpSessionId,
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/call',
-        params: {
-          name: 'attach_studio_session',
-          arguments: { sessionToken: bridgeStart.sessionToken },
-        },
-      }),
-    }),
-  );
-  assert.ok(attachRes);
-  assert.equal(attachRes.status, 200);
 
   // Start browser long-poll concurrently with Gemini tool call
   const pollPromise = handleMcpWorkerRequest(
@@ -321,8 +305,8 @@ test('full Cloudflare Worker Gemini Web OAuth 2.1 + PKCE + SQLite persistence + 
         id: 3,
         method: 'tools/call',
         params: {
-          name: 'get_workspace_state',
-          arguments: {},
+          name: 'studio_inspect',
+          arguments: { include: ['workspace'] },
         },
       }),
     }),
@@ -336,7 +320,7 @@ test('full Cloudflare Worker Gemini Web OAuth 2.1 + PKCE + SQLite persistence + 
     command: { commandId: string; toolName: string } | null;
   };
   assert.ok(pollData.command);
-  assert.equal(pollData.command.toolName, 'get_workspace_state');
+  assert.equal(pollData.command.toolName, 'studio_inspect');
 
   const completeRes = await handleMcpWorkerRequest(
     makeRequest('/api/mcp/bridge', {
@@ -351,10 +335,10 @@ test('full Cloudflare Worker Gemini Web OAuth 2.1 + PKCE + SQLite persistence + 
         commandId: pollData.command.commandId,
         result: {
           ok: true,
-          toolName: 'get_workspace_state',
+          toolName: 'studio_inspect',
           mutated: false,
           summary: 'Cloudflare Live 3D State OK',
-          data: { componentCount: 3 },
+          data: { workspace: { componentCount: 3 } },
         },
       }),
     }),
@@ -620,7 +604,7 @@ test('OAuth consent auto-binds Gemini Web to browser bridge cookie and capture_3
   };
   assert.equal(studioData.resumed, true);
 
-  // 5. Gemini Web calls capture_3d_viewport DIRECTLY (NO attach_studio_session needed!)
+  // 5. Gemini Web calls studio_execute capture_3d_viewport DIRECTLY (NO attach_studio_session needed!)
   // Minimal valid 1x1 transparent PNG
   const pngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -645,8 +629,10 @@ test('OAuth consent auto-binds Gemini Web to browser bridge cookie and capture_3
         id: 10,
         method: 'tools/call',
         params: {
-          name: 'capture_3d_viewport',
-          arguments: { cameraPreset: 'iso' },
+          name: 'studio_execute',
+          arguments: {
+            actions: [{ action: 'capture_3d_viewport', cameraPreset: 'iso' }],
+          },
         },
       }),
     }),
@@ -658,7 +644,7 @@ test('OAuth consent auto-binds Gemini Web to browser bridge cookie and capture_3
     command: { commandId: string; toolName: string } | null;
   };
   assert.ok(pollPayload.command);
-  assert.equal(pollPayload.command.toolName, 'capture_3d_viewport');
+  assert.equal(pollPayload.command.toolName, 'studio_execute');
 
   await handleMcpWorkerRequest(
     makeRequest('/api/mcp/bridge', {
@@ -673,10 +659,13 @@ test('OAuth consent auto-binds Gemini Web to browser bridge cookie and capture_3
         commandId: pollPayload.command.commandId,
         result: {
           ok: true,
-          toolName: 'capture_3d_viewport',
+          toolName: 'studio_execute',
           mutated: false,
-          summary: 'Captured 3D viewport (iso)',
+          summary: 'Executed 1 action(s) (1/1 succeeded)',
           data: {
+            totalSteps: 1,
+            succeededSteps: 1,
+            steps: [{ step: 1, action: 'capture_3d_viewport', ok: true, mutated: false }],
             cameraPreset: 'iso',
             imageDataUrl: pngDataUrl,
             approxBytes: 68,
@@ -738,5 +727,394 @@ test('OAuth consent auto-binds Gemini Web to browser bridge cookie and capture_3
   );
   assert.ok(badCapture);
   assert.equal(badCapture.status, 404);
+});
+
+async function createSignedFirebaseTestToken(
+  privateKey: webcrypto.CryptoKey,
+  kid: string,
+  uid: string,
+): Promise<string> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const projectId = 'gen-lang-client-0188073913';
+  const headerB64 = Buffer.from(
+    JSON.stringify({ alg: 'RS256', kid, typ: 'JWT' }),
+    'utf8',
+  ).toString('base64url');
+  const payloadB64 = Buffer.from(
+    JSON.stringify({
+      aud: projectId,
+      iss: `https://securetoken.google.com/${projectId}`,
+      sub: uid,
+      exp: nowSec + 3600,
+      iat: nowSec - 30,
+      auth_time: nowSec - 30,
+      email: 'studio-owner@example.com',
+      email_verified: true,
+    }),
+    'utf8',
+  ).toString('base64url');
+  const sigBuf = await webcrypto.subtle.sign(
+    { name: 'RSASSA-PKCS1-v1_5' },
+    privateKey,
+    new TextEncoder().encode(`${headerB64}.${payloadB64}`),
+  );
+  return `${headerB64}.${payloadB64}.${Buffer.from(sigBuf).toString('base64url')}`;
+}
+
+test('Permanent Studio Key + Auto-Register latest tab + Key Rotation + Signed-In OAuth multi-tab switching', async () => {
+  resetOAuthStoreForTests();
+  resetBridgeStoreForTests();
+
+  const keyPair = await webcrypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const pubJwk = (await webcrypto.subtle.exportKey('jwk', keyPair.publicKey)) as Record<
+    string,
+    unknown
+  >;
+  pubJwk.kid = 'studio_worker_kid';
+  pubJwk.alg = 'RS256';
+  pubJwk.use = 'sig';
+
+  const g = globalThis as unknown as Record<string, unknown>;
+  g.__esp32StudioFirebaseJwksCache__ = {
+    keys: [pubJwk],
+    expiresAtMs: Date.now() + 60_000,
+  };
+
+  try {
+    const uid = 'uid_permanent_worker_1';
+    const firebaseIdToken = await createSignedFirebaseTestToken(
+      keyPair.privateKey,
+      'studio_worker_kid',
+      uid,
+    );
+
+    // 1. Unauthenticated /api/mcp/studio-key returns 401
+    const unauthKeyRes = await handleMcpWorkerRequest(makeRequest('/api/mcp/studio-key'));
+    assert.ok(unauthKeyRes);
+    assert.equal(unauthKeyRes.status, 401);
+
+    // 2. Authenticated GET /api/mcp/studio-key mints deterministic Permanent Studio Key (keyEpoch: 1)
+    const getKeyRes = await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/studio-key', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${firebaseIdToken}` },
+      }),
+    );
+    assert.ok(getKeyRes);
+    assert.equal(getKeyRes.status, 200);
+    const keyPayload = (await getKeyRes.json()) as {
+      ok: boolean;
+      key: string;
+      keyEpoch: number;
+      uid: string;
+    };
+    assert.equal(keyPayload.ok, true);
+    assert.equal(keyPayload.uid, uid);
+    assert.equal(keyPayload.keyEpoch, 1);
+    assert.ok(keyPayload.key.startsWith('esp32k_'));
+    const permanentKey = keyPayload.key;
+
+    // 3. Tab A starts bridge with Firebase ID Token -> auto-registers Tab A for uid
+    const tabARes = await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/bridge', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: ORIGIN },
+        body: JSON.stringify({
+          action: 'start',
+          projectName: 'Tab A Rig',
+          firebaseIdToken,
+        }),
+      }),
+    );
+    assert.ok(tabARes);
+    assert.equal(tabARes.status, 200);
+    const tabA = (await tabARes.json()) as { sessionId: string; sessionToken: string };
+
+    // 4. Send studio_inspect via /mcp?key=<PERMANENT_KEY> -> routes to Tab A
+    const pollAPromise = handleMcpWorkerRequest(
+      makeRequest('/api/mcp/bridge?waitMs=2000', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${tabA.sessionToken}` },
+      }),
+    );
+    const callAPromise = handleMcpWorkerRequest(
+      makeRequest(`/mcp?key=${encodeURIComponent(permanentKey)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
+        }),
+      }),
+    );
+    const pollA = (await (await pollAPromise)!.json()) as {
+      command: { commandId: string; toolName: string } | null;
+    };
+    assert.ok(pollA.command);
+    assert.equal(pollA.command.toolName, 'studio_inspect');
+    await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/bridge', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: ORIGIN,
+          authorization: `Bearer ${tabA.sessionToken}`,
+        },
+        body: JSON.stringify({
+          action: 'result',
+          commandId: pollA.command.commandId,
+          result: {
+            ok: true,
+            toolName: 'studio_inspect',
+            mutated: false,
+            summary: 'From Tab A',
+            data: { workspace: { projectName: 'Tab A Rig' } },
+          },
+        }),
+      }),
+    );
+    const resA = (await (await callAPromise)!.json()) as {
+      result: { isError: boolean; content: Array<{ text: string }> };
+    };
+    assert.equal(resA.result.isError, false);
+    assert.match(resA.result.content[0].text, /From Tab A/);
+
+    // 5. Register signed-in OAuth client + approve with firebase_id_token (ownerUid bound!)
+    const regRes = await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/oauth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Gemini Signed-In',
+          redirect_uris: [GEMINI_REDIRECT],
+          token_endpoint_auth_method: 'client_secret_post',
+        }),
+      }),
+    );
+    const reg = (await regRes!.json()) as { client_id: string; client_secret: string };
+    const verifier = 'signed_in_oauth_verifier_secret_string_0123456789';
+    const challenge = sha256Base64Url(verifier);
+    const authRes = await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/oauth/authorize', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: ORIGIN },
+        body: JSON.stringify({
+          approved: true,
+          client_id: reg.client_id,
+          redirect_uri: GEMINI_REDIRECT,
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+          firebase_id_token: firebaseIdToken,
+        }),
+      }),
+    );
+    const authJson = (await authRes!.json()) as { redirectTo: string; ownerUid: string | null };
+    assert.equal(authJson.ownerUid, uid);
+    const code = new URL(authJson.redirectTo).searchParams.get('code') || '';
+    const tokRes = await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/oauth/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          client_id: reg.client_id,
+          client_secret: reg.client_secret,
+          redirect_uri: GEMINI_REDIRECT,
+          code_verifier: verifier,
+        }).toString(),
+      }),
+    );
+    const oauthTokens = (await tokRes!.json()) as { access_token: string };
+
+    // 6. Tab B opens/refreshes with forceNew: true & same Firebase ID Token -> auto-switches BOTH Permanent Key AND signed-in OAuth to Tab B!
+    const tabBRes = await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/bridge', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: ORIGIN },
+        body: JSON.stringify({
+          action: 'start',
+          projectName: 'Tab B Refreshed',
+          forceNew: true,
+          firebaseIdToken,
+        }),
+      }),
+    );
+    const tabB = (await tabBRes!.json()) as { sessionId: string; sessionToken: string };
+    assert.notEqual(tabB.sessionId, tabA.sessionId);
+
+    // 6a. Same Permanent Key via Bearer header on /api/mcp/gemini now hits Tab B automatically
+    const pollB1Promise = handleMcpWorkerRequest(
+      makeRequest('/api/mcp/bridge?waitMs=2000', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${tabB.sessionToken}` },
+      }),
+    );
+    const callB1Promise = handleMcpWorkerRequest(
+      makeRequest('/api/mcp/gemini', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${permanentKey}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
+        }),
+      }),
+    );
+    const pollB1 = (await (await pollB1Promise)!.json()) as {
+      command: { commandId: string } | null;
+    };
+    assert.ok(pollB1.command);
+    await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/bridge', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: ORIGIN,
+          authorization: `Bearer ${tabB.sessionToken}`,
+        },
+        body: JSON.stringify({
+          action: 'result',
+          commandId: pollB1.command.commandId,
+          result: {
+            ok: true,
+            toolName: 'studio_inspect',
+            mutated: false,
+            summary: 'From Tab B via Permanent Key',
+            data: {},
+          },
+        }),
+      }),
+    );
+    const resB1 = (await (await callB1Promise)!.json()) as {
+      result: { isError: boolean; content: Array<{ text: string }> };
+    };
+    assert.equal(resB1.result.isError, false);
+    assert.match(resB1.result.content[0].text, /From Tab B via Permanent Key/);
+
+    // 6b. Signed-in OAuth token ALSO follows Tab B automatically without re-auth!
+    const pollB2Promise = handleMcpWorkerRequest(
+      makeRequest('/api/mcp/bridge?waitMs=2000', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${tabB.sessionToken}` },
+      }),
+    );
+    const callB2Promise = handleMcpWorkerRequest(
+      makeRequest('/api/mcp/gemini', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${oauthTokens.access_token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
+        }),
+      }),
+    );
+    const pollB2 = (await (await pollB2Promise)!.json()) as {
+      command: { commandId: string } | null;
+    };
+    assert.ok(pollB2.command);
+    await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/bridge', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: ORIGIN,
+          authorization: `Bearer ${tabB.sessionToken}`,
+        },
+        body: JSON.stringify({
+          action: 'result',
+          commandId: pollB2.command.commandId,
+          result: {
+            ok: true,
+            toolName: 'studio_inspect',
+            mutated: false,
+            summary: 'From Tab B via Signed-In OAuth',
+            data: {},
+          },
+        }),
+      }),
+    );
+    const resB2 = (await (await callB2Promise)!.json()) as {
+      result: { isError: boolean; content: Array<{ text: string }> };
+    };
+    assert.equal(resB2.result.isError, false);
+    assert.match(resB2.result.content[0].text, /From Tab B via Signed-In OAuth/);
+
+    // 7. Rotate Permanent Studio Key -> old key fails cleanly, new key routes to Tab B immediately
+    const rotateRes = await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/studio-key', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: ORIGIN,
+          authorization: `Bearer ${firebaseIdToken}`,
+        },
+        body: JSON.stringify({ action: 'rotate' }),
+      }),
+    );
+    const rotated = (await rotateRes!.json()) as { key: string; keyEpoch: number; rotated: boolean };
+    assert.equal(rotated.rotated, true);
+    assert.equal(rotated.keyEpoch, 2);
+    assert.notEqual(rotated.key, permanentKey);
+
+    // Old key on /api/mcp/gemini now returns HTTP 401
+    const oldGeminiRes = await handleMcpWorkerRequest(
+      makeRequest('/api/mcp/gemini', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${permanentKey}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
+        }),
+      }),
+    );
+    assert.equal(oldGeminiRes!.status, 401);
+
+    // Old key on /mcp returns clear JSON-RPC isError message
+    const oldCoreRes = await handleMcpWorkerRequest(
+      makeRequest(`/mcp?key=${encodeURIComponent(permanentKey)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
+        }),
+      }),
+    );
+    const oldCoreJson = (await oldCoreRes!.json()) as {
+      result: { isError: boolean; content: Array<{ text: string }> };
+    };
+    assert.equal(oldCoreJson.result.isError, true);
+    assert.match(oldCoreJson.result.content[0].text, /Invalid or rotated Permanent Studio Key/);
+  } finally {
+    delete g.__esp32StudioFirebaseJwksCache__;
+  }
 });
 

@@ -6,8 +6,8 @@
  * to connect directly to a live ESP32 Studio 3D workspace via /api/mcp.
  *
  * Required Environment Variables:
- *   ESP32_STUDIO_MCP_URL    e.g. http://localhost:3000/api/mcp or https://<your-app>/api/mcp
- *   ESP32_STUDIO_MCP_TOKEN  Ephemeral Bearer token shown in ESP32 Studio -> "MCP AI" drawer
+ *   ESP32_STUDIO_MCP_URL    e.g. http://localhost:3000/api/mcp or https://<your-app>/mcp
+ *   ESP32_STUDIO_MCP_TOKEN  Permanent Studio Key (esp32k_...) when signed in, or ephemeral mcp_ token from ESP32 Studio -> "MCP AI" drawer
  */
 
 import readline from 'node:readline';

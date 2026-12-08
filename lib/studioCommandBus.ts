@@ -1,8 +1,11 @@
-import { autoAssignComponentPinMap, COMPONENT_CATALOG, ESP32_BOARD_DIMS } from './esp32Pinout';
+import { autoAssignComponentPinMap, COMPONENT_CATALOG } from './esp32Pinout';
 import { auditCircuitWiring, buildCircuitNetlist } from './circuitNetlist';
 import { solveCircuitMna } from './circuitMna';
 import { verifySketchInBrowser } from './clientCompileCheck';
-import { DEFAULT_ENCLOSURE_CONFIG } from './enclosureBuilder';
+import {
+  computeAutoFitEnclosurePatch,
+  DEFAULT_ENCLOSURE_CONFIG,
+} from './enclosureBuilder';
 import {
   clampEnclosureConfigToHardware,
   connectAnyWire,
@@ -13,6 +16,16 @@ import {
   getEsp32Footprint,
   resolveNonOverlappingPose,
 } from './layoutPhysics';
+import {
+  evaluateWireEnclosureFit,
+  makeExtraWireId,
+  makePinMapWireId,
+  normalizeTargetWireId,
+  organizeCircuitWires,
+  resolveCircuitWirePaths,
+  type WireBundleGrouping,
+  type WireOrganizeStrategy,
+} from './wireOrganizer';
 import {
   BOARD_HARDWARE_PROFILES,
   CanonicalBoardModelId,
@@ -37,13 +50,15 @@ import {
   PlacedComponent,
   SimEngineMode,
   SimulationState,
+  WireClipAnchor,
   WireConnection,
   WireEndpointRef,
+  WireRouteSpec,
 } from './types';
 
 export interface McpToolSchema {
   name: string;
-  category: 'inspect' | 'layout_wire' | 'firmware_debug' | 'enclosure' | 'hardware_link';
+  category: 'inspect' | 'layout_wire' | 'firmware_debug' | 'enclosure' | 'hardware_link' | 'gateway';
   description: string;
   mutatesWorkspace: boolean;
   inputSchema: {
@@ -53,7 +68,7 @@ export interface McpToolSchema {
   };
 }
 
-export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
+export const MCP_ACTION_CATALOG: McpToolSchema[] = [
   {
     name: 'get_workspace_state',
     category: 'inspect',
@@ -132,28 +147,84 @@ export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
     name: 'set_wiring',
     category: 'layout_wire',
     description:
-      'Connect or disconnect wires between ESP32 pins, component pins, and breadboard sockets using structured WireEndpointRef objects.',
+      'Connect, disconnect, or set custom 3D wire routes and workbench cable clip anchors using structured WireEndpointRef objects, wireRoutes patches, and wireClips.',
     mutatesWorkspace: true,
     inputSchema: {
       type: 'object',
       properties: {
         connect: {
           type: 'array',
-          description: 'Array of { from: { kind: "esp32", pinLabel } | { kind: "comp", compId, pinKey }, to: ... }',
+          description:
+            'Array of { from: WireEndpointRef, to: WireEndpointRef, color?, route?: WireRouteSpec }',
         },
         disconnectExtraWireIds: { type: 'array', items: { type: 'string' } },
         disconnectComponentPins: {
           type: 'array',
           description: 'Array of { compId, pinKey }',
         },
+        wireRoutes: {
+          type: 'object',
+          description:
+            'Map of wireId ("pinMap:<compId>:<pinKey>" or "extra:<wireId>") -> WireRouteSpec | null (null resets to auto)',
+        },
+        wireClips: {
+          type: 'array',
+          description: 'Array of WireClipAnchor { id, xMm, yMm?, zMm, rotationDeg?, widthMm? } to upsert',
+        },
+        removeClipIds: {
+          type: 'array',
+          items: { type: 'string' },
+        },
       },
     },
+  },
+  {
+    name: 'organize_wires',
+    category: 'layout_wire',
+    description:
+      'Automatically organize and dress 3D jumper wires (perimeter_bus, low_profile, under_pcb, clear_displays, reset_auto) around keepout zones while respecting rigid DuPont plug housings, minimum 4.5mm bend radius, and actual PCB standoff height.',
+    mutatesWorkspace: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        strategy: {
+          type: 'string',
+          enum: ['perimeter_bus', 'low_profile', 'under_pcb', 'clear_displays', 'reset_auto'],
+        },
+        wireIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional subset of wireIds to dress; defaults to all wires',
+        },
+        preserveCustom: {
+          type: 'boolean',
+          description: 'Skip wires manually sculpted by user (default true)',
+        },
+        bundleBy: {
+          type: 'string',
+          enum: ['power_signal', 'side', 'none'],
+        },
+        addClips: {
+          type: 'boolean',
+          description: 'Place physical U-channel cable clips along perimeter lanes when routing perimeter_bus/clear_displays',
+        },
+      },
+      required: ['strategy'],
+    },
+  },
+  {
+    name: 'inspect_wire_clearance',
+    category: 'inspect',
+    description:
+      'Audit all 3D jumper wires against enclosure walls, lid, downward lip, M3 screw bosses, sloped roof, display/MCU occlusion, and minimum conductor bend radius (R >= 4.5mm).',
+    mutatesWorkspace: false,
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'validate_circuit_and_layout',
     category: 'layout_wire',
     description:
-      'Run the real electrical MNA solver, netlist wiring audit (power/GND/input-only GPIO/I2C pull-up checks), and 3D bounding-box overlap collision audit.',
+      'Run the real electrical MNA solver, netlist wiring audit (power/GND/input-only GPIO/I2C pull-up checks), 3D bounding-box overlap collision audit, and physical wire/enclosure clearance audit.',
     mutatesWorkspace: false,
     inputSchema: { type: 'object', properties: {} },
   },
@@ -302,6 +373,93 @@ export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
   },
 ];
 
+/**
+ * Exactly 2 Universal MCP Gateway Tools exposed to all MCP clients (Gemini Web, Cursor, Claude, Stdio):
+ *  1. `studio_inspect` — read-only inspection across workspace, catalog/pinouts, telemetry, audit, 3D viewport PNG, and hardware links
+ *  2. `studio_execute` — batched execution of 3D layout, wiring, firmware, simulation, test assertions, and CAD enclosure actions
+ */
+export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
+  {
+    name: 'studio_inspect',
+    category: 'gateway',
+    description:
+      'Read-only ESP32 Studio inspector. Pass include: ["workspace","catalog","telemetry","validate","wire_clearance","viewport","hardware_link"] (defaults to ["workspace"]) to fetch live 3D board/component/wire/firmware state, hardware catalog & pinouts, debug telemetry, electrical MNA + collision audit, physical wire/enclosure clearance report, a 3D PNG screenshot (cameraPreset: iso|top|front|side|enclosure), or USB hardware link info in a single call.',
+    mutatesWorkspace: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        include: {
+          type: 'array',
+          description:
+            'Sections to return: workspace, catalog, telemetry, validate, wire_clearance, viewport, hardware_link (default: ["workspace"])',
+          items: {
+            type: 'string',
+            enum: ['workspace', 'catalog', 'telemetry', 'validate', 'wire_clearance', 'viewport', 'hardware_link'],
+          },
+        },
+        category: {
+          type: 'string',
+          description: 'Optional catalog filter: mcu, board, output, input, sensor, display, actuator, power, prop',
+        },
+        cameraPreset: {
+          type: 'string',
+          enum: ['iso', 'top', 'front', 'side', 'enclosure'],
+          description: 'Camera preset when "viewport" is included',
+        },
+        sceneBoardId: { type: 'string', description: 'Board id for hardware_link (default "main")' },
+        probeHandshakeBanner: { type: 'string', description: 'Optional USB probe handshake banner' },
+        includeTwinShim: { type: 'boolean', description: 'Include Hardware Twin shim sketch in hardware_link' },
+      },
+    },
+  },
+  {
+    name: 'studio_execute',
+    category: 'gateway',
+    description:
+      'Batch-execute one or more ESP32 Studio actions sequentially in one turn with a single Undo checkpoint. Each item in actions requires "action" plus its parameters: upsert_components ({items, replaceAll?}), remove_components ({ids}), set_wiring ({connect?, disconnectExtraWireIds?, disconnectComponentPins?, wireRoutes?, wireClips?, removeClipIds?}), organize_wires ({strategy, wireIds?, preserveCustom?, bundleBy?, addClips?}), inspect_wire_clearance ({}), update_firmware ({boardId?, code, engineMode?}), compile_firmware ({board?, boardId?}), control_simulation ({action: "start"|"stop"|"reset"}), set_environment_inputs ({temperatureC?, humidityPct?, distanceCm?, lightLux?, motionDetected?, gasPpm?, soilMoisturePct?, potValues?, buttonStates?}), run_test_scenario ({durationMs?, envOverrides?, assertions?}), design_enclosure ({patch?, autoFit?, showInSimulator?, addCutout?}), capture_3d_viewport ({cameraPreset?}), validate_circuit_and_layout ({}), read_debug_telemetry ({}), link_hardware_board ({sceneBoardId?, probeHandshakeBanner?, includeTwinShim?}).',
+    mutatesWorkspace: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        actions: {
+          type: 'array',
+          description:
+            'Ordered list of actions to apply sequentially against the live workspace snapshot (max 30 per batch).',
+          items: {
+            type: 'object',
+            properties: {
+              action: {
+                type: 'string',
+                enum: [
+                  'upsert_components',
+                  'remove_components',
+                  'set_wiring',
+                  'organize_wires',
+                  'inspect_wire_clearance',
+                  'update_firmware',
+                  'compile_firmware',
+                  'control_simulation',
+                  'set_environment_inputs',
+                  'run_test_scenario',
+                  'design_enclosure',
+                  'capture_3d_viewport',
+                  'validate_circuit_and_layout',
+                  'read_debug_telemetry',
+                  'link_hardware_board',
+                  'get_workspace_state',
+                  'list_catalog_and_pinouts',
+                ],
+              },
+            },
+            required: ['action'],
+          },
+        },
+      },
+      required: ['actions'],
+    },
+  },
+];
+
 export interface StudioWorkspaceSnapshot {
   projectName: string;
   boardPresent: boolean;
@@ -310,6 +468,8 @@ export interface StudioWorkspaceSnapshot {
   boardCodes: Record<string, string>;
   components: PlacedComponent[];
   extraWires: WireConnection[];
+  wireRoutes?: Record<string, WireRouteSpec>;
+  wireClips?: WireClipAnchor[];
   enclosureConfig: EnclosureConfig;
   showEnclosureInSim: boolean;
   enclosureMetrics: EnclosureMetrics | null;
@@ -390,53 +550,6 @@ function checkLayoutOverlaps(
     }
   }
   return overlaps;
-}
-
-function computeAutoFitEnclosure(
-  baseConfig: EnclosureConfig,
-  boardPose: BoardPose,
-  boardPresent: boolean,
-  components: PlacedComponent[],
-): EnclosureConfig {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  let maxH = 18;
-
-  if (boardPresent) {
-    const fp = getEsp32Footprint(boardPose);
-    minX = Math.min(minX, boardPose.xMm - fp.halfW);
-    maxX = Math.max(maxX, boardPose.xMm + fp.halfW);
-    minZ = Math.min(minZ, boardPose.zMm - fp.halfL);
-    maxZ = Math.max(maxZ, boardPose.zMm + fp.halfL);
-    maxH = Math.max(maxH, ESP32_BOARD_DIMS.totalHeightMm + 10);
-  }
-  for (const c of components) {
-    const spec = COMPONENT_CATALOG[c.type];
-    if (!spec || spec.category === 'prop') continue;
-    const fp = getComponentFootprint(c);
-    minX = Math.min(minX, c.xMm - fp.halfW);
-    maxX = Math.max(maxX, c.xMm + fp.halfW);
-    minZ = Math.min(minZ, c.zMm - fp.halfL);
-    maxZ = Math.max(maxZ, c.zMm + fp.halfL);
-    maxH = Math.max(maxH, spec.footprintMm.height + 10);
-  }
-
-  if (!Number.isFinite(minX)) {
-    return clampEnclosureConfigToHardware(baseConfig, boardPose, boardPresent, components);
-  }
-
-  const margin = 8;
-  const candidate: EnclosureConfig = {
-    ...baseConfig,
-    innerWidthMm: Math.max(46, Math.ceil(maxX - minX + margin * 2)),
-    innerLengthMm: Math.max(66, Math.ceil(maxZ - minZ + margin * 2)),
-    innerHeightMm: Math.max(24, Math.ceil(maxH + baseConfig.standoffHeightMm + 4)),
-    offsetXMm: Math.round((minX + maxX) / 2),
-    offsetZMm: Math.round((minZ + maxZ) / 2),
-  };
-  return clampEnclosureConfigToHardware(candidate, boardPose, boardPresent, components);
 }
 
 /**
@@ -595,13 +708,252 @@ export function runDeterministicTestScenario(params: {
   };
 }
 
+const INSPECT_SECTION_TO_ACTION: Record<string, string> = {
+  workspace: 'get_workspace_state',
+  get_workspace_state: 'get_workspace_state',
+  catalog: 'list_catalog_and_pinouts',
+  list_catalog_and_pinouts: 'list_catalog_and_pinouts',
+  telemetry: 'read_debug_telemetry',
+  read_debug_telemetry: 'read_debug_telemetry',
+  validate: 'validate_circuit_and_layout',
+  validate_circuit_and_layout: 'validate_circuit_and_layout',
+  wire_clearance: 'inspect_wire_clearance',
+  inspect_wire_clearance: 'inspect_wire_clearance',
+  viewport: 'capture_3d_viewport',
+  capture_3d_viewport: 'capture_3d_viewport',
+  hardware_link: 'link_hardware_board',
+  link_hardware_board: 'link_hardware_board',
+};
+
 /**
  * Unified Studio Command Executor — shared by:
- *   1. Live Browser MCP Bridge (executing commands from external AI via `/api/mcp`)
+ *   1. Live Browser MCP Bridge (executing gateway `studio_inspect` / `studio_execute` or direct actions)
  *   2. Built-in MCP Inspector & Quick AI Design Recipes inside `McpStudioDrawer`
  *   3. Automated `node:test` unit tests
  */
 export async function executeStudioCommand(
+  snapshot: StudioWorkspaceSnapshot,
+  toolName: string,
+  args: Record<string, unknown> = {},
+  hooks: StudioCommandHooks = {},
+): Promise<StudioCommandResult> {
+  if (toolName === 'studio_inspect') {
+    const rawInclude = Array.isArray(args.include) ? args.include : ['workspace'];
+    const requestedSections = (rawInclude.length > 0 ? rawInclude : ['workspace'])
+      .map((s) => String(s).trim().toLowerCase())
+      .filter((s) => s.length > 0);
+
+    const sections: Record<string, unknown> = {};
+    const errors: string[] = [];
+    const summaries: string[] = [];
+    let capturedDataUrl: string | null = null;
+    let capturedPreset: string | undefined;
+
+    for (const sec of requestedSections) {
+      const mappedAction = INSPECT_SECTION_TO_ACTION[sec];
+      if (!mappedAction) {
+        errors.push(`Unknown inspect section: "${sec}"`);
+        continue;
+      }
+      const actionArgs: Record<string, unknown> = {};
+      if (mappedAction === 'list_catalog_and_pinouts' && typeof args.category === 'string') {
+        actionArgs.category = args.category;
+      } else if (mappedAction === 'capture_3d_viewport' && typeof args.cameraPreset === 'string') {
+        actionArgs.cameraPreset = args.cameraPreset;
+      } else if (mappedAction === 'link_hardware_board') {
+        if (typeof args.sceneBoardId === 'string') actionArgs.sceneBoardId = args.sceneBoardId;
+        if (typeof args.probeHandshakeBanner === 'string') {
+          actionArgs.probeHandshakeBanner = args.probeHandshakeBanner;
+        }
+        if (typeof args.includeTwinShim === 'boolean') {
+          actionArgs.includeTwinShim = args.includeTwinShim;
+        }
+      }
+
+      const sub = await executeSingleStudioCommand(snapshot, mappedAction, actionArgs, hooks);
+      summaries.push(sub.summary);
+      if (!sub.ok && sub.error) errors.push(`${sec}: ${sub.error}`);
+
+      if (mappedAction === 'capture_3d_viewport') {
+        const { imageDataUrl, ...rest } = sub.data as { imageDataUrl?: unknown } & Record<string, unknown>;
+        if (typeof imageDataUrl === 'string' && imageDataUrl.startsWith('data:image/png;base64,')) {
+          capturedDataUrl = imageDataUrl;
+          capturedPreset = typeof rest.cameraPreset === 'string' ? rest.cameraPreset : undefined;
+        }
+        sections[sec] = {
+          ...rest,
+          captured: Boolean(capturedDataUrl),
+        };
+      } else {
+        sections[sec] = sub.data;
+      }
+    }
+
+    const ok = errors.length === 0;
+    return {
+      ok,
+      toolName: 'studio_inspect',
+      mutated: false,
+      summary: summaries.length > 0 ? summaries.join(' · ') : 'Inspected studio workspace',
+      data: {
+        ...sections,
+        ...(capturedDataUrl ? { imageDataUrl: capturedDataUrl, cameraPreset: capturedPreset ?? 'current' } : {}),
+      },
+      error: ok ? undefined : errors.join('; '),
+    };
+  }
+
+  if (toolName === 'studio_execute') {
+    const rawList = Array.isArray(args.actions)
+      ? args.actions
+      : Array.isArray(args.batch)
+        ? args.batch
+        : [];
+    if (rawList.length === 0) {
+      return {
+        ok: false,
+        toolName: 'studio_execute',
+        mutated: false,
+        summary: 'No actions provided to studio_execute',
+        data: {},
+        error: 'Expected non-empty array in args.actions',
+      };
+    }
+
+    let workingSnap = snapshot;
+    let didMutate = false;
+    const stepResults: Array<{
+      step: number;
+      action: string;
+      ok: boolean;
+      mutated: boolean;
+      summary: string;
+      data: Record<string, unknown>;
+      error?: string;
+    }> = [];
+    let capturedDataUrl: string | null = null;
+    let capturedPreset: string | undefined;
+
+    for (let i = 0; i < Math.min(rawList.length, 30); i++) {
+      const rawItem = rawList[i];
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+        stepResults.push({
+          step: i + 1,
+          action: 'unknown',
+          ok: false,
+          mutated: false,
+          summary: `Step ${i + 1}: Invalid action entry`,
+          data: {},
+          error: 'Each item in actions must be an object with { action, ... }',
+        });
+        continue;
+      }
+
+      const itemObj = rawItem as Record<string, unknown>;
+      const actionName =
+        typeof itemObj.action === 'string' && itemObj.action.trim()
+          ? itemObj.action.trim()
+          : typeof itemObj.tool === 'string' && itemObj.tool.trim()
+            ? itemObj.tool.trim()
+            : '';
+
+      if (!actionName || actionName === 'studio_execute' || actionName === 'studio_inspect') {
+        stepResults.push({
+          step: i + 1,
+          action: actionName || 'missing',
+          ok: false,
+          mutated: false,
+          summary: `Step ${i + 1}: Invalid or missing action name`,
+          data: {},
+          error: 'Each step requires a valid hardware/simulation action name',
+        });
+        continue;
+      }
+
+      const rawActionArgs =
+        itemObj.args && typeof itemObj.args === 'object' && !Array.isArray(itemObj.args)
+          ? { ...(itemObj.args as Record<string, unknown>) }
+          : (() => {
+              const copy: Record<string, unknown> = { ...itemObj };
+              // Preserve inner `action` if it is a control_simulation sub-action string AND `subAction`/`mode` was used;
+              // for control_simulation inside studio_execute callers pass `{ action: "control_simulation", mode: "start" }`
+              // or `{ action: "control_simulation", args: { action: "start" } }` or `{ action: "control_simulation", state: "start" }`.
+              delete copy.action;
+              delete copy.tool;
+              if (actionName === 'control_simulation' && typeof copy.action !== 'string') {
+                if (typeof copy.mode === 'string') copy.action = copy.mode;
+                else if (typeof copy.state === 'string') copy.action = copy.state;
+                else if (typeof copy.command === 'string') copy.action = copy.command;
+              }
+              return copy;
+            })();
+
+      const res = await executeSingleStudioCommand(workingSnap, actionName, rawActionArgs, hooks);
+      if (res.mutated && res.nextSnapshot) {
+        workingSnap = res.nextSnapshot;
+        didMutate = true;
+      } else if (res.mutated) {
+        didMutate = true;
+      }
+
+      let sanitizedStepData = res.data;
+      if (
+        actionName === 'capture_3d_viewport' &&
+        typeof res.data.imageDataUrl === 'string' &&
+        res.data.imageDataUrl.startsWith('data:image/png;base64,')
+      ) {
+        capturedDataUrl = res.data.imageDataUrl;
+        capturedPreset =
+          typeof res.data.cameraPreset === 'string' ? res.data.cameraPreset : undefined;
+        const { imageDataUrl: _omit, ...rest } = res.data;
+        sanitizedStepData = { ...rest, captured: true };
+      }
+
+      stepResults.push({
+        step: i + 1,
+        action: actionName,
+        ok: res.ok,
+        mutated: res.mutated,
+        summary: res.summary,
+        data: sanitizedStepData,
+        ...(res.error ? { error: res.error } : {}),
+      });
+    }
+
+    const okCount = stepResults.filter((s) => s.ok).length;
+    const allOk = okCount === stepResults.length;
+    const failedErrors = stepResults
+      .filter((s) => !s.ok && s.error)
+      .map((s) => `${s.action}: ${s.error}`);
+
+    return {
+      ok: allOk,
+      toolName: 'studio_execute',
+      mutated: didMutate,
+      summary: `Executed ${stepResults.length} action(s) (${okCount}/${stepResults.length} succeeded)`,
+      data: {
+        totalSteps: stepResults.length,
+        succeededSteps: okCount,
+        steps: stepResults,
+        workspaceSummary: {
+          projectName: workingSnap.projectName,
+          componentCount: workingSnap.components.length,
+          extraWireCount: workingSnap.extraWires.length,
+          showEnclosureInSim: workingSnap.showEnclosureInSim,
+        },
+        ...(capturedDataUrl
+          ? { imageDataUrl: capturedDataUrl, cameraPreset: capturedPreset ?? 'current' }
+          : {}),
+      },
+      ...(didMutate ? { nextSnapshot: workingSnap } : {}),
+      ...(failedErrors.length > 0 ? { error: failedErrors.join('; ') } : {}),
+    };
+  }
+
+  return executeSingleStudioCommand(snapshot, toolName, args, hooks);
+}
+
+async function executeSingleStudioCommand(
   snapshot: StudioWorkspaceSnapshot,
   toolName: string,
   args: Record<string, unknown> = {},
@@ -621,6 +973,8 @@ export async function executeStudioCommand(
           engineMode: snapshot.engineMode,
           components: snapshot.components,
           extraWires: snapshot.extraWires,
+          wireRoutes: snapshot.wireRoutes ?? {},
+          wireClips: snapshot.wireClips ?? [],
           code: snapshot.code,
           boardCodes: snapshot.boardCodes,
           enclosureConfig: snapshot.enclosureConfig,
@@ -825,11 +1179,26 @@ export async function executeStudioCommand(
       const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
       const idSet = new Set(ids);
       const nextComps = snapshot.components.filter((c) => !idSet.has(c.id));
+      const removedWireIds = new Set<string>();
+      for (const ew of snapshot.extraWires) {
+        if (
+          (ew.from.kind === 'comp' && idSet.has(ew.from.compId)) ||
+          (ew.to.kind === 'comp' && idSet.has(ew.to.compId))
+        ) {
+          removedWireIds.add(makeExtraWireId(ew.id));
+        }
+      }
       const nextWires = snapshot.extraWires.filter(
         (w) =>
           !(w.from.kind === 'comp' && idSet.has(w.from.compId)) &&
           !(w.to.kind === 'comp' && idSet.has(w.to.compId)),
       );
+      const nextWireRoutes: Record<string, WireRouteSpec> = {};
+      for (const [k, v] of Object.entries(snapshot.wireRoutes ?? {})) {
+        if (removedWireIds.has(k)) continue;
+        const ownedByRemoved = ids.some((id) => k.startsWith(`pinMap:${id}:`));
+        if (!ownedByRemoved) nextWireRoutes[k] = v;
+      }
       const nextBoardCodes = { ...snapshot.boardCodes };
       for (const id of ids) delete nextBoardCodes[id];
       return {
@@ -842,6 +1211,7 @@ export async function executeStudioCommand(
           ...snapshot,
           components: nextComps,
           extraWires: nextWires,
+          wireRoutes: nextWireRoutes,
           boardCodes: nextBoardCodes,
         },
       };
@@ -850,12 +1220,17 @@ export async function executeStudioCommand(
     case 'set_wiring': {
       let nextComps = [...snapshot.components];
       let nextWires = [...snapshot.extraWires];
+      const nextWireRoutes: Record<string, WireRouteSpec> = { ...(snapshot.wireRoutes ?? {}) };
+      let nextClips: WireClipAnchor[] = [...(snapshot.wireClips ?? [])];
       let connectedCount = 0;
       let disconnectedCount = 0;
 
       if (Array.isArray(args.disconnectExtraWireIds)) {
         for (const wid of args.disconnectExtraWireIds) {
-          nextWires = disconnectExtraWire(nextWires, String(wid));
+          const sId = String(wid);
+          nextWires = disconnectExtraWire(nextWires, sId);
+          delete nextWireRoutes[makeExtraWireId(sId)];
+          delete nextWireRoutes[sId];
           disconnectedCount++;
         }
       }
@@ -866,6 +1241,7 @@ export async function executeStudioCommand(
           const obj = item as { compId?: unknown; pinKey?: unknown };
           if (typeof obj.compId === 'string' && typeof obj.pinKey === 'string') {
             nextComps = disconnectComponentWire(nextComps, obj.compId, obj.pinKey);
+            delete nextWireRoutes[makePinMapWireId(obj.compId, obj.pinKey)];
             disconnectedCount++;
           }
         }
@@ -874,12 +1250,67 @@ export async function executeStudioCommand(
       if (Array.isArray(args.connect)) {
         for (const item of args.connect) {
           if (!item || typeof item !== 'object') continue;
-          const pair = item as { from?: WireEndpointRef; to?: WireEndpointRef };
+          const pair = item as {
+            from?: WireEndpointRef;
+            to?: WireEndpointRef;
+            color?: string;
+            route?: WireRouteSpec;
+          };
           if (!pair.from || !pair.to) continue;
-          const res = connectAnyWire(nextComps, nextWires, pair.from, pair.to);
+          const res = connectAnyWire(nextComps, nextWires, pair.from, pair.to, pair.color);
           nextComps = res.components;
           nextWires = res.extraWires;
           connectedCount++;
+          if (pair.route && typeof pair.route === 'object') {
+            if (res.createdExtraWireId) {
+              nextWireRoutes[makeExtraWireId(res.createdExtraWireId)] = pair.route;
+            } else if (pair.from.kind === 'comp' && pair.to.kind === 'esp32') {
+              nextWireRoutes[makePinMapWireId(pair.from.compId, pair.from.pinKey)] = pair.route;
+            } else if (pair.to.kind === 'comp' && pair.from.kind === 'esp32') {
+              nextWireRoutes[makePinMapWireId(pair.to.compId, pair.to.pinKey)] = pair.route;
+            }
+          }
+        }
+      }
+
+      if (args.wireRoutes && typeof args.wireRoutes === 'object' && !Array.isArray(args.wireRoutes)) {
+        for (const [rawId, spec] of Object.entries(args.wireRoutes as Record<string, unknown>)) {
+          const normId = normalizeTargetWireId(rawId, nextComps, nextWires);
+          if (spec === null) {
+            delete nextWireRoutes[normId];
+            delete nextWireRoutes[rawId];
+          } else if (spec && typeof spec === 'object') {
+            nextWireRoutes[normId] = spec as WireRouteSpec;
+          }
+        }
+      }
+
+      if (Array.isArray(args.removeClipIds)) {
+        const rmSet = new Set(args.removeClipIds.map(String));
+        nextClips = nextClips.filter((c) => !rmSet.has(c.id));
+      }
+
+      if (Array.isArray(args.wireClips)) {
+        for (let i = 0; i < args.wireClips.length; i++) {
+          const rawClip = args.wireClips[i];
+          if (!rawClip || typeof rawClip !== 'object') continue;
+          const c = rawClip as Partial<WireClipAnchor>;
+          if (typeof c.xMm !== 'number' || typeof c.zMm !== 'number') continue;
+          const clipId =
+            typeof c.id === 'string' && c.id.trim()
+              ? c.id.trim()
+              : `clip-mcp-${Date.now()}-${i}`;
+          const clipObj: WireClipAnchor = {
+            id: clipId,
+            xMm: c.xMm,
+            yMm: typeof c.yMm === 'number' ? c.yMm : 0,
+            zMm: c.zMm,
+            rotationDeg: typeof c.rotationDeg === 'number' ? c.rotationDeg : 0,
+            widthMm: typeof c.widthMm === 'number' ? c.widthMm : 9,
+          };
+          const idx = nextClips.findIndex((item) => item.id === clipId);
+          if (idx >= 0) nextClips[idx] = clipObj;
+          else nextClips.push(clipObj);
         }
       }
 
@@ -887,12 +1318,115 @@ export async function executeStudioCommand(
         ok: true,
         toolName,
         mutated: true,
-        summary: `Updated wiring (+${connectedCount} connected, -${disconnectedCount} disconnected)`,
-        data: { connectedCount, disconnectedCount, extraWireCount: nextWires.length },
+        summary: `Updated wiring (+${connectedCount} connected, -${disconnectedCount} disconnected, ${Object.keys(nextWireRoutes).length} custom routes, ${nextClips.length} clips)`,
+        data: {
+          connectedCount,
+          disconnectedCount,
+          extraWireCount: nextWires.length,
+          customRouteCount: Object.keys(nextWireRoutes).length,
+          clipCount: nextClips.length,
+        },
         nextSnapshot: {
           ...snapshot,
           components: nextComps,
           extraWires: nextWires,
+          wireRoutes: nextWireRoutes,
+          wireClips: nextClips,
+        },
+      };
+    }
+
+    case 'organize_wires': {
+      const strategyRaw = String(args.strategy ?? 'perimeter_bus');
+      const allowedStrategies: WireOrganizeStrategy[] = [
+        'perimeter_bus',
+        'low_profile',
+        'under_pcb',
+        'clear_displays',
+        'reset_auto',
+      ];
+      if (!allowedStrategies.includes(strategyRaw as WireOrganizeStrategy)) {
+        return {
+          ok: false,
+          toolName,
+          mutated: false,
+          summary: `Invalid wire organize strategy: "${strategyRaw}"`,
+          data: {},
+          error: `strategy must be one of: ${allowedStrategies.join(', ')}`,
+        };
+      }
+      const strategy = strategyRaw as WireOrganizeStrategy;
+      const bundleBy: WireBundleGrouping =
+        args.bundleBy === 'side' || args.bundleBy === 'none' ? args.bundleBy : 'power_signal';
+      const result = organizeCircuitWires({
+        strategy,
+        wireIds: Array.isArray(args.wireIds) ? args.wireIds.map(String) : undefined,
+        preserveCustom: args.preserveCustom !== false,
+        bundleBy,
+        addClips: args.addClips === true,
+        boardPose: snapshot.boardPose,
+        boardPresent: snapshot.boardPresent,
+        components: snapshot.components,
+        extraWires: snapshot.extraWires,
+        wireRoutes: snapshot.wireRoutes,
+        wireClips: snapshot.wireClips,
+        enclosureConfig: snapshot.enclosureConfig,
+      });
+
+      return {
+        ok: true,
+        toolName,
+        mutated: true,
+        summary:
+          `Organized ${result.organizedCount} wire(s) [${strategy}]` +
+          (result.physicallySkipped.length > 0
+            ? ` · ${result.physicallySkipped.length} fallback(s) for physical clearance`
+            : '') +
+          ` · peak ${result.report.peakWireYmm}mm`,
+        data: {
+          strategy,
+          organizedCount: result.organizedCount,
+          physicallySkipped: result.physicallySkipped,
+          report: result.report,
+          wireRoutes: result.wireRoutes,
+          wireClips: result.wireClips,
+        },
+        nextSnapshot: {
+          ...snapshot,
+          wireRoutes: result.wireRoutes,
+          wireClips: result.wireClips,
+        },
+      };
+    }
+
+    case 'inspect_wire_clearance': {
+      const resolved = resolveCircuitWirePaths({
+        boardPose: snapshot.boardPose,
+        boardPresent: snapshot.boardPresent,
+        components: snapshot.components,
+        extraWires: snapshot.extraWires,
+        wireRoutes: snapshot.wireRoutes,
+        wireClips: snapshot.wireClips,
+        enclosureConfig: snapshot.enclosureConfig,
+      });
+      const report = evaluateWireEnclosureFit(
+        resolved.wires,
+        snapshot.enclosureConfig,
+        snapshot.boardPose,
+        snapshot.boardPresent,
+        snapshot.components,
+      );
+      return {
+        ok: true,
+        toolName,
+        mutated: false,
+        summary: report.fitsInsideEnclosure
+          ? `Wires clear enclosure (+${report.enclosureRoofClearanceMm}mm roof margin, ${report.occludedItems.length} occlusions, ${report.bendRadiusWarnings.length} bend warnings)`
+          : `${report.collidingSegments.length} wire-enclosure collision(s) detected — need innerHeight >= ${report.requiredInnerHeightForWiresMm}mm`,
+        data: {
+          ...report,
+          wireRoutes: snapshot.wireRoutes ?? {},
+          wireClips: snapshot.wireClips ?? [],
         },
       };
     }
@@ -915,18 +1449,37 @@ export async function executeStudioCommand(
         snapshot.boardPose,
         snapshot.components,
       );
+      const resolvedWires = resolveCircuitWirePaths({
+        boardPose: snapshot.boardPose,
+        boardPresent: snapshot.boardPresent,
+        components: snapshot.components,
+        extraWires: snapshot.extraWires,
+        wireRoutes: snapshot.wireRoutes,
+        wireClips: snapshot.wireClips,
+        enclosureConfig: snapshot.enclosureConfig,
+      });
+      const wireFit = evaluateWireEnclosureFit(
+        resolvedWires.wires,
+        snapshot.enclosureConfig,
+        snapshot.boardPose,
+        snapshot.boardPresent,
+        snapshot.components,
+      );
+      const enclosureWireBlocking =
+        snapshot.showEnclosureInSim && !wireFit.fitsInsideEnclosure;
       const ok =
         !mna.shortCircuit &&
         mna.overvoltageGpio.length === 0 &&
         overlaps.length === 0 &&
-        wiringAudit.filter((w) => w.severity === 'error').length === 0;
+        wiringAudit.filter((w) => w.severity === 'error').length === 0 &&
+        !enclosureWireBlocking;
       return {
         ok: true,
         toolName,
         mutated: false,
         summary: ok
           ? `Circuit & layout valid (${mna.totalCurrentMa.toFixed(1)} mA, 0 overlaps)`
-          : `Found ${wiringAudit.length} wiring issue(s), ${overlaps.length} 3D overlap(s)`,
+          : `Found ${wiringAudit.length} wiring issue(s), ${overlaps.length} 3D overlap(s), ${wireFit.collidingSegments.length} enclosure wire collision(s)`,
         data: {
           valid: ok,
           shortCircuit: mna.shortCircuit,
@@ -939,6 +1492,7 @@ export async function executeStudioCommand(
             messageTh: w.messageTh,
           })),
           overlaps,
+          wireFit,
         },
       };
     }
@@ -1137,8 +1691,19 @@ export async function executeStudioCommand(
       }
 
       if (args.autoFit === true) {
-        nextCfg = computeAutoFitEnclosure(
+        const autoPatch = computeAutoFitEnclosurePatch(
+          snapshot.boardPose,
+          snapshot.components,
           nextCfg,
+          snapshot.boardPresent,
+          {
+            extraWires: snapshot.extraWires,
+            wireRoutes: snapshot.wireRoutes,
+            wireClips: snapshot.wireClips,
+          },
+        );
+        nextCfg = clampEnclosureConfigToHardware(
+          { ...nextCfg, ...autoPatch },
           snapshot.boardPose,
           snapshot.boardPresent,
           snapshot.components,

@@ -10,12 +10,14 @@ import {
   buildEsp32BoardGroup,
   buildJumperWireMesh,
   buildPinSplitterAdapterMesh,
+  buildWireClipMesh,
   buildWireCurve,
   ComponentVisualHandle,
   computeSharedPinPorts,
   ensureHardwareFontsReady,
   Esp32BoardHandles,
   getEsp32PinWorldLocalPos,
+  getPlugTailLength,
   JumperWireHandle,
   JumperWireMeta,
   PinSplitterVisualHandle,
@@ -25,7 +27,15 @@ import {
   type WireEndPinKind,
   type WireObstacleBox,
   type WirePolylineSample,
+  type WireRouteBuildOptions,
 } from '@/lib/esp32Model';
+import {
+  buildClipGuidedWaypoints,
+  makeExtraWireId,
+  makePinMapWireId,
+  resolveWireRouteSpec,
+  selectionTargetToWireId,
+} from '@/lib/wireOrganizer';
 import { isMcuBoardType } from '@/lib/boardModels';
 import {
   buildSmartInsertForBoardSubpart,
@@ -74,11 +84,15 @@ import {
   SelectionTarget,
   SimulationState,
   ViewPresentation,
+  WireClearanceReport,
+  WireClipAnchor,
   WireConnection,
   WireEndpointRef,
+  WireRouteSpec,
+  WireWaypoint,
   WorkspaceMode,
 } from '@/lib/types';
-import { Code2, Crosshair, PlusCircle, Trash2 } from 'lucide-react';
+import { Code2, Crosshair, GitBranch, Paperclip, PlusCircle, RotateCcw, Trash2, Waypoints } from 'lucide-react';
 import {
   describeComponentCallout,
   describeComponentPinCallout,
@@ -146,6 +160,14 @@ export interface Workbench3DProps {
   onDeleteTarget?: (target: SelectionTarget) => void;
   onEnclosureBuilt?: (built: BuiltEnclosureGeometries, metrics: EnclosureMetrics) => void;
   captureViewportRef?: React.MutableRefObject<(() => string | null) | null>;
+  wireRoutes?: Record<string, WireRouteSpec>;
+  wireClips?: WireClipAnchor[];
+  wireFitReport?: WireClearanceReport | null;
+  clipPlaceMode?: boolean;
+  onUpdateWireRoute?: (wireId: string, spec: WireRouteSpec | null) => void;
+  onAddWireClip?: (xMm: number, zMm: number) => void;
+  onMoveWireClip?: (id: string, xMm: number, zMm: number) => void;
+  onDeleteWireClip?: (id: string) => void;
 }
 
 interface ProjectedCallout {
@@ -171,6 +193,12 @@ interface ContextMenuState {
   cursorSnippet?: string;
   selectionTarget?: SelectionTarget;
   canDelete: boolean;
+  wireContext?: {
+    wireId: string;
+    hitPointLocal?: { xMm: number; yMm: number; zMm: number };
+  };
+  clipId?: string;
+  groundPoint?: { xMm: number; zMm: number };
 }
 
 const CAMERA_PRESETS: Record<
@@ -222,6 +250,14 @@ export default function Workbench3D({
   onDeleteTarget,
   onEnclosureBuilt,
   captureViewportRef,
+  wireRoutes = {},
+  wireClips = [],
+  wireFitReport = null,
+  clipPlaceMode = false,
+  onUpdateWireRoute,
+  onAddWireClip,
+  onMoveWireClip,
+  onDeleteWireClip,
 }: Workbench3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const captureViewportRefHolder = useRef(captureViewportRef);
@@ -272,6 +308,10 @@ export default function Workbench3D({
     onCursorInsertCode,
     onDeleteTarget,
     onEnclosureBuilt,
+    onUpdateWireRoute,
+    onAddWireClip,
+    onMoveWireClip,
+    onDeleteWireClip,
   });
 
   const liveStateRef = useRef({
@@ -295,6 +335,10 @@ export default function Workbench3D({
     inspectSubparts,
     highlightedPinLabel,
     highlightedCompId,
+    wireRoutes,
+    wireClips,
+    wireFitReport,
+    clipPlaceMode,
   });
 
   useEffect(() => {
@@ -311,6 +355,10 @@ export default function Workbench3D({
       onCursorInsertCode,
       onDeleteTarget,
       onEnclosureBuilt,
+      onUpdateWireRoute,
+      onAddWireClip,
+      onMoveWireClip,
+      onDeleteWireClip,
     };
   }, [
     onSelect,
@@ -325,6 +373,10 @@ export default function Workbench3D({
     onCursorInsertCode,
     onDeleteTarget,
     onEnclosureBuilt,
+    onUpdateWireRoute,
+    onAddWireClip,
+    onMoveWireClip,
+    onDeleteWireClip,
   ]);
 
   useEffect(() => {
@@ -349,6 +401,10 @@ export default function Workbench3D({
       inspectSubparts,
       highlightedPinLabel,
       highlightedCompId,
+      wireRoutes,
+      wireClips,
+      wireFitReport,
+      clipPlaceMode,
     };
   }, [
     lang,
@@ -372,6 +428,10 @@ export default function Workbench3D({
     inspectSubparts,
     highlightedPinLabel,
     highlightedCompId,
+    wireRoutes,
+    wireClips,
+    wireFitReport,
+    clipPlaceMode,
   ]);
 
   const sceneCtrlRef = useRef<{
@@ -610,9 +670,41 @@ export default function Workbench3D({
     const compHandlesMap = new Map<string, CompHandleEntry>();
     let wireHandles: JumperWireHandle[] = [];
     let splitterHandles: PinSplitterVisualHandle[] = [];
+    let clipHandles: Array<{ id: string; mesh: THREE.Group; dispose: () => void }> = [];
     const wiresGroup = new THREE.Group();
     circuitRoot.add(wiresGroup);
+    const wireClipsGroup = new THREE.Group();
+    circuitRoot.add(wireClipsGroup);
+    const waypointHandlesGroup = new THREE.Group();
+    circuitRoot.add(waypointHandlesGroup);
+    const hazardMarkersGroup = new THREE.Group();
+    circuitRoot.add(hazardMarkersGroup);
     const netlistCache = createNetlistCache();
+
+    // Shared sculpting gizmo geometries & materials for selected-wire waypoints & hazard markers
+    const wpSphereGeo = new THREE.SphereGeometry(1.65, 16, 12);
+    const wpPickGeo = new THREE.SphereGeometry(2.85, 10, 8);
+    const wpConeGeo = new THREE.ConeGeometry(1.2, 2.7, 12);
+    const wpStemGeo = new THREE.CylinderGeometry(0.16, 0.16, 1.0, 6);
+    const wpSphereMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const wpSeedMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85 });
+    const wpLiftMat = new THREE.MeshBasicMaterial({ color: 0xea580c });
+    const wpStemMat = new THREE.MeshBasicMaterial({ color: 0xd97706, transparent: true, opacity: 0.55 });
+    const wpPickMat = new THREE.MeshBasicMaterial({ visible: false });
+    const hazardBeaconGeo = new THREE.SphereGeometry(1.85, 14, 10);
+    const hazardBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+
+    const getWireMetaWireId = (meta?: JumperWireMeta): string | null => {
+      if (!meta) return null;
+      return meta.kind === 'pinMap'
+        ? makePinMapWireId(meta.compId, meta.pinKey)
+        : makeExtraWireId(meta.wireId);
+    };
 
     let activeDragBoardPose: BoardPose | null = null;
     let activeDragComp: PlacedComponent | null = null;
@@ -1131,11 +1223,107 @@ export default function Workbench3D({
       );
     }
 
+    function rebuildWaypointAndHazardVisuals() {
+      waypointHandlesGroup.clear();
+      hazardMarkersGroup.clear();
+      const st = liveStateRef.current;
+      const isPrintBed = st.mode === 'enclosure' && st.viewPresentation === 'print_bed';
+      if (isPrintBed) return;
+
+      // Hazard beacons at actual 3D collision points when enclosure check is visible
+      const showEnc = st.mode === 'enclosure' || st.showEnclosureInSim;
+      if (showEnc && st.wireFitReport && st.wireFitReport.collidingSegments.length > 0) {
+        for (const col of st.wireFitReport.collidingSegments) {
+          const beacon = new THREE.Mesh(hazardBeaconGeo, hazardBeaconMat);
+          beacon.position.set(col.xMm, col.yMm, col.zMm);
+          beacon.layers.set(1);
+          hazardMarkersGroup.add(beacon);
+        }
+      }
+
+      const selWireId = selectionTargetToWireId(st.selection);
+      if (!selWireId) return;
+      const wh = wireHandles.find((w) => getWireMetaWireId(w.meta) === selWireId);
+      if (!wh) return;
+
+      const extraWire =
+        wh.meta?.kind === 'extra'
+          ? st.extraWires.find((ew) => ew.id === (wh.meta as { wireId: string }).wireId)
+          : undefined;
+      const spec = resolveWireRouteSpec(selWireId, st.wireRoutes, extraWire);
+      const hasExplicit = Array.isArray(spec.waypoints) && spec.waypoints.length > 0;
+      const displayPts: Array<{ wp: WireWaypoint; isSeed: boolean; idx: number }> = hasExplicit
+        ? spec.waypoints!.map((wp, idx) => ({ wp, isSeed: false, idx }))
+        : (() => {
+            const pts = wh.curvePolyline.points;
+            if (pts.length < 3) return [];
+            const mid = pts[Math.floor(pts.length / 2)];
+            return [
+              {
+                wp: {
+                  xMm: Number(mid.x.toFixed(2)),
+                  yMm: Number(mid.y.toFixed(2)),
+                  zMm: Number(mid.z.toFixed(2)),
+                },
+                isSeed: true,
+                idx: 0,
+              },
+            ];
+          })();
+
+      for (const item of displayPts) {
+        const node = new THREE.Group();
+        node.position.set(item.wp.xMm, item.wp.yMm, item.wp.zMm);
+
+        const sphere = new THREE.Mesh(wpSphereGeo, item.isSeed ? wpSeedMat : wpSphereMat);
+        sphere.layers.set(1);
+        sphere.userData.waypointDrag = {
+          wireId: selWireId,
+          wpIndex: item.idx,
+          isSeed: item.isSeed,
+          axis: 'xz',
+        };
+        const pick = new THREE.Mesh(wpPickGeo, wpPickMat);
+        pick.layers.set(1);
+        pick.userData.waypointDrag = sphere.userData.waypointDrag;
+
+        // Vertical Y-lift cone arrow sitting 4.2mm directly above waypoint sphere
+        const liftCone = new THREE.Mesh(wpConeGeo, wpLiftMat);
+        liftCone.position.set(0, 4.2, 0);
+        liftCone.layers.set(1);
+        liftCone.userData.waypointDrag = {
+          wireId: selWireId,
+          wpIndex: item.idx,
+          isSeed: item.isSeed,
+          axis: 'y',
+        };
+
+        // Ground drop stem hairline down to y = 0
+        const dropH = Math.max(0.5, Math.abs(item.wp.yMm));
+        const stem = new THREE.Mesh(wpStemGeo, wpStemMat);
+        stem.scale.set(1, dropH, 1);
+        stem.position.set(0, item.wp.yMm >= 0 ? -dropH / 2 : dropH / 2, 0);
+        stem.layers.set(1);
+
+        node.add(sphere, pick, liftCone, stem);
+        waypointHandlesGroup.add(node);
+      }
+    }
+
     function updateSelectionVisuals() {
       const st = liveStateRef.current;
       const isPrintBed = st.mode === 'enclosure' && st.viewPresentation === 'print_bed';
+      const showEnc = st.mode === 'enclosure' || st.showEnclosureInSim;
+      const collidingIds = new Set(
+        showEnc && st.wireFitReport
+          ? st.wireFitReport.collidingSegments.map((c) => c.wireId)
+          : [],
+      );
+      const bendWarnIds = new Set(
+        st.wireFitReport ? st.wireFitReport.bendRadiusWarnings.map((b) => b.wireId) : [],
+      );
 
-      // Wire highlight & clarity dimming (supports both pinMap and extraWires)
+      // Wire highlight, hazard alert & clarity dimming (supports both pinMap and extraWires)
       const wireBaseOpacity = st.wireOpacityMode === 'dim' ? 0.24 : 1;
       for (const wh of wireHandles) {
         let isWireSel = false;
@@ -1146,9 +1334,19 @@ export default function Workbench3D({
         } else if (st.selection?.kind === 'extra_wire' && wh.meta?.kind === 'extra') {
           isWireSel = wh.meta.wireId === st.selection.id;
         }
+        const wid = getWireMetaWireId(wh.meta);
+        const hazard: 'none' | 'bend' | 'collision' =
+          wid && collidingIds.has(wid)
+            ? 'collision'
+            : wid && bendWarnIds.has(wid)
+              ? 'bend'
+              : 'none';
         wh.setHighlighted(isWireSel);
+        wh.setHazardState?.(hazard);
         wh.setOpacity?.(isWireSel ? 1 : wireBaseOpacity);
       }
+
+      rebuildWaypointAndHazardVisuals();
 
       if (isPrintBed) {
         selRing.visible = false;
@@ -1971,12 +2169,29 @@ export default function Workbench3D({
     ) {
       for (const wh of wireHandles) wh.dispose();
       for (const sp of splitterHandles) sp.dispose();
+      for (const ch of clipHandles) ch.dispose();
       wireHandles = [];
       splitterHandles = [];
+      clipHandles = [];
       wiresGroup.clear();
+      wireClipsGroup.clear();
+
+      const st = liveStateRef.current;
+      const wireRoutesMap = st.wireRoutes ?? {};
+      const wireClipsList = st.wireClips ?? [];
+      for (const clip of wireClipsList) {
+        const ch = buildWireClipMesh(clip);
+        wireClipsGroup.add(ch.mesh);
+        clipHandles.push({ id: clip.id, mesh: ch.mesh, dispose: ch.dispose });
+      }
+
+      const standoff = st.enclosureConfig.includePcbStandoffs
+        ? st.enclosureConfig.standoffHeightMm
+        : 0.5;
 
       const obstacles = buildCircuitWireObstacles(bp, boardPresentFlag, comps);
       interface PendingWireSpec {
+        wireId: string;
         slotId: string;
         fromEp: WireEndpoint;
         toEp: WireEndpoint;
@@ -1985,6 +2200,7 @@ export default function Workbench3D({
         fromKind: WireEndPinKind;
         toKind: WireEndPinKind;
         color: string;
+        routeSpec: WireRouteSpec;
         meta: JumperWireMeta;
       }
       const pendingWires: PendingWireSpec[] = [];
@@ -2012,8 +2228,10 @@ export default function Workbench3D({
                 : pinKey === 'vcc'
                   ? '#DC2626'
                   : pinMeta?.defaultColor || '#F97316';
+            const wireId = makePinMapWireId(comp.id, pinKey);
             pendingWires.push({
-              slotId: `pinMap:${comp.id}:${pinKey}`,
+              wireId,
+              slotId: wireId,
               fromEp,
               toEp,
               fromPose: startPose,
@@ -2021,6 +2239,7 @@ export default function Workbench3D({
               fromKind: 'male',
               toKind: resolveEndpointPinKind(toEp),
               color: wireColor,
+              routeSpec: resolveWireRouteSpec(wireId, wireRoutesMap),
               meta: {
                 kind: 'pinMap',
                 compId: comp.id,
@@ -2048,7 +2267,9 @@ export default function Workbench3D({
           (ew.from.kind === 'comp' && ew.from.pinKey.includes('pos')) ||
           (ew.to.kind === 'comp' && ew.to.pinKey.includes('pos'));
         const color = ew.color || (guessGnd ? '#1E293B' : guessV ? '#DC2626' : '#0EA5E9');
+        const wireId = makeExtraWireId(ew.id);
         pendingWires.push({
+          wireId,
           slotId: `extra:${ew.id}`,
           fromEp: ew.from,
           toEp: ew.to,
@@ -2057,6 +2278,7 @@ export default function Workbench3D({
           fromKind: resolveEndpointPinKind(ew.from),
           toKind: resolveEndpointPinKind(ew.to),
           color,
+          routeSpec: resolveWireRouteSpec(wireId, wireRoutesMap, ew),
           meta: {
             kind: 'extra',
             wireId: ew.id,
@@ -2096,30 +2318,67 @@ export default function Workbench3D({
         splitterHandles.push(spHandle);
       }
 
-      // Route longer spans after shorter local runs? Actually sort shorter spans first so longer wires naturally arch over shorter ones!
+      // Preserve wire order consistent with resolveCircuitWirePaths for deterministic lane layering
       const routedOrder = pendingWires
         .map((pw, idx) => ({ pw, idx, len: pw.fromPose.pos.distanceToSquared(pw.toPose.pos) }))
         .sort((a, b) => a.len - b.len);
 
       const routedPolys: WirePolylineSample[] = [];
       for (let layerIdx = 0; layerIdx < routedOrder.length; layerIdx++) {
-        const { pw } = routedOrder[layerIdx];
+        const { pw, idx } = routedOrder[layerIdx];
         const aFrom = resolved.get(`${pw.slotId}:from`);
         const aTo = resolved.get(`${pw.slotId}:to`);
+        const pStart = aFrom?.portPos ?? pw.fromPose.pos;
+        const pEnd = aTo?.portPos ?? pw.toPose.pos;
+        const nStart = aFrom?.portNormal ?? pw.fromPose.normal;
+        const nEnd = aTo?.portNormal ?? pw.toPose.normal;
+        const sKind = aFrom?.effectivePinKind ?? pw.fromKind;
+        const eKind = aTo?.effectivePinKind ?? pw.toKind;
+
+        const hasExplicit =
+          Array.isArray(pw.routeSpec.waypoints) && pw.routeSpec.waypoints.length > 0;
+        const p0Tail = pStart.clone().addScaledVector(nStart, getPlugTailLength(sKind));
+        const p3Tail = pEnd.clone().addScaledVector(nEnd, getPlugTailLength(eKind));
+        const clipWps =
+          !hasExplicit &&
+          (pw.routeSpec.mode === 'auto' ||
+            pw.routeSpec.mode === 'perimeter' ||
+            pw.routeSpec.mode === 'low_profile')
+            ? buildClipGuidedWaypoints(p0Tail, p3Tail, wireClipsList, idx)
+            : [];
+        const effWps = hasExplicit ? pw.routeSpec.waypoints! : clipWps;
+        const showEnc = st.mode === 'enclosure' || st.showEnclosureInSim;
+        const minYFloorMm =
+          pw.routeSpec.mode === 'under_pcb'
+            ? Math.max(showEnc ? -standoff + 1.2 : 1.0, -16)
+            : pw.routeSpec.mode === 'custom'
+              ? showEnc
+                ? Math.max(-standoff + 1.2, -8)
+                : 1.0
+              : 1.4;
+
+        const routeOptions: WireRouteBuildOptions = {
+          routeMode: pw.routeSpec.mode,
+          customWaypoints: effWps.length > 0 ? effWps : undefined,
+          targetMaxY: pw.routeSpec.maxHeightMm,
+          minYFloorMm,
+        };
+
         const wire = buildJumperWireMesh(
-          aFrom?.portPos ?? pw.fromPose.pos,
-          aTo?.portPos ?? pw.toPose.pos,
+          pStart,
+          pEnd,
           pw.color,
           pw.meta,
           {
-            startNormal: aFrom?.portNormal ?? pw.fromPose.normal,
-            endNormal: aTo?.portNormal ?? pw.toPose.normal,
-            startKind: aFrom?.effectivePinKind ?? pw.fromKind,
-            endKind: aTo?.effectivePinKind ?? pw.toKind,
+            startNormal: nStart,
+            endNormal: nEnd,
+            startKind: sKind,
+            endKind: eKind,
             obstacles,
             fastPreview: false,
             existingWires: routedPolys,
             wireLayerIndex: layerIdx,
+            routeOptions,
           },
         );
         wiresGroup.add(wire.mesh);
@@ -2254,10 +2513,18 @@ export default function Workbench3D({
         wiresGroup.add(spHandle.mesh);
         splitterHandles.push(spHandle);
       }
+      const stFast = liveStateRef.current;
+      const wireRoutesFast = stFast.wireRoutes ?? {};
       for (const item of resolvedWires) {
         if (!item.touched) continue;
         const aFrom = resolved.get(`${item.slotId}:from`);
         const aTo = resolved.get(`${item.slotId}:to`);
+        const wid = getWireMetaWireId(item.wh.meta);
+        const ewMatch =
+          item.wh.meta?.kind === 'extra'
+            ? stFast.extraWires.find((ew) => ew.id === (item.wh.meta as { wireId: string }).wireId)
+            : undefined;
+        const rSpec = wid ? resolveWireRouteSpec(wid, wireRoutesFast, ewMatch) : undefined;
         item.wh.updateEndpoints(
           aFrom?.portPos ?? item.fromPos,
           aTo?.portPos ?? item.toPos,
@@ -2265,6 +2532,15 @@ export default function Workbench3D({
           aTo?.portNormal ?? item.toNormal,
           obstacles,
           true,
+          undefined,
+          0,
+          rSpec
+            ? {
+                routeMode: rSpec.mode,
+                customWaypoints: rSpec.waypoints,
+                targetMaxY: rSpec.maxHeightMm,
+              }
+            : undefined,
         );
       }
     }
@@ -2828,6 +3104,26 @@ export default function Workbench3D({
           anchorNormal: THREE.Vector3;
         }
       | null = null;
+    let waypointDragSession:
+      | {
+          wireId: string;
+          wpIndex: number;
+          axis: 'xz' | 'y';
+          workingWaypoints: WireWaypoint[];
+          initY: number;
+          startClientY: number;
+          planeY: number;
+        }
+      | null = null;
+    let clipDragSession:
+      | {
+          clipId: string;
+          offsetX: number;
+          offsetZ: number;
+          workingX: number;
+          workingZ: number;
+        }
+      | null = null;
 
     const getBaseCursorForTool = (tool: InteractionTool) =>
       tool === 'move' ? 'move' : tool === 'wire' ? 'crosshair' : 'grab';
@@ -3223,6 +3519,37 @@ export default function Workbench3D({
       return null;
     };
 
+    const pickWaypointHandleAtPointer = (): {
+      wireId: string;
+      wpIndex: number;
+      isSeed: boolean;
+      axis: 'xz' | 'y';
+    } | null => {
+      if (waypointHandlesGroup.children.length === 0) return null;
+      const prevMask = raycaster.layers.mask;
+      raycaster.layers.set(1);
+      const hits = raycaster.intersectObjects(waypointHandlesGroup.children, true);
+      raycaster.layers.mask = prevMask;
+      for (const h of hits) {
+        const wd = h.object.userData?.waypointDrag as
+          | { wireId: string; wpIndex: number; isSeed: boolean; axis: 'xz' | 'y' }
+          | undefined;
+        if (wd) return wd;
+      }
+      return null;
+    };
+
+    const pickWireClipAtPointer = (): string | null => {
+      if (wireClipsGroup.children.length === 0) return null;
+      const hits = raycaster.intersectObjects(wireClipsGroup.children, true);
+      for (const h of hits) {
+        if (h.object.userData?.wireClipId) {
+          return String(h.object.userData.wireClipId);
+        }
+      }
+      return null;
+    };
+
     const pickEsp32SubpartAtPointer = (): Esp32SubpartId | null => {
       const st = liveStateRef.current;
       if (!esp32Handles || !st.boardPresent) return null;
@@ -3325,7 +3652,81 @@ export default function Workbench3D({
       const st = liveStateRef.current;
       const tool = st.interactionTool;
 
-      // 0. If user already started two-click wiring (`pendingWireFrom`), clicking a destination pin finishes it
+      // 0a. If user clicked a 3D sculpting waypoint handle on the selected wire -> drag XZ or Y immediately
+      const wpHit = pickWaypointHandleAtPointer();
+      if (wpHit) {
+        const wh = wireHandles.find((w) => getWireMetaWireId(w.meta) === wpHit.wireId);
+        if (wh) {
+          const extraMatch =
+            wh.meta?.kind === 'extra'
+              ? st.extraWires.find((ew) => ew.id === (wh.meta as { wireId: string }).wireId)
+              : undefined;
+          const existingSpec = resolveWireRouteSpec(wpHit.wireId, st.wireRoutes, extraMatch);
+          let workingWaypoints: WireWaypoint[] = [];
+          if (!wpHit.isSeed && existingSpec.waypoints && existingSpec.waypoints.length > 0) {
+            workingWaypoints = existingSpec.waypoints.map((w) => ({ ...w }));
+          } else {
+            const pts = wh.curvePolyline.points;
+            const mid = pts[Math.floor(pts.length / 2)] ?? wh.startPos;
+            workingWaypoints = [
+              {
+                xMm: Number(mid.x.toFixed(2)),
+                yMm: Number(mid.y.toFixed(2)),
+                zMm: Number(mid.z.toFixed(2)),
+                pinned: true,
+              },
+            ];
+          }
+          const targetWp = workingWaypoints[wpHit.wpIndex] ?? workingWaypoints[0];
+          controls.enabled = false;
+          waypointDragSession = {
+            wireId: wpHit.wireId,
+            wpIndex: Math.min(wpHit.wpIndex, workingWaypoints.length - 1),
+            axis: e.shiftKey ? 'y' : wpHit.axis,
+            workingWaypoints,
+            initY: targetWp.yMm,
+            startClientY: e.clientY,
+            planeY: circuitRoot.position.y + targetWp.yMm,
+          };
+          requestRender();
+          return;
+        }
+      }
+
+      // 0b. Click-to-place physical Cable Clip Anchor when clipPlaceMode is active
+      if (st.clipPlaceMode) {
+        dragPlane.constant = -circuitRoot.position.y;
+        if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+          controls.enabled = false;
+          callbacksRef.current.onAddWireClip?.(
+            Math.round(intersectPt.x),
+            Math.round(intersectPt.z),
+          );
+          requestRender();
+          return;
+        }
+      }
+
+      // 0c. Drag existing physical Cable Clip Anchor
+      const clipHitId = pickWireClipAtPointer();
+      if (clipHitId && tool !== 'wire' && tool !== 'rotate') {
+        const clipObj = (st.wireClips ?? []).find((c) => c.id === clipHitId);
+        dragPlane.constant = -circuitRoot.position.y;
+        if (clipObj && raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+          controls.enabled = false;
+          clipDragSession = {
+            clipId: clipObj.id,
+            offsetX: clipObj.xMm - intersectPt.x,
+            offsetZ: clipObj.zMm - intersectPt.z,
+            workingX: clipObj.xMm,
+            workingZ: clipObj.zMm,
+          };
+          requestRender();
+          return;
+        }
+      }
+
+      // 0d. If user already started two-click wiring (`pendingWireFrom`), clicking a destination pin finishes it
       if (tool === 'wire' && st.pendingWireFrom) {
         const destPin = pickPinAtPointer(st.pendingWireFrom);
         if (destPin) {
@@ -3344,7 +3745,7 @@ export default function Workbench3D({
 
       const pinHit = tool === 'wire' ? pickPinAtPointer() : null;
 
-      // 0b. Priority physical tactile 3D button press (works immediately in Orbit/Move/Inspect, and in Wire mode when not clicking a pin)
+      // 0e. Priority physical tactile 3D button press (works immediately in Orbit/Move/Inspect, and in Wire mode when not clicking a pin)
       if (tool !== 'wire' || !pinHit) {
         const hitBtnId = pickInteractiveButtonAtPointer();
         if (hitBtnId) {
@@ -3515,6 +3916,89 @@ export default function Workbench3D({
       const vm = viewportMetricsRef.current;
       const relX = e.clientX - vm.left;
       const relY = e.clientY - vm.top;
+
+      if (waypointDragSession) {
+        const ws = waypointDragSession;
+        const wp = ws.workingWaypoints[ws.wpIndex];
+        const useY = e.shiftKey || ws.axis === 'y';
+        if (useY) {
+          const dy = ws.startClientY - e.clientY;
+          const showEnc = st.mode === 'enclosure' || st.showEnclosureInSim;
+          const minAllowedY = showEnc
+            ? -(st.enclosureConfig.includePcbStandoffs ? st.enclosureConfig.standoffHeightMm : 0.5) + 1.2
+            : 1.0;
+          wp.yMm = Number(Math.max(minAllowedY, Math.min(75, ws.initY + dy * 0.25)).toFixed(1));
+        } else {
+          dragPlane.constant = -ws.planeY;
+          if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+            wp.xMm = Number(intersectPt.x.toFixed(1));
+            wp.zMm = Number(intersectPt.z.toFixed(1));
+          }
+        }
+        wp.pinned = true;
+
+        const wh = wireHandles.find((w) => getWireMetaWireId(w.meta) === ws.wireId);
+        if (wh) {
+          const obs = buildCircuitWireObstacles(st.boardPose, st.boardPresent, st.components);
+          const showEnc = st.mode === 'enclosure' || st.showEnclosureInSim;
+          const standoff = st.enclosureConfig.includePcbStandoffs
+            ? st.enclosureConfig.standoffHeightMm
+            : 0.5;
+          wh.updateEndpoints(
+            wh.startPos,
+            wh.endPos,
+            undefined,
+            undefined,
+            obs,
+            true,
+            undefined,
+            0,
+            {
+              routeMode: 'custom',
+              customWaypoints: ws.workingWaypoints,
+              minYFloorMm: showEnc ? Math.max(-standoff + 1.2, -8) : 1.0,
+            },
+          );
+        }
+        const node = waypointHandlesGroup.children[ws.wpIndex];
+        if (node) {
+          node.position.set(wp.xMm, wp.yMm, wp.zMm);
+        }
+        setHoverUi(
+          {
+            text: `X:${wp.xMm} Y:${wp.yMm} Z:${wp.zMm}mm${useY ? '' : ' (Shift=Y)'}`,
+            x: relX,
+            y: relY,
+          },
+          'grabbing',
+        );
+        clearHoverInspection();
+        requestRender();
+        return;
+      }
+
+      if (clipDragSession) {
+        dragPlane.constant = -circuitRoot.position.y;
+        if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+          clipDragSession.workingX = Math.round(intersectPt.x + clipDragSession.offsetX);
+          clipDragSession.workingZ = Math.round(intersectPt.z + clipDragSession.offsetZ);
+          const ch = clipHandles.find((c) => c.id === clipDragSession!.clipId);
+          if (ch) {
+            ch.mesh.position.x = clipDragSession.workingX;
+            ch.mesh.position.z = clipDragSession.workingZ;
+          }
+          setHoverUi(
+            {
+              text: `Clip X:${clipDragSession.workingX} Z:${clipDragSession.workingZ}mm`,
+              x: relX,
+              y: relY,
+            },
+            'grabbing',
+          );
+          requestRender();
+        }
+        return;
+      }
 
       if (wireDragSession) {
         const excludeSelf =
@@ -3914,6 +4398,18 @@ export default function Workbench3D({
             const eps = getWireMetaEndpoints(wireHit.wire);
             const info = describeWireCallout(eps.from, eps.to, st.components, st.extraWires, st.lang);
             const wt = getWireSelectionTarget(wireHit.wire);
+            const wireId = getWireMetaWireId(wireHit.wire);
+            const wireHits = raycaster.intersectObjects(wiresGroup.children, true);
+            let hitPtLocal: { xMm: number; yMm: number; zMm: number } | undefined;
+            if (wireHits.length > 0) {
+              _tmpVecA.copy(wireHits[0].point);
+              circuitRoot.worldToLocal(_tmpVecA);
+              hitPtLocal = {
+                xMm: Number(_tmpVecA.x.toFixed(1)),
+                yMm: Number(Math.max(1.5, _tmpVecA.y).toFixed(1)),
+                zMm: Number(_tmpVecA.z.toFixed(1)),
+              };
+            }
             let smartSpec: SmartInsertSpec | undefined;
             if (eps.from.kind === 'esp32') {
               smartSpec = buildSmartInsertForEsp32Pin(eps.from.pinLabel, st.components, st.extraWires);
@@ -3932,6 +4428,23 @@ export default function Workbench3D({
               cursorSnippet: smartSpec?.cursorSnippet,
               selectionTarget: wt,
               canDelete: true,
+              wireContext: wireId ? { wireId, hitPointLocal: hitPtLocal } : undefined,
+            });
+            return;
+          }
+
+          const rightClipId = pickWireClipAtPointer();
+          if (rightClipId) {
+            hideCalloutDom();
+            setContextMenu({
+              x: menuX,
+              y: menuY,
+              badge: st.lang === 'th' ? 'คลิปรัดสาย' : 'CABLE CLIP',
+              title: rightClipId,
+              subtitle: st.lang === 'th' ? 'ตัวยึดจัดระเบียบสายไฟบนบอร์ด' : 'Workbench cable routing anchor',
+              accentColor: '#EA580C',
+              canDelete: false,
+              clipId: rightClipId,
             });
             return;
           }
@@ -4019,6 +4532,25 @@ export default function Workbench3D({
             return;
           }
 
+          dragPlane.constant = -circuitRoot.position.y;
+          if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+            hideCalloutDom();
+            setContextMenu({
+              x: menuX,
+              y: menuY,
+              badge: st.lang === 'th' ? 'พื้นที่จัดสาย' : 'WORKBENCH',
+              title: `(${Math.round(intersectPt.x)}, ${Math.round(intersectPt.z)}) mm`,
+              subtitle: st.lang === 'th' ? 'คลิกเพื่อวางคลิปรัดสายไฟตรงนี้' : 'Place a physical cable clip here',
+              accentColor: '#334155',
+              canDelete: false,
+              groundPoint: {
+                xMm: Math.round(intersectPt.x),
+                zMm: Math.round(intersectPt.z),
+              },
+            });
+            return;
+          }
+
           setContextMenu(null);
         }
         return;
@@ -4029,6 +4561,40 @@ export default function Workbench3D({
       const dx = e.clientX - pointerDownPos.x;
       const dy = e.clientY - pointerDownPos.y;
       const wasClick = Math.hypot(dx, dy) < 6;
+
+      if (waypointDragSession) {
+        const ws = waypointDragSession;
+        waypointDragSession = null;
+        controls.enabled = true;
+        setHoverUi(null, null);
+        const stUp = liveStateRef.current;
+        const extraMatch = stUp.extraWires.find((ew) => `extra:${ew.id}` === ws.wireId);
+        const prevSpec = resolveWireRouteSpec(ws.wireId, stUp.wireRoutes, extraMatch);
+        callbacksRef.current.onUpdateWireRoute?.(ws.wireId, {
+          ...prevSpec,
+          mode: 'custom',
+          waypoints: ws.workingWaypoints,
+        });
+        requestRender();
+        return;
+      }
+
+      if (clipDragSession) {
+        const cs = clipDragSession;
+        clipDragSession = null;
+        controls.enabled = true;
+        setHoverUi(null, null);
+        if (!wasClick) {
+          callbacksRef.current.onMoveWireClip?.(cs.clipId, cs.workingX, cs.workingZ);
+        }
+        requestRender();
+        return;
+      }
+
+      if (liveStateRef.current.clipPlaceMode) {
+        controls.enabled = true;
+        return;
+      }
 
       if (wireDragSession) {
         updatePointer(e);
@@ -4310,10 +4876,12 @@ export default function Workbench3D({
     const onWindowBlur = () => {
       pressedKeys.clear();
       setContextMenu(null);
-      if (dragSession || rotateSession || wireDragSession || activeButtonId || localPressedButtons.size > 0) {
+      if (dragSession || rotateSession || wireDragSession || waypointDragSession || clipDragSession || activeButtonId || localPressedButtons.size > 0) {
         dragSession = null;
         rotateSession = null;
         wireDragSession = null;
+        waypointDragSession = null;
+        clipDragSession = null;
         activeDragBoardPose = null;
         activeDragComp = null;
         wasButtonPress = false;
@@ -4437,6 +5005,18 @@ export default function Workbench3D({
       for (const { handle } of compHandlesMap.values()) handle.dispose();
       for (const wh of wireHandles) wh.dispose();
       for (const sp of splitterHandles) sp.dispose();
+      for (const ch of clipHandles) ch.dispose();
+      wpSphereGeo.dispose();
+      wpPickGeo.dispose();
+      wpConeGeo.dispose();
+      wpStemGeo.dispose();
+      wpSphereMat.dispose();
+      wpSeedMat.dispose();
+      wpLiftMat.dispose();
+      wpStemMat.dispose();
+      wpPickMat.dispose();
+      hazardBeaconGeo.dispose();
+      hazardBeaconMat.dispose();
       if (previewWireMesh) previewWireMesh.geometry.dispose();
       previewWireMat.dispose();
       if (baseMesh) baseMesh.geometry.dispose();
@@ -4492,11 +5072,13 @@ export default function Workbench3D({
     if (liveStateRef.current.mode === 'enclosure' || liveStateRef.current.showEnclosureInSim) {
       sceneCtrlRef.current?.rebuildEnclosure();
     }
-  }, [components, extraWires, boardPose, boardPresent]);
+  }, [components, extraWires, boardPose, boardPresent, wireRoutes, wireClips]);
 
   useEffect(() => {
     sceneCtrlRef.current?.rebuildEnclosure();
-  }, [enclosureConfig, mode, showEnclosureInSim]);
+    sceneCtrlRef.current?.updateSelectionVisuals();
+    sceneCtrlRef.current?.requestRender();
+  }, [enclosureConfig, mode, showEnclosureInSim, wireFitReport]);
 
   useEffect(() => {
     if (!simLiveStore) return;
@@ -4736,6 +5318,101 @@ export default function Workbench3D({
                     {contextMenu.cursorSnippet}
                   </div>
                 </div>
+              </button>
+            )}
+
+            {contextMenu.wireContext && onUpdateWireRoute && (
+              <>
+                {contextMenu.wireContext.hitPointLocal && (
+                  <button
+                    type="button"
+                    data-testid="ctx-add-waypoint-btn"
+                    onClick={() => {
+                      const wc = contextMenu.wireContext!;
+                      const pt = wc.hitPointLocal!;
+                      const existing = wireRoutes[wc.wireId];
+                      const nextWps = [...(existing?.waypoints ?? []), { ...pt, pinned: true }];
+                      onUpdateWireRoute(wc.wireId, {
+                        ...existing,
+                        mode: 'custom',
+                        waypoints: nextWps,
+                      });
+                      if (contextMenu.selectionTarget) onSelect(contextMenu.selectionTarget);
+                      setContextMenu(null);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FDECE3] text-[11.5px] font-semibold text-[#1C1917] transition-colors cursor-pointer"
+                  >
+                    <Waypoints className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                    <span>{lang === 'th' ? '+ เพิ่มจุดดัดสายตรงนี้' : '+ Add Sculpt Waypoint'}</span>
+                  </button>
+                )}
+                <div className="flex items-center gap-1 px-1.5 py-1">
+                  <button
+                    type="button"
+                    data-testid="ctx-wire-perimeter-btn"
+                    onClick={() => {
+                      onUpdateWireRoute(contextMenu.wireContext!.wireId, { mode: 'perimeter' });
+                      setContextMenu(null);
+                    }}
+                    className="flex-1 px-1.5 py-1 rounded bg-[#EAE0D0] hover:bg-[#D6C6AF] text-[10px] font-semibold text-[#1C1917] cursor-pointer flex items-center justify-center gap-1"
+                  >
+                    <GitBranch className="w-3 h-3" />
+                    <span>{lang === 'th' ? 'เดินริม' : 'Perimeter'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ctx-wire-low-btn"
+                    onClick={() => {
+                      onUpdateWireRoute(contextMenu.wireContext!.wireId, { mode: 'low_profile' });
+                      setContextMenu(null);
+                    }}
+                    className="flex-1 px-1.5 py-1 rounded bg-[#EAE0D0] hover:bg-[#D6C6AF] text-[10px] font-semibold text-[#1C1917] cursor-pointer"
+                  >
+                    {lang === 'th' ? 'แนบต่ำ' : 'Low-Profile'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ctx-wire-reset-btn"
+                    onClick={() => {
+                      onUpdateWireRoute(contextMenu.wireContext!.wireId, null);
+                      setContextMenu(null);
+                    }}
+                    className="px-1.5 py-1 rounded bg-[#EAE0D0] hover:bg-[#D6C6AF] text-[10px] font-semibold text-[#57534E] cursor-pointer"
+                    title={lang === 'th' ? 'รีเซ็ตเส้นทาง' : 'Reset Route'}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {contextMenu.groundPoint && onAddWireClip && (
+              <button
+                type="button"
+                data-testid="ctx-add-clip-btn"
+                onClick={() => {
+                  onAddWireClip(contextMenu.groundPoint!.xMm, contextMenu.groundPoint!.zMm);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FDECE3] text-[11.5px] font-semibold text-[#1C1917] transition-colors cursor-pointer"
+              >
+                <Paperclip className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                <span>{lang === 'th' ? '+ วางคลิปรัดสายตรงนี้' : '+ Place Cable Clip Here'}</span>
+              </button>
+            )}
+
+            {contextMenu.clipId && onDeleteWireClip && (
+              <button
+                type="button"
+                data-testid="ctx-delete-clip-btn"
+                onClick={() => {
+                  onDeleteWireClip(contextMenu.clipId!);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-red-50 text-[11.5px] font-medium text-red-700 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                <span>{lang === 'th' ? 'ลบคลิปรัดสาย' : 'Delete Cable Clip'}</span>
               </button>
             )}
 

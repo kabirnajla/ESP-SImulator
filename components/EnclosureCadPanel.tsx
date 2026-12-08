@@ -33,6 +33,10 @@ import {
   PcbMountType,
   PcbScrewSize,
   PlacedComponent,
+  WireClearanceReport,
+  WireClipAnchor,
+  WireConnection,
+  WireRouteSpec,
 } from '@/lib/types';
 
 interface EnclosureCadPanelProps {
@@ -43,6 +47,12 @@ interface EnclosureCadPanelProps {
   boardPresent: boolean;
   boardPose: BoardPose;
   components: PlacedComponent[];
+  extraWires?: WireConnection[];
+  wireRoutes?: Record<string, WireRouteSpec>;
+  wireClips?: WireClipAnchor[];
+  wireFitReport?: WireClearanceReport | null;
+  onAutoDressWires?: (strategy: 'low_profile' | 'perimeter_bus') => void;
+  onExpandHeightForWires?: (targetHeightMm: number) => void;
   onChangeConfig: (patch: Partial<EnclosureConfig>) => void;
   onExportStl: (part: 'base' | 'lid' | 'mounts' | 'plate') => void;
   lastExportMessage: string | null;
@@ -126,6 +136,12 @@ export default function EnclosureCadPanel({
   boardPresent,
   boardPose,
   components,
+  extraWires,
+  wireRoutes,
+  wireClips,
+  wireFitReport,
+  onAutoDressWires,
+  onExpandHeightForWires,
   onChangeConfig,
   onExportStl,
   lastExportMessage,
@@ -145,7 +161,11 @@ export default function EnclosureCadPanel({
   const maxOffZ = env.empty ? 80 : Math.floor(env.minZ + config.innerLengthMm / 2);
 
   const handleAutoFitOnce = () => {
-    const patch = computeAutoFitEnclosurePatch(boardPose, components, config, boardPresent);
+    const patch = computeAutoFitEnclosurePatch(boardPose, components, config, boardPresent, {
+      extraWires,
+      wireRoutes,
+      wireClips,
+    });
     onChangeConfig(patch);
   };
 
@@ -217,6 +237,101 @@ export default function EnclosureCadPanel({
           <span>{lang === 'th' ? 'ช่องเจาะ & STL' : 'Cutouts'}</span>
         </button>
       </div>
+
+      {wireFitReport && wireFitReport.wireCount > 0 && (
+        <div
+          data-testid="wire-enclosure-fit-card"
+          className={`rounded-xl border p-3 space-y-2 shrink-0 ${
+            wireFitReport.fitsInsideEnclosure
+              ? 'border-emerald-300 bg-emerald-50/80 text-emerald-950'
+              : 'border-red-300 bg-red-50/85 text-red-950'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              {wireFitReport.fitsInsideEnclosure ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-bold leading-tight">
+                  {wireFitReport.fitsInsideEnclosure
+                    ? lang === 'th'
+                      ? 'เช็คระยะสายไฟกับฝาปิด: ปิดฝาได้พอดี'
+                      : 'Wire & Lid Clearance: Fits Cleanly'
+                    : lang === 'th'
+                      ? `พบสาย/ปลั๊กชนกล่อง ${wireFitReport.collidingSegments.length} จุด — ปิดฝาไม่ได้`
+                      : `Lid Interference (${wireFitReport.collidingSegments.length} conflict${wireFitReport.collidingSegments.length > 1 ? 's' : ''})`}
+                </div>
+                <div className="text-[11px] font-mono tabular-nums opacity-85 mt-0.5">
+                  {wireFitReport.enclosureRoofClearanceMm < 900
+                    ? lang === 'th'
+                      ? `ยอดสาย ${wireFitReport.peakWireYmm}mm · ช่องว่างใต้ฝา ${wireFitReport.enclosureRoofClearanceMm >= 0 ? '+' : ''}${wireFitReport.enclosureRoofClearanceMm}mm`
+                      : `Peak wire ${wireFitReport.peakWireYmm}mm · Roof margin ${wireFitReport.enclosureRoofClearanceMm >= 0 ? '+' : ''}${wireFitReport.enclosureRoofClearanceMm}mm`
+                    : lang === 'th'
+                      ? `ยอดสายสูงสุด ${wireFitReport.peakWireYmm}mm (กล่องแบบเปิดบน)`
+                      : `Peak wire ${wireFitReport.peakWireYmm}mm (open top)`}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {!wireFitReport.fitsInsideEnclosure && wireFitReport.collidingSegments.length > 0 && (
+            <div className="space-y-1.5 pt-1 border-t border-red-200/80">
+              {wireFitReport.collidingSegments.slice(0, 3).map((issue, idx) => (
+                <div key={`${issue.wireId}-${idx}`} className="text-[11px] leading-snug">
+                  <span className="font-mono font-semibold">{issue.wireLabel}</span>:{' '}
+                  <span>{lang === 'th' ? issue.causeTh : issue.causeEn}</span>
+                </div>
+              ))}
+              {wireFitReport.collidingSegments.length > 3 && (
+                <div className="text-[10.5px] opacity-75">
+                  {lang === 'th'
+                    ? `...และอีก ${wireFitReport.collidingSegments.length - 3} จุด`
+                    : `...+${wireFitReport.collidingSegments.length - 3} more`}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {wireFitReport.collidingSegments.some((c) => c.physicallyFixableByReroute) &&
+                  onAutoDressWires && (
+                    <button
+                      type="button"
+                      data-testid="fit-card-low-profile-btn"
+                      onClick={() => onAutoDressWires('low_profile')}
+                      className="px-2.5 py-1 rounded-md bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      {lang === 'th' ? 'ดัดสาย Low-Profile' : 'Low-Profile Dress'}
+                    </button>
+                  )}
+                {onExpandHeightForWires &&
+                  wireFitReport.requiredInnerHeightForWiresMm > config.innerHeightMm && (
+                    <button
+                      type="button"
+                      data-testid="fit-card-expand-height-btn"
+                      onClick={() =>
+                        onExpandHeightForWires(wireFitReport.requiredInnerHeightForWiresMm)
+                      }
+                      className="px-2.5 py-1 rounded-md bg-[#EA580C] hover:bg-[#C2410C] text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      {lang === 'th'
+                        ? `เพิ่มความสูงเป็น ${wireFitReport.requiredInnerHeightForWiresMm}mm`
+                        : `Expand Height to ${wireFitReport.requiredInnerHeightForWiresMm}mm`}
+                    </button>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {wireFitReport.bendRadiusWarnings.length > 0 && (
+            <div className="text-[11px] text-amber-900 bg-amber-100/80 border border-amber-300 rounded-md px-2 py-1">
+              {lang === 'th'
+                ? `คำเตือนการดัดสาย: ${wireFitReport.bendRadiusWarnings.length} เส้นโค้งแคบกว่า 2.8mm`
+                : `Bend radius warning: ${wireFitReport.bendRadiusWarnings.length} wire(s) tighter than 2.8mm`}
+            </div>
+          )}
+        </div>
+      )}
 
       {tab === 'shell' && (
         <div className="space-y-3.5">

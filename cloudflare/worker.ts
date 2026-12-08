@@ -1,10 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   hydrateBridgeSessions,
+  hydrateStudioStore,
   setBridgePersistenceAdapter,
   setCapturePersistenceAdapter,
+  setStudioKeySecret,
+  setStudioPersistenceAdapter,
   type SerializedBridgeSession,
   type StoredViewportCapture,
+  type StudioAccountRecord,
 } from '../lib/mcpBridgeStore';
 import {
   hydrateOAuthStore,
@@ -35,6 +39,7 @@ interface CloudflareDurableObjectNamespace {
 export interface CloudflareEnv {
   ASSETS: CloudflareFetcher;
   MCP_HUB: CloudflareDurableObjectNamespace;
+  MCP_KEY_SECRET?: string;
 }
 
 const SINGLETON_HUB_NAME = 'esp32-studio-mcp-hub-v1';
@@ -54,6 +59,7 @@ interface AccessTokenRow extends Record<string, unknown> {
   client_id: string;
   scope: string;
   bound_bridge_session_id: string | null;
+  owner_uid?: string | null;
   expires_at: number;
 }
 
@@ -62,15 +68,29 @@ interface RefreshTokenRow extends Record<string, unknown> {
   client_id: string;
   scope: string;
   bound_bridge_session_id: string | null;
+  owner_uid?: string | null;
   expires_at: number;
 }
 
 interface BridgeSessionRow extends Record<string, unknown> {
   session_id: string;
   token_hash_hex: string;
+  owner_uid?: string | null;
   created_at: number;
   last_heartbeat_at: number;
   project_name: string;
+}
+
+interface StudioAccountRow extends Record<string, unknown> {
+  uid: string;
+  key_epoch: number;
+  active_bridge_session_id: string | null;
+  updated_at: number;
+}
+
+interface StudioMetaRow extends Record<string, unknown> {
+  key: string;
+  value: string;
 }
 
 interface CaptureRow extends Record<string, unknown> {
@@ -117,6 +137,7 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
         client_id TEXT NOT NULL,
         scope TEXT NOT NULL,
         bound_bridge_session_id TEXT,
+        owner_uid TEXT,
         expires_at INTEGER NOT NULL
       );
     `);
@@ -127,6 +148,7 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
         client_id TEXT NOT NULL,
         scope TEXT NOT NULL,
         bound_bridge_session_id TEXT,
+        owner_uid TEXT,
         expires_at INTEGER NOT NULL
       );
     `);
@@ -135,11 +157,41 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
       CREATE TABLE IF NOT EXISTS bridge_sessions (
         session_id TEXT PRIMARY KEY,
         token_hash_hex TEXT NOT NULL,
+        owner_uid TEXT,
         created_at INTEGER NOT NULL,
         last_heartbeat_at INTEGER NOT NULL,
         project_name TEXT NOT NULL
       );
     `);
+
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS studio_accounts (
+        uid TEXT PRIMARY KEY,
+        key_epoch INTEGER NOT NULL,
+        active_bridge_session_id TEXT,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS studio_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+
+    // Backfill owner_uid columns on pre-existing Durable Object SQLite tables safely
+    for (const stmt of [
+      'ALTER TABLE oauth_access_tokens ADD COLUMN owner_uid TEXT',
+      'ALTER TABLE oauth_refresh_tokens ADD COLUMN owner_uid TEXT',
+      'ALTER TABLE bridge_sessions ADD COLUMN owner_uid TEXT',
+    ]) {
+      try {
+        sql.exec(stmt);
+      } catch {
+        // Column already exists
+      }
+    }
 
     sql.exec(`
       CREATE TABLE IF NOT EXISTS mcp_captures (
@@ -149,6 +201,8 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
         expires_at INTEGER NOT NULL
       );
     `);
+
+    setStudioKeySecret(this.env.MCP_KEY_SECRET);
 
     const now = Date.now();
     sql.exec('DELETE FROM oauth_access_tokens WHERE expires_at <= ?', now);
@@ -160,6 +214,8 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
     const accessRows = sql.exec<AccessTokenRow>('SELECT * FROM oauth_access_tokens').toArray();
     const refreshRows = sql.exec<RefreshTokenRow>('SELECT * FROM oauth_refresh_tokens').toArray();
     const bridgeRows = sql.exec<BridgeSessionRow>('SELECT * FROM bridge_sessions').toArray();
+    const accountRows = sql.exec<StudioAccountRow>('SELECT * FROM studio_accounts').toArray();
+    const metaRows = sql.exec<StudioMetaRow>('SELECT * FROM studio_meta').toArray();
 
     const clients: SerializedOAuthClient[] = clientRows.map((r) => {
       let redirectUris: string[] = [];
@@ -187,6 +243,7 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
       clientId: r.client_id,
       scope: r.scope,
       boundBridgeSessionId: r.bound_bridge_session_id ?? null,
+      ownerUid: r.owner_uid ?? null,
       expiresAt: Number(r.expires_at),
     }));
 
@@ -195,19 +252,29 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
       clientId: r.client_id,
       scope: r.scope,
       boundBridgeSessionId: r.bound_bridge_session_id ?? null,
+      ownerUid: r.owner_uid ?? null,
       expiresAt: Number(r.expires_at),
     }));
 
     const bridgeSessions: SerializedBridgeSession[] = bridgeRows.map((r) => ({
       sessionId: r.session_id,
       tokenHashHex: r.token_hash_hex,
+      ownerUid: r.owner_uid ?? null,
       createdAt: Number(r.created_at),
       lastHeartbeatAt: Number(r.last_heartbeat_at),
       projectName: r.project_name,
     }));
 
-    hydrateOAuthStore({ clients, accessTokens, refreshTokens });
-    hydrateBridgeSessions(bridgeSessions);
+    const studioMeta: Record<string, string> = {};
+    for (const row of metaRows) {
+      studioMeta[row.key] = row.value;
+    }
+    const studioAccounts: StudioAccountRecord[] = accountRows.map((r) => ({
+      uid: r.uid,
+      keyEpoch: Number(r.key_epoch) || 1,
+      activeBridgeSessionId: r.active_bridge_session_id ?? null,
+      updatedAt: Number(r.updated_at) || now,
+    }));
 
     setOAuthPersistenceAdapter({
       saveClient(client) {
@@ -229,13 +296,14 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
       saveAccessToken(token) {
         sql.exec(
           `INSERT OR REPLACE INTO oauth_access_tokens
-            (token_hash_hex, token_id, client_id, scope, bound_bridge_session_id, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+            (token_hash_hex, token_id, client_id, scope, bound_bridge_session_id, owner_uid, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
           token.tokenHashHex,
           token.tokenId,
           token.clientId,
           token.scope,
           token.boundBridgeSessionId,
+          token.ownerUid ?? null,
           token.expiresAt,
         );
       },
@@ -245,12 +313,13 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
       saveRefreshToken(token) {
         sql.exec(
           `INSERT OR REPLACE INTO oauth_refresh_tokens
-            (token_hash_hex, client_id, scope, bound_bridge_session_id, expires_at)
-           VALUES (?, ?, ?, ?, ?)`,
+            (token_hash_hex, client_id, scope, bound_bridge_session_id, owner_uid, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
           token.tokenHashHex,
           token.clientId,
           token.scope,
           token.boundBridgeSessionId,
+          token.ownerUid ?? null,
           token.expiresAt,
         );
       },
@@ -273,10 +342,11 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
       saveSession(session) {
         sql.exec(
           `INSERT OR REPLACE INTO bridge_sessions
-            (session_id, token_hash_hex, created_at, last_heartbeat_at, project_name)
-           VALUES (?, ?, ?, ?, ?)`,
+            (session_id, token_hash_hex, owner_uid, created_at, last_heartbeat_at, project_name)
+           VALUES (?, ?, ?, ?, ?, ?)`,
           session.sessionId,
           session.tokenHashHex,
+          session.ownerUid ?? null,
           session.createdAt,
           session.lastHeartbeatAt,
           session.projectName,
@@ -286,6 +356,31 @@ export class McpHubDurableObject extends DurableObject<CloudflareEnv> {
         sql.exec('DELETE FROM bridge_sessions WHERE session_id = ?', sessionId);
       },
     });
+
+    setStudioPersistenceAdapter({
+      saveAccount(account) {
+        sql.exec(
+          `INSERT OR REPLACE INTO studio_accounts
+            (uid, key_epoch, active_bridge_session_id, updated_at)
+           VALUES (?, ?, ?, ?)`,
+          account.uid,
+          account.keyEpoch,
+          account.activeBridgeSessionId,
+          account.updatedAt,
+        );
+      },
+      saveMeta(key, value) {
+        sql.exec(
+          `INSERT OR REPLACE INTO studio_meta (key, value) VALUES (?, ?)`,
+          key,
+          value,
+        );
+      },
+    });
+
+    hydrateOAuthStore({ clients, accessTokens, refreshTokens });
+    hydrateStudioStore({ meta: studioMeta, accounts: studioAccounts });
+    hydrateBridgeSessions(bridgeSessions);
 
     setCapturePersistenceAdapter({
       saveCapture(capture) {

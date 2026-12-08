@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   executeStudioCommand,
+  MCP_ACTION_CATALOG,
   MCP_TOOL_DEFINITIONS,
   type StudioWorkspaceSnapshot,
 } from './studioCommandBus';
@@ -46,14 +47,20 @@ function createBaseSnapshot(): StudioWorkspaceSnapshot {
   };
 }
 
-test('MCP_TOOL_DEFINITIONS exposes all 15 studio tools', () => {
-  assert.equal(MCP_TOOL_DEFINITIONS.length, 15);
-  const names = new Set(MCP_TOOL_DEFINITIONS.map((t) => t.name));
-  assert.ok(names.has('upsert_components'));
-  assert.ok(names.has('run_test_scenario'));
-  assert.ok(names.has('design_enclosure'));
-  assert.ok(names.has('link_hardware_board'));
-  assert.ok(names.has('capture_3d_viewport'));
+test('MCP_TOOL_DEFINITIONS exposes strictly 2 universal gateway tools and 17 action catalog entries', () => {
+  assert.equal(MCP_TOOL_DEFINITIONS.length, 2);
+  const gatewayNames = new Set(MCP_TOOL_DEFINITIONS.map((t) => t.name));
+  assert.deepEqual([...gatewayNames].sort(), ['studio_execute', 'studio_inspect']);
+
+  assert.equal(MCP_ACTION_CATALOG.length, 17);
+  const actionNames = new Set(MCP_ACTION_CATALOG.map((t) => t.name));
+  assert.ok(actionNames.has('upsert_components'));
+  assert.ok(actionNames.has('run_test_scenario'));
+  assert.ok(actionNames.has('design_enclosure'));
+  assert.ok(actionNames.has('link_hardware_board'));
+  assert.ok(actionNames.has('capture_3d_viewport'));
+  assert.ok(actionNames.has('organize_wires'));
+  assert.ok(actionNames.has('inspect_wire_clearance'));
 });
 
 test('upsert_components places parts without overlap, updates firmware, runs closed-loop test, and auto-fits enclosure', async () => {
@@ -170,7 +177,68 @@ void loop() {
   assert.ok(typeof hwGood.data.twinShimCode === 'string');
 });
 
-test('MCP JSON-RPC 2.0 handler enforces Bearer auth and bridges live tool calls end-to-end', async () => {
+test('studio_execute chains multi-step actions sequentially and studio_inspect returns unified sections', async () => {
+  const base = createBaseSnapshot();
+  const batchRes = await executeStudioCommand(base, 'studio_execute', {
+    actions: [
+      {
+        action: 'upsert_components',
+        replaceAll: true,
+        items: [
+          { id: 'led-batch', type: 'led', label: 'Batch LED', xMm: 45, zMm: 0, autoWire: false },
+        ],
+      },
+      {
+        action: 'set_wiring',
+        connect: [
+          {
+            from: { kind: 'esp32', pinLabel: 'D2' },
+            to: { kind: 'comp', compId: 'led-batch', pinKey: 'anode' },
+          },
+          {
+            from: { kind: 'esp32', pinLabel: 'GND1' },
+            to: { kind: 'comp', compId: 'led-batch', pinKey: 'cathode' },
+          },
+        ],
+      },
+      {
+        action: 'update_firmware',
+        boardId: 'main',
+        code: 'void setup() { Serial.begin(115200); pinMode(2, OUTPUT); digitalWrite(2, HIGH); }\nvoid loop() { delay(200); }\n',
+      },
+      {
+        action: 'run_test_scenario',
+        durationMs: 800,
+        assertions: [{ kind: 'pin_high', gpio: 2 }],
+      },
+      {
+        action: 'design_enclosure',
+        autoFit: true,
+        showInSimulator: true,
+      },
+    ],
+  });
+
+  assert.equal(batchRes.ok, true);
+  assert.equal(batchRes.mutated, true);
+  assert.ok(batchRes.nextSnapshot);
+  assert.equal(batchRes.nextSnapshot!.components.length, 1);
+  assert.equal(batchRes.nextSnapshot!.components[0].pinMap.anode, 'D2');
+  assert.equal(batchRes.nextSnapshot!.showEnclosureInSim, true);
+  const steps = batchRes.data.steps as Array<{ action: string; ok: boolean }>;
+  assert.equal(steps.length, 5);
+  assert.ok(steps.every((s) => s.ok));
+
+  const inspectRes = await executeStudioCommand(batchRes.nextSnapshot!, 'studio_inspect', {
+    include: ['workspace', 'validate', 'catalog'],
+  });
+  assert.equal(inspectRes.ok, true);
+  assert.ok(inspectRes.data.workspace);
+  assert.ok(inspectRes.data.validate);
+  assert.ok(inspectRes.data.catalog);
+});
+
+test('MCP JSON-RPC 2.0 handler exposes 2 gateway tools and bridges live tool calls end-to-end', async () => {
   // initialize works without token
   const initRes = await handleMcpJsonRpc({
     jsonrpc: '2.0',
@@ -181,22 +249,33 @@ test('MCP JSON-RPC 2.0 handler enforces Bearer auth and bridges live tool calls 
   assert.equal(initRes?.id, 1);
   assert.ok((initRes?.result as Record<string, unknown>).protocolVersion);
 
-  // tools/list returns all 16 tools (15 studio tools + attach_studio_session)
+  // tools/list returns strictly 2 gateway tools: studio_inspect and studio_execute
   const listRes = await handleMcpJsonRpc({
     jsonrpc: '2.0',
     id: 2,
     method: 'tools/list',
   });
-  assert.equal(((listRes?.result as { tools: unknown[] }).tools).length, 16);
+  const tools = (listRes?.result as { tools: Array<{ name: string }> }).tools;
+  assert.equal(tools.length, 2);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['studio_execute', 'studio_inspect']);
 
-  // Calling workspace-bound tool without Bearer token or attached session fails cleanly with guidance
+  // Calling studio_inspect for workspace without token fails cleanly with guidance
   const unauthRes = await handleMcpJsonRpc({
     jsonrpc: '2.0',
     id: 3,
     method: 'tools/call',
-    params: { name: 'get_workspace_state', arguments: {} },
+    params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
   });
   assert.equal((unauthRes?.result as { isError?: boolean })?.isError, true);
+
+  // Calling studio_inspect for catalog works statelessly even without a connected tab
+  const statelessCatalog = await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'studio_inspect', arguments: { include: ['catalog'] } },
+  });
+  assert.equal((statelessCatalog?.result as { isError?: boolean })?.isError, false);
 
   // Start ephemeral bridge session and test full round-trip dispatch -> browser poll -> complete
   const { sessionToken } = createBridgeSession('Test Session');
@@ -205,24 +284,108 @@ test('MCP JSON-RPC 2.0 handler enforces Bearer auth and bridges live tool calls 
     const rpcPromise = handleMcpJsonRpc(
       {
         jsonrpc: '2.0',
-        id: 4,
+        id: 5,
         method: 'tools/call',
-        params: { name: 'get_workspace_state', arguments: {} },
+        params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
       },
       sessionToken,
     );
 
     const polled = await pollBridgeCommand(sessionToken, 2000);
     assert.ok(polled);
-    assert.equal(polled.toolName, 'get_workspace_state');
+    assert.equal(polled.toolName, 'studio_inspect');
 
     const cmdResult = await executeStudioCommand(snap, polled.toolName, polled.args);
     assert.equal(completeBridgeCommand(sessionToken, polled.commandId, cmdResult), true);
 
     const rpcReply = await rpcPromise;
-    assert.equal(rpcReply?.id, 4);
+    assert.equal(rpcReply?.id, 5);
     assert.equal((rpcReply?.result as { isError?: boolean }).isError, false);
   } finally {
     closeBridgeSession(sessionToken);
   }
 });
+
+test('organize_wires, inspect_wire_clearance, and set_wiring custom routes work end-to-end via MCP', async () => {
+  let snap = createBaseSnapshot();
+
+  // Place OLED & DHT22 across the board
+  const upRes = await executeStudioCommand(snap, 'upsert_components', {
+    items: [
+      { id: 'oled-main', type: 'oled', label: 'OLED Screen', xMm: -52, zMm: 0 },
+      { id: 'dht-main', type: 'dht22', label: 'DHT22 Sensor', xMm: 52, zMm: 0 },
+    ],
+  });
+  assert.equal(upRes.ok, true);
+  snap = upRes.nextSnapshot!;
+
+  // Run perimeter_bus + addClips
+  const orgRes = await executeStudioCommand(snap, 'organize_wires', {
+    strategy: 'perimeter_bus',
+    addClips: true,
+    bundleBy: 'power_signal',
+  });
+  assert.equal(orgRes.ok, true);
+  assert.equal(orgRes.mutated, true);
+  assert.ok((orgRes.data.organizedCount as number) >= 4);
+  snap = orgRes.nextSnapshot!;
+  assert.ok((snap.wireClips?.length ?? 0) >= 1);
+
+  // Lower standoff to 2.5mm (<4mm physical minimum), then verify under_pcb honestly reports physicallySkipped
+  const lowStandoffRes = await executeStudioCommand(snap, 'design_enclosure', {
+    patch: { includePcbStandoffs: true, standoffHeightMm: 2.5 },
+  });
+  assert.equal(lowStandoffRes.ok, true);
+  snap = lowStandoffRes.nextSnapshot!;
+
+  const underRes = await executeStudioCommand(snap, 'organize_wires', {
+    strategy: 'under_pcb',
+  });
+  assert.equal(underRes.ok, true);
+  const skipped = underRes.data.physicallySkipped as Array<{ wireId: string; reasonEn: string }>;
+  assert.ok(skipped.length > 0, 'Under-PCB with <4mm standoff should honestly report physicallySkipped');
+
+  // Inspect wire_clearance via studio_inspect
+  const clearRes = await executeStudioCommand(snap, 'studio_inspect', {
+    include: ['wire_clearance'],
+  });
+  assert.equal(clearRes.ok, true);
+  assert.ok(clearRes.data.wire_clearance);
+
+  // Set custom waypoints & wireClips via set_wiring
+  const firstWireKey = Object.keys(snap.wireRoutes ?? {})[0];
+  assert.ok(firstWireKey);
+  const setWireRes = await executeStudioCommand(snap, 'set_wiring', {
+    wireRoutes: {
+      [firstWireKey]: {
+        mode: 'custom',
+        waypoints: [{ xMm: 0, yMm: 14, zMm: 35 }],
+      },
+    },
+    wireClips: [
+      { id: 'clip_custom_1', xMm: 0, yMm: 0, zMm: 35, rotationDeg: 90, widthMm: 9 },
+    ],
+  });
+  assert.equal(setWireRes.ok, true);
+  snap = setWireRes.nextSnapshot!;
+  assert.equal(snap.wireRoutes?.[firstWireKey]?.mode, 'custom');
+  assert.ok(snap.wireClips?.some((c) => c.id === 'clip_custom_1'));
+
+  // Low-profile dress with preserveCustom keeps custom route untouched, then auto-fit enclosure checks wire height
+  const lowRes = await executeStudioCommand(snap, 'organize_wires', {
+    strategy: 'low_profile',
+    preserveCustom: true,
+  });
+  assert.equal(lowRes.ok, true);
+  snap = lowRes.nextSnapshot!;
+  assert.equal(snap.wireRoutes?.[firstWireKey]?.mode, 'custom');
+
+  const encRes = await executeStudioCommand(snap, 'design_enclosure', {
+    autoFit: true,
+    showInSimulator: true,
+  });
+  assert.equal(encRes.ok, true);
+  snap = encRes.nextSnapshot!;
+  assert.ok(snap.enclosureConfig.innerHeightMm >= 22);
+});
+

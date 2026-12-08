@@ -1,4 +1,7 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   executeStudioCommand,
   MCP_TOOL_DEFINITIONS,
@@ -10,7 +13,6 @@ import { createInitialSimulationState } from './simulatorEngine';
 import { DEFAULT_FREEFORM_CODE } from './templates';
 import {
   authenticateOAuthAccessToken,
-  bindOAuthAccessTokenToBridge,
   revokeBridgeFromOAuthTokens,
 } from './mcpOAuthStore';
 
@@ -23,8 +25,10 @@ export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
 
 export const MCP_SERVER_INFO = {
   name: 'esp32-studio-mcp',
-  version: '1.1.0',
+  version: '2.0.0',
 };
+
+const FIREBASE_UID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export interface PendingBridgeCommand {
   commandId: string;
@@ -39,6 +43,7 @@ export interface PendingBridgeCommand {
 interface BridgeSessionRecord {
   sessionId: string;
   tokenHash: Buffer;
+  ownerUid: string | null;
   createdAt: number;
   lastHeartbeatAt: number;
   projectName: string;
@@ -52,14 +57,20 @@ interface McpClientSessionRecord {
   protocolVersion: string;
   createdAt: number;
   lastSeenAt: number;
-  /** Optional bound Studio bridge sessionId (set via attach_studio_session or Bearer header) */
   boundBridgeSessionId: string | null;
-  failedAttachAttempts: number;
+}
+
+export interface StudioAccountRecord {
+  uid: string;
+  keyEpoch: number;
+  activeBridgeSessionId: string | null;
+  updatedAt: number;
 }
 
 export interface SerializedBridgeSession {
   sessionId: string;
   tokenHashHex: string;
+  ownerUid?: string | null;
   createdAt: number;
   lastHeartbeatAt: number;
   projectName: string;
@@ -68,6 +79,11 @@ export interface SerializedBridgeSession {
 export interface BridgePersistenceAdapter {
   saveSession(session: SerializedBridgeSession): void;
   deleteSession(sessionId: string): void;
+}
+
+export interface StudioPersistenceAdapter {
+  saveAccount(account: StudioAccountRecord): void;
+  saveMeta(key: string, value: string): void;
 }
 
 export interface StoredViewportCapture {
@@ -85,7 +101,6 @@ export interface CapturePersistenceAdapter {
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const COMMAND_TIMEOUT_MS = 22 * 1000;
-const MAX_FAILED_ATTACH_ATTEMPTS = 8;
 const CAPTURE_TTL_MS = 60 * 60 * 1000;
 const MAX_CAPTURES = 20;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
@@ -94,6 +109,12 @@ const CAPTURE_ID_RE = /^cap_[a-f0-9]{32}$/;
 const GLOBAL_STORE_KEY = '__esp32StudioMcpBridgeSessions__';
 const GLOBAL_CLIENT_SESSIONS_KEY = '__esp32StudioMcpClientSessions__';
 const GLOBAL_BRIDGE_PERSIST_KEY = '__esp32StudioMcpBridgePersist__';
+const GLOBAL_STUDIO_ACCOUNTS_KEY = '__esp32StudioMcpAccounts__';
+const GLOBAL_STUDIO_PERSIST_KEY = '__esp32StudioMcpStudioPersist__';
+const GLOBAL_STUDIO_META_KEY = '__esp32StudioMcpStudioMeta__';
+const GLOBAL_STUDIO_SECRET_OVERRIDE_KEY = '__esp32StudioMcpSecretOverride__';
+const GLOBAL_NODE_DISK_LOADED_KEY = '__esp32StudioMcpNodeDiskLoaded__';
+const GLOBAL_SKIP_DISK_FOR_TESTS_KEY = '__esp32StudioMcpSkipDiskForTests__';
 const GLOBAL_CAPTURES_KEY = '__esp32StudioMcpViewportCaptures__';
 const GLOBAL_CAPTURE_PERSIST_KEY = '__esp32StudioMcpCapturePersist__';
 
@@ -113,6 +134,22 @@ function getClientSessionMap(): Map<string, McpClientSessionRecord> {
   return g[GLOBAL_CLIENT_SESSIONS_KEY] as Map<string, McpClientSessionRecord>;
 }
 
+function getStudioAccountMap(): Map<string, StudioAccountRecord> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (!(g[GLOBAL_STUDIO_ACCOUNTS_KEY] instanceof Map)) {
+    g[GLOBAL_STUDIO_ACCOUNTS_KEY] = new Map<string, StudioAccountRecord>();
+  }
+  return g[GLOBAL_STUDIO_ACCOUNTS_KEY] as Map<string, StudioAccountRecord>;
+}
+
+function getStudioMetaMap(): Map<string, string> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (!(g[GLOBAL_STUDIO_META_KEY] instanceof Map)) {
+    g[GLOBAL_STUDIO_META_KEY] = new Map<string, string>();
+  }
+  return g[GLOBAL_STUDIO_META_KEY] as Map<string, string>;
+}
+
 function getBridgePersistence(): BridgePersistenceAdapter | null {
   const g = globalThis as unknown as Record<string, unknown>;
   return (g[GLOBAL_BRIDGE_PERSIST_KEY] as BridgePersistenceAdapter | null) ?? null;
@@ -121,6 +158,127 @@ function getBridgePersistence(): BridgePersistenceAdapter | null {
 export function setBridgePersistenceAdapter(adapter: BridgePersistenceAdapter | null): void {
   const g = globalThis as unknown as Record<string, unknown>;
   g[GLOBAL_BRIDGE_PERSIST_KEY] = adapter;
+}
+
+function getStudioPersistence(): StudioPersistenceAdapter | null {
+  const g = globalThis as unknown as Record<string, unknown>;
+  return (g[GLOBAL_STUDIO_PERSIST_KEY] as StudioPersistenceAdapter | null) ?? null;
+}
+
+export function setStudioPersistenceAdapter(adapter: StudioPersistenceAdapter | null): void {
+  const g = globalThis as unknown as Record<string, unknown>;
+  g[GLOBAL_STUDIO_PERSIST_KEY] = adapter;
+}
+
+export function setStudioKeySecret(secret?: string | null): void {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const trimmed = typeof secret === 'string' ? secret.trim() : '';
+  g[GLOBAL_STUDIO_SECRET_OVERRIDE_KEY] = trimmed.length >= 16 ? trimmed : null;
+}
+
+function getNodeDiskFilePath(): string | null {
+  if (typeof process === 'undefined' || !process.versions?.node) return null;
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (g[GLOBAL_SKIP_DISK_FOR_TESTS_KEY] === true && !process.env.ESP32_MCP_STATE_FILE) {
+    return null;
+  }
+  if (process.env.ESP32_MCP_STATE_FILE) {
+    return process.env.ESP32_MCP_STATE_FILE;
+  }
+  if (process.env.NODE_ENV === 'test') return null;
+  return join(tmpdir(), 'esp32-studio-mcp-state.json');
+}
+
+function ensureNodeStateLoaded(): void {
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (g[GLOBAL_NODE_DISK_LOADED_KEY] === true) return;
+  g[GLOBAL_NODE_DISK_LOADED_KEY] = true;
+
+  // Skip Node filesystem persistence when Durable Object adapters are active
+  if (getStudioPersistence() || getBridgePersistence()) return;
+  const filePath = getNodeDiskFilePath();
+  if (!filePath) return;
+
+  try {
+    if (!existsSync(filePath)) return;
+    const raw = readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      meta?: Record<string, string>;
+      accounts?: StudioAccountRecord[];
+      sessions?: SerializedBridgeSession[];
+    };
+    if (parsed.meta && typeof parsed.meta === 'object') {
+      const meta = getStudioMetaMap();
+      for (const [k, v] of Object.entries(parsed.meta)) {
+        if (typeof v === 'string' && !meta.has(k)) meta.set(k, v);
+      }
+    }
+    if (Array.isArray(parsed.accounts)) {
+      hydrateStudioStore({ accounts: parsed.accounts });
+    }
+    if (Array.isArray(parsed.sessions)) {
+      hydrateBridgeSessions(parsed.sessions);
+    }
+  } catch {
+    // Ignore unreadable state file or Workers FS stub
+  }
+}
+
+function flushNodeDiskState(): void {
+  if (getStudioPersistence() || getBridgePersistence()) return;
+  const filePath = getNodeDiskFilePath();
+  if (!filePath) return;
+
+  try {
+    mkdirSync(dirname(filePath), { recursive: true });
+    const sessions: SerializedBridgeSession[] = [];
+    for (const s of getSessionMap().values()) {
+      sessions.push({
+        sessionId: s.sessionId,
+        tokenHashHex: s.tokenHash.toString('hex'),
+        ownerUid: s.ownerUid,
+        createdAt: s.createdAt,
+        lastHeartbeatAt: s.lastHeartbeatAt,
+        projectName: s.projectName,
+      });
+    }
+    const metaObj: Record<string, string> = {};
+    for (const [k, v] of getStudioMetaMap().entries()) {
+      metaObj[k] = v;
+    }
+    const payload = JSON.stringify({
+      meta: metaObj,
+      accounts: Array.from(getStudioAccountMap().values()),
+      sessions,
+    });
+    writeFileSync(filePath, payload, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // Ignore readonly or Workers FS stub
+  }
+}
+
+export function hydrateStudioStore(snapshot: {
+  meta?: Record<string, string>;
+  accounts?: StudioAccountRecord[];
+}): void {
+  if (snapshot.meta) {
+    const meta = getStudioMetaMap();
+    for (const [k, v] of Object.entries(snapshot.meta)) {
+      if (typeof v === 'string') meta.set(k, v);
+    }
+  }
+  if (Array.isArray(snapshot.accounts)) {
+    const accounts = getStudioAccountMap();
+    for (const acc of snapshot.accounts) {
+      if (!acc || !FIREBASE_UID_RE.test(acc.uid)) continue;
+      accounts.set(acc.uid, {
+        uid: acc.uid,
+        keyEpoch: Math.max(1, Number(acc.keyEpoch) || 1),
+        activeBridgeSessionId: acc.activeBridgeSessionId ?? null,
+        updatedAt: Number(acc.updatedAt) || Date.now(),
+      });
+    }
+  }
 }
 
 export function hydrateBridgeSessions(sessions: SerializedBridgeSession[]): void {
@@ -132,6 +290,7 @@ export function hydrateBridgeSessions(sessions: SerializedBridgeSession[]): void
     map.set(s.sessionId, {
       sessionId: s.sessionId,
       tokenHash: Buffer.from(s.tokenHashHex, 'hex'),
+      ownerUid: s.ownerUid ?? null,
       createdAt: s.createdAt,
       lastHeartbeatAt: s.lastHeartbeatAt,
       projectName: s.projectName.slice(0, 120),
@@ -251,8 +410,15 @@ export function resetBridgeStoreForTests(): void {
   }
   map.clear();
   getClientSessionMap().clear();
+  getStudioAccountMap().clear();
+  getStudioMetaMap().clear();
   getCaptureMap().clear();
+  const g = globalThis as unknown as Record<string, unknown>;
+  g[GLOBAL_STUDIO_SECRET_OVERRIDE_KEY] = null;
+  g[GLOBAL_NODE_DISK_LOADED_KEY] = false;
+  g[GLOBAL_SKIP_DISK_FOR_TESTS_KEY] = true;
   setBridgePersistenceAdapter(null);
+  setStudioPersistenceAdapter(null);
   setCapturePersistenceAdapter(null);
 }
 
@@ -260,12 +426,169 @@ function hashToken(token: string): Buffer {
   return createHash('sha256').update(token, 'utf8').digest();
 }
 
+function getOrCreateStudioKeySecret(): string {
+  ensureNodeStateLoaded();
+  const g = globalThis as unknown as Record<string, unknown>;
+  const override = g[GLOBAL_STUDIO_SECRET_OVERRIDE_KEY];
+  if (typeof override === 'string' && override.length >= 16) {
+    return override;
+  }
+  if (typeof process !== 'undefined' && typeof process.env?.MCP_KEY_SECRET === 'string') {
+    const envSecret = process.env.MCP_KEY_SECRET.trim();
+    if (envSecret.length >= 16) return envSecret;
+  }
+  const meta = getStudioMetaMap();
+  const existing = meta.get('hmac_secret');
+  if (existing && existing.length >= 32) {
+    return existing;
+  }
+  const generated = randomBytes(32).toString('hex');
+  meta.set('hmac_secret', generated);
+  getStudioPersistence()?.saveMeta('hmac_secret', generated);
+  flushNodeDiskState();
+  return generated;
+}
+
+function ensureStudioAccount(uid: string): StudioAccountRecord {
+  ensureNodeStateLoaded();
+  if (!FIREBASE_UID_RE.test(uid)) {
+    throw new Error('Invalid Firebase UID');
+  }
+  const accounts = getStudioAccountMap();
+  const existing = accounts.get(uid);
+  if (existing) return existing;
+
+  const created: StudioAccountRecord = {
+    uid,
+    keyEpoch: 1,
+    activeBridgeSessionId: null,
+    updatedAt: Date.now(),
+  };
+  accounts.set(uid, created);
+  getStudioPersistence()?.saveAccount(created);
+  flushNodeDiskState();
+  return created;
+}
+
+function signPermanentStudioKey(uid: string, epoch: number): string {
+  const secret = getOrCreateStudioKeySecret();
+  const uidB64 = Buffer.from(uid, 'utf8').toString('base64url');
+  const payload = `${uidB64}.${epoch}`;
+  const sig = createHmac('sha256', secret).update(payload, 'utf8').digest('base64url');
+  return `esp32k_${payload}.${sig}`;
+}
+
+export function getOrCreateStudioKeyForUser(uid: string): {
+  key: string;
+  uid: string;
+  keyEpoch: number;
+  activeBridgeSessionId: string | null;
+} {
+  const account = ensureStudioAccount(uid);
+  return {
+    key: signPermanentStudioKey(account.uid, account.keyEpoch),
+    uid: account.uid,
+    keyEpoch: account.keyEpoch,
+    activeBridgeSessionId: account.activeBridgeSessionId,
+  };
+}
+
+export function rotateStudioKeyForUser(uid: string): {
+  key: string;
+  uid: string;
+  keyEpoch: number;
+  activeBridgeSessionId: string | null;
+} {
+  const account = ensureStudioAccount(uid);
+  account.keyEpoch += 1;
+  account.updatedAt = Date.now();
+  getStudioPersistence()?.saveAccount(account);
+  flushNodeDiskState();
+  return {
+    key: signPermanentStudioKey(account.uid, account.keyEpoch),
+    uid: account.uid,
+    keyEpoch: account.keyEpoch,
+    activeBridgeSessionId: account.activeBridgeSessionId,
+  };
+}
+
+export function verifyPermanentStudioKey(
+  token: string | null | undefined,
+): { uid: string; keyEpoch: number } | null {
+  if (!token || typeof token !== 'string' || !token.startsWith('esp32k_')) return null;
+  ensureNodeStateLoaded();
+  const body = token.trim().slice('esp32k_'.length);
+  const parts = body.split('.');
+  if (parts.length !== 3) return null;
+  const [uidB64, epochStr, sigB64] = parts;
+  if (!uidB64 || !epochStr || !sigB64 || !/^\d+$/.test(epochStr)) return null;
+
+  let uid: string;
+  try {
+    uid = Buffer.from(uidB64, 'base64url').toString('utf8');
+  } catch {
+    return null;
+  }
+  if (!FIREBASE_UID_RE.test(uid)) return null;
+
+  const epoch = Number(epochStr);
+  if (!Number.isSafeInteger(epoch) || epoch < 1) return null;
+
+  const secret = getOrCreateStudioKeySecret();
+  const expectedSig = createHmac('sha256', secret)
+    .update(`${uidB64}.${epochStr}`, 'utf8')
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sigB64, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  const account = getStudioAccountMap().get(uid);
+  const currentEpoch = account?.keyEpoch ?? 1;
+  if (epoch !== currentEpoch) {
+    return null;
+  }
+  return { uid, keyEpoch: epoch };
+}
+
+export function setActiveBridgeForUser(uid: string, sessionId: string | null): void {
+  const account = ensureStudioAccount(uid);
+  account.activeBridgeSessionId = sessionId;
+  account.updatedAt = Date.now();
+  getStudioPersistence()?.saveAccount(account);
+  flushNodeDiskState();
+}
+
+export function resolveBridgeSessionForUser(uid: string): BridgeSessionRecord | null {
+  ensureNodeStateLoaded();
+  pruneExpiredSessions();
+  const sessions = getSessionMap();
+  const account = getStudioAccountMap().get(uid);
+  if (account?.activeBridgeSessionId) {
+    const active = sessions.get(account.activeBridgeSessionId);
+    if (active) return active;
+  }
+  // Fallback: pick newest live bridge session owned by this Firebase user
+  let newest: BridgeSessionRecord | null = null;
+  for (const s of sessions.values()) {
+    if (s.ownerUid === uid && (!newest || s.lastHeartbeatAt > newest.lastHeartbeatAt)) {
+      newest = s;
+    }
+  }
+  return newest;
+}
+
 function pruneExpiredSessions(): void {
+  ensureNodeStateLoaded();
   const map = getSessionMap();
   const clientMap = getClientSessionMap();
   const now = Date.now();
+  let mutated = false;
   for (const [id, sess] of map.entries()) {
     if (now - sess.lastHeartbeatAt > SESSION_TTL_MS) {
+      mutated = true;
       for (const cmd of sess.queue) {
         clearTimeout(cmd.timer);
         cmd.reject(new Error('MCP Studio bridge session expired'));
@@ -282,6 +605,12 @@ function pruneExpiredSessions(): void {
           client.boundBridgeSessionId = null;
         }
       }
+      for (const acc of getStudioAccountMap().values()) {
+        if (acc.activeBridgeSessionId === id) {
+          acc.activeBridgeSessionId = null;
+          getStudioPersistence()?.saveAccount(acc);
+        }
+      }
       revokeBridgeFromOAuthTokens(id);
     }
   }
@@ -290,6 +619,7 @@ function pruneExpiredSessions(): void {
       clientMap.delete(mcpId);
     }
   }
+  if (mutated) flushNodeDiskState();
 }
 
 export function negotiateProtocolVersion(requested?: unknown): string {
@@ -314,7 +644,6 @@ export function createMcpClientSession(
     createdAt: now,
     lastSeenAt: now,
     boundBridgeSessionId,
-    failedAttachAttempts: 0,
   };
   getClientSessionMap().set(record.mcpSessionId, record);
   return record;
@@ -335,10 +664,14 @@ export function deleteMcpClientSession(mcpSessionId?: string | null): boolean {
   return getClientSessionMap().delete(mcpSessionId.trim());
 }
 
-export function createBridgeSession(projectName = 'ESP32 Studio'): {
+export function createBridgeSession(
+  projectName = 'ESP32 Studio',
+  ownerUid: string | null = null,
+): {
   sessionId: string;
   sessionToken: string;
   createdAt: number;
+  ownerUid: string | null;
 } {
   pruneExpiredSessions();
   const sessionId = `sess_${randomBytes(10).toString('hex')}`;
@@ -347,10 +680,12 @@ export function createBridgeSession(projectName = 'ESP32 Studio'): {
 
   const tokenHash = hashToken(sessionToken);
   const cleanProjectName = projectName.slice(0, 120);
+  const cleanUid = ownerUid && FIREBASE_UID_RE.test(ownerUid) ? ownerUid : null;
 
   getSessionMap().set(sessionId, {
     sessionId,
     tokenHash,
+    ownerUid: cleanUid,
     createdAt: now,
     lastHeartbeatAt: now,
     projectName: cleanProjectName,
@@ -362,12 +697,74 @@ export function createBridgeSession(projectName = 'ESP32 Studio'): {
   getBridgePersistence()?.saveSession({
     sessionId,
     tokenHashHex: tokenHash.toString('hex'),
+    ownerUid: cleanUid,
     createdAt: now,
     lastHeartbeatAt: now,
     projectName: cleanProjectName,
   });
 
-  return { sessionId, sessionToken, createdAt: now };
+  if (cleanUid) {
+    setActiveBridgeForUser(cleanUid, sessionId);
+  } else {
+    flushNodeDiskState();
+  }
+
+  return { sessionId, sessionToken, createdAt: now, ownerUid: cleanUid };
+}
+
+export function registerActiveTabBridgeSession(params: {
+  existingCookieToken?: string | null;
+  ownerUid?: string | null;
+  projectName?: string;
+  forceNew?: boolean;
+}): {
+  resumed: boolean;
+  sessionId: string;
+  sessionToken: string;
+  createdAt: number;
+  ownerUid: string | null;
+} {
+  const cleanUid = params.ownerUid && FIREBASE_UID_RE.test(params.ownerUid) ? params.ownerUid : null;
+  const projectName = (params.projectName || 'ESP32 Studio').slice(0, 120);
+
+  if (params.forceNew !== true && params.existingCookieToken) {
+    const existingSess = authenticateBridgeToken(params.existingCookieToken);
+    if (existingSess && (!existingSess.ownerUid || !cleanUid || existingSess.ownerUid === cleanUid)) {
+      let dirty = false;
+      if (cleanUid && existingSess.ownerUid !== cleanUid) {
+        existingSess.ownerUid = cleanUid;
+        dirty = true;
+      }
+      if (cleanUid) {
+        setActiveBridgeForUser(cleanUid, existingSess.sessionId);
+      }
+      if (dirty) {
+        getBridgePersistence()?.saveSession({
+          sessionId: existingSess.sessionId,
+          tokenHashHex: existingSess.tokenHash.toString('hex'),
+          ownerUid: existingSess.ownerUid,
+          createdAt: existingSess.createdAt,
+          lastHeartbeatAt: existingSess.lastHeartbeatAt,
+          projectName: existingSess.projectName,
+        });
+        flushNodeDiskState();
+      }
+      touchBridgeSession(existingSess);
+      return {
+        resumed: true,
+        sessionId: existingSess.sessionId,
+        sessionToken: params.existingCookieToken,
+        createdAt: existingSess.createdAt,
+        ownerUid: existingSess.ownerUid,
+      };
+    }
+  }
+
+  const created = createBridgeSession(projectName, cleanUid);
+  return {
+    resumed: false,
+    ...created,
+  };
 }
 
 export function touchBridgeSession(sess: BridgeSessionRecord): void {
@@ -378,15 +775,18 @@ export function touchBridgeSession(sess: BridgeSessionRecord): void {
     getBridgePersistence()?.saveSession({
       sessionId: sess.sessionId,
       tokenHashHex: sess.tokenHash.toString('hex'),
+      ownerUid: sess.ownerUid,
       createdAt: sess.createdAt,
       lastHeartbeatAt: sess.lastHeartbeatAt,
       projectName: sess.projectName,
     });
+    flushNodeDiskState();
   }
 }
 
 export function authenticateBridgeToken(token: string | null | undefined): BridgeSessionRecord | null {
   if (!token || typeof token !== 'string' || token.length < 16) return null;
+  ensureNodeStateLoaded();
   pruneExpiredSessions();
   const candidateHash = hashToken(token.trim());
   for (const sess of getSessionMap().values()) {
@@ -419,7 +819,16 @@ export function closeBridgeSession(token: string): boolean {
       client.boundBridgeSessionId = null;
     }
   }
+  if (sess.ownerUid) {
+    const acc = getStudioAccountMap().get(sess.ownerUid);
+    if (acc && acc.activeBridgeSessionId === sess.sessionId) {
+      acc.activeBridgeSessionId = null;
+      acc.updatedAt = Date.now();
+      getStudioPersistence()?.saveAccount(acc);
+    }
+  }
   revokeBridgeFromOAuthTokens(sess.sessionId);
+  flushNodeDiskState();
   return true;
 }
 
@@ -555,12 +964,18 @@ export interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const STATELESS_FALLBACK_TOOLS = new Set([
+const STATELESS_INSPECT_SECTIONS = new Set([
+  'catalog',
   'list_catalog_and_pinouts',
-  'compile_firmware',
-  'run_test_scenario',
+  'hardware_link',
   'link_hardware_board',
 ]);
+
+function canRunStudioInspectStatelessly(toolArgs: Record<string, unknown>): boolean {
+  const include = Array.isArray(toolArgs.include) ? toolArgs.include : ['workspace'];
+  if (include.length === 0) return false;
+  return include.every((sec) => STATELESS_INSPECT_SECTIONS.has(String(sec).trim().toLowerCase()));
+}
 
 function buildStatelessDefaultSnapshot(): StudioWorkspaceSnapshot {
   return {
@@ -602,22 +1017,6 @@ export interface McpJsonRpcOutcome {
   isNotification?: boolean;
 }
 
-const ATTACH_STUDIO_SESSION_TOOL = {
-  name: 'attach_studio_session',
-  description:
-    'Bind this MCP client session (such as Gemini Web) to a live ESP32 Studio browser tab using the ephemeral Session Token shown inside the Studio MCP AI drawer.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      sessionToken: {
-        type: 'string',
-        description: 'Ephemeral session token copied from the ESP32 Studio MCP Bridge drawer (starts with mcp_).',
-      },
-    },
-    required: ['sessionToken'],
-  },
-} as const;
-
 const MCP_PROMPTS = [
   {
     name: 'design_esp32_project',
@@ -633,26 +1032,144 @@ const MCP_PROMPTS = [
   },
 ] as const;
 
+interface BridgeResolution {
+  session: BridgeSessionRecord | null;
+  authKind: 'permanent_key' | 'oauth' | 'ephemeral_token' | 'mcp_session' | 'none';
+  permanentKeyInvalid?: boolean;
+  verifiedUid?: string;
+}
+
+function resolveBridgeWithDetails(
+  ctx: McpJsonRpcContext,
+  argToken?: unknown,
+): BridgeResolution {
+  const tryToken = (raw: string | null | undefined): BridgeResolution | null => {
+    if (!raw || typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+
+    if (trimmed.startsWith('esp32k_')) {
+      const verified = verifyPermanentStudioKey(trimmed);
+      if (!verified) {
+        return { session: null, authKind: 'permanent_key', permanentKeyInvalid: true };
+      }
+      return {
+        session: resolveBridgeSessionForUser(verified.uid),
+        authKind: 'permanent_key',
+        verifiedUid: verified.uid,
+      };
+    }
+
+    if (trimmed.startsWith('mcpoa_')) {
+      const oauthRec = authenticateOAuthAccessToken(trimmed);
+      if (oauthRec) {
+        if (oauthRec.ownerUid) {
+          const byUid = resolveBridgeSessionForUser(oauthRec.ownerUid);
+          if (byUid) {
+            return { session: byUid, authKind: 'oauth', verifiedUid: oauthRec.ownerUid };
+          }
+        }
+        if (oauthRec.boundBridgeSessionId) {
+          const bound = getSessionMap().get(oauthRec.boundBridgeSessionId) ?? null;
+          if (bound) {
+            return { session: bound, authKind: 'oauth', verifiedUid: oauthRec.ownerUid ?? undefined };
+          }
+        }
+        return { session: null, authKind: 'oauth', verifiedUid: oauthRec.ownerUid ?? undefined };
+      }
+    }
+
+    const byEphemeral = authenticateBridgeToken(trimmed);
+    if (byEphemeral) {
+      return { session: byEphemeral, authKind: 'ephemeral_token', verifiedUid: byEphemeral.ownerUid ?? undefined };
+    }
+    return null;
+  };
+
+  if (typeof argToken === 'string' && argToken.trim().length >= 16) {
+    const res = tryToken(argToken);
+    if (res) return res;
+  }
+  const fromHeader = tryToken(ctx.sessionToken);
+  if (fromHeader) return fromHeader;
+
+  const clientSess = getMcpClientSession(ctx.mcpSessionId);
+  if (clientSess?.boundBridgeSessionId) {
+    return {
+      session: getSessionMap().get(clientSess.boundBridgeSessionId) ?? null,
+      authKind: 'mcp_session',
+    };
+  }
+  return { session: null, authKind: 'none' };
+}
+
 function resolveActiveBridgeSession(
   ctx: McpJsonRpcContext,
   argToken?: unknown,
 ): BridgeSessionRecord | null {
-  if (typeof argToken === 'string' && argToken.trim().length >= 16) {
-    const byArg = authenticateBridgeToken(argToken);
-    if (byArg) return byArg;
+  return resolveBridgeWithDetails(ctx, argToken).session;
+}
+
+function finalizeToolResultContent(
+  result: StudioCommandResult,
+  publicOrigin?: string | null,
+): Array<Record<string, unknown>> {
+  let responseData = result.data;
+  let inlinePngBase64: string | null = null;
+
+  if (
+    typeof result.data.imageDataUrl === 'string' &&
+    result.data.imageDataUrl.startsWith('data:image/png;base64,')
+  ) {
+    inlinePngBase64 = result.data.imageDataUrl.replace('data:image/png;base64,', '');
+    const savedCapture = saveCapturedViewportPng(result.data.imageDataUrl);
+    const cleanOrigin = publicOrigin?.replace(/\/+$/, '') || '';
+    const imageUrl =
+      savedCapture && cleanOrigin
+        ? `${cleanOrigin}/api/mcp/captures/${savedCapture.captureId}.png`
+        : null;
+    const restData = { ...result.data };
+    delete restData.imageDataUrl;
+    responseData = {
+      ...restData,
+      ...(savedCapture
+        ? {
+            captureId: savedCapture.captureId,
+            imageBytes: savedCapture.byteLength,
+          }
+        : {}),
+      ...(imageUrl
+        ? {
+            imageUrl,
+            markdownImage: `![ESP32 Studio 3D Viewport](${imageUrl})`,
+          }
+        : {}),
+    };
   }
-  const byHeader = authenticateBridgeToken(ctx.sessionToken);
-  if (byHeader) return byHeader;
-  const oauthRec = authenticateOAuthAccessToken(ctx.sessionToken);
-  if (oauthRec?.boundBridgeSessionId) {
-    const byOAuth = getSessionMap().get(oauthRec.boundBridgeSessionId);
-    if (byOAuth) return byOAuth;
+
+  const content: Array<Record<string, unknown>> = [
+    {
+      type: 'text',
+      text: JSON.stringify(
+        {
+          ok: result.ok,
+          summary: result.summary,
+          data: responseData,
+          error: result.error,
+        },
+        null,
+        2,
+      ),
+    },
+  ];
+  if (inlinePngBase64) {
+    content.push({
+      type: 'image',
+      mimeType: 'image/png',
+      data: inlinePngBase64,
+    });
   }
-  const clientSess = getMcpClientSession(ctx.mcpSessionId);
-  if (clientSess?.boundBridgeSessionId) {
-    return getSessionMap().get(clientSess.boundBridgeSessionId) ?? null;
-  }
-  return null;
+  return content;
 }
 
 export async function handleMcpJsonRpcWithContext(
@@ -665,7 +1182,7 @@ export async function handleMcpJsonRpcWithContext(
 
   if (method === 'initialize') {
     const negotiatedVersion = negotiateProtocolVersion(req.params?.protocolVersion);
-    const preBoundBridge = authenticateBridgeToken(ctx.sessionToken);
+    const preBoundBridge = resolveActiveBridgeSession(ctx);
     const clientSess = createMcpClientSession(
       negotiatedVersion,
       preBoundBridge?.sessionId ?? null,
@@ -685,7 +1202,7 @@ export async function handleMcpJsonRpcWithContext(
             prompts: { listChanged: false },
           },
           instructions:
-            'ESP32 Studio MCP Server: Design 3D circuits, connect wires, edit and compile ESP32 firmware, run simulations, and configure 3D-printable STL enclosures. When capture_3d_viewport returns an imageUrl and markdownImage, embed markdownImage directly in your reply so the user sees the 3D screenshot inline in chat. If a workspace is not attached yet, ask the user for their mcp_ Session Token from ESP32 Studio and call attach_studio_session once.',
+            'ESP32 Studio MCP Server (2 Batch Gateway Tools): Use studio_inspect to inspect workspace state, catalog/pinouts, MNA circuit audit, debug telemetry, or capture a 3D viewport PNG, and use studio_execute to batch-apply 3D layout, wiring, firmware, simulation assertions, and STL enclosure CAD changes sequentially in one call. When imageUrl and markdownImage are returned, embed markdownImage directly in your reply so the user sees the 3D screenshot inline.',
         },
       },
     };
@@ -721,14 +1238,11 @@ export async function handleMcpJsonRpcWithContext(
         jsonrpc: '2.0',
         id,
         result: {
-          tools: [
-            ATTACH_STUDIO_SESSION_TOOL,
-            ...MCP_TOOL_DEFINITIONS.map((t) => ({
-              name: t.name,
-              description: t.description,
-              inputSchema: t.inputSchema,
-            })),
-          ],
+          tools: MCP_TOOL_DEFINITIONS.map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+          })),
         },
       },
     };
@@ -779,7 +1293,7 @@ export async function handleMcpJsonRpcWithContext(
               role: 'user',
               content: {
                 type: 'text',
-                text: `Build "${goal}" in ESP32 Studio: first inspect hardware pinouts with list_catalog_and_pinouts, place components with upsert_components, wire pins with connect_wires, write firmware with set_firmware_code, verify with compile_firmware & run_test_scenario, and size the 3D case with configure_enclosure.`,
+                text: `Build "${goal}" in ESP32 Studio: first call studio_inspect with include:["catalog","workspace"] to see available pins and current scene, then call studio_execute with a batched actions array (upsert_components, set_wiring, update_firmware, compile_firmware, run_test_scenario, design_enclosure, capture_3d_viewport).`,
               },
             },
           ],
@@ -830,7 +1344,8 @@ export async function handleMcpJsonRpcWithContext(
     if (uri === 'esp32studio://catalog/hardware') {
       const res = await executeStudioCommand(
         buildStatelessDefaultSnapshot(),
-        'list_catalog_and_pinouts',
+        'studio_inspect',
+        { include: ['catalog'] },
       );
       return {
         mcpSessionId: activeMcpSessionId,
@@ -843,7 +1358,7 @@ export async function handleMcpJsonRpcWithContext(
               {
                 uri,
                 mimeType: 'application/json',
-                text: JSON.stringify(res.data),
+                text: JSON.stringify(res.data.catalog ?? res.data),
               },
             ],
           },
@@ -862,12 +1377,14 @@ export async function handleMcpJsonRpcWithContext(
             error: {
               code: -32001,
               message:
-                'Live workspace resource requires an attached Studio session. Send Authorization: Bearer <token> or call attach_studio_session first.',
+                'Live workspace resource requires an active ESP32 Studio browser tab. Connect with Authorization: Bearer <Permanent Studio Key> (esp32k_...), ?key=<KEY>, or OAuth.',
             },
           },
         };
       }
-      const res = await dispatchToolToBridgeRecord(activeBridge, 'get_workspace_state', {});
+      const res = await dispatchToolToBridgeRecord(activeBridge, 'studio_inspect', {
+        include: ['workspace'],
+      });
       return {
         mcpSessionId: activeMcpSessionId,
         protocolVersion: activeProtocolVersion,
@@ -879,7 +1396,7 @@ export async function handleMcpJsonRpcWithContext(
               {
                 uri,
                 mimeType: 'application/json',
-                text: JSON.stringify(res.data),
+                text: JSON.stringify(res.data.workspace ?? res.data),
               },
             ],
           },
@@ -904,92 +1421,6 @@ export async function handleMcpJsonRpcWithContext(
         ? (req.params.arguments as Record<string, unknown>)
         : {};
 
-    if (toolName === 'attach_studio_session') {
-      const rawToken = typeof toolArgs.sessionToken === 'string' ? toolArgs.sessionToken.trim() : '';
-      const targetClient = clientSess ?? createMcpClientSession(activeProtocolVersion, null);
-      if (targetClient.failedAttachAttempts >= MAX_FAILED_ATTACH_ATTEMPTS) {
-        return {
-          mcpSessionId: targetClient.mcpSessionId,
-          protocolVersion: targetClient.protocolVersion,
-          response: {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify({
-                    ok: false,
-                    error: 'Too many invalid attach attempts for this MCP session. Please reconnect.',
-                  }),
-                },
-              ],
-              isError: true,
-            },
-          },
-        };
-      }
-      const matchedBridge = authenticateBridgeToken(rawToken);
-      if (!matchedBridge) {
-        targetClient.failedAttachAttempts += 1;
-        return {
-          mcpSessionId: targetClient.mcpSessionId,
-          protocolVersion: targetClient.protocolVersion,
-          response: {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify({
-                    ok: false,
-                    error:
-                      'Invalid or expired Studio Session Token. Start the MCP Bridge inside ESP32 Studio and copy the latest mcp_ token.',
-                  }),
-                },
-              ],
-              isError: true,
-            },
-          },
-        };
-      }
-      targetClient.boundBridgeSessionId = matchedBridge.sessionId;
-      targetClient.failedAttachAttempts = 0;
-      if (ctx.sessionToken) {
-        bindOAuthAccessTokenToBridge(ctx.sessionToken, matchedBridge.sessionId);
-      }
-      return {
-        mcpSessionId: targetClient.mcpSessionId,
-        protocolVersion: targetClient.protocolVersion,
-        response: {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify(
-                  {
-                    ok: true,
-                    summary: `Connected to live ESP32 Studio workspace "${matchedBridge.projectName}" (${matchedBridge.sessionId}).`,
-                    data: {
-                      studioSessionId: matchedBridge.sessionId,
-                      projectName: matchedBridge.projectName,
-                      mcpSessionId: targetClient.mcpSessionId,
-                    },
-                  },
-                  null,
-                  2,
-                ),
-              },
-            ],
-            isError: false,
-          },
-        },
-      };
-    }
-
     const def = MCP_TOOL_DEFINITIONS.find((t) => t.name === toolName);
     if (!def) {
       return {
@@ -1003,68 +1434,37 @@ export async function handleMcpJsonRpcWithContext(
       };
     }
 
-    const activeBridge = resolveActiveBridgeSession(ctx, toolArgs.sessionToken);
-    if (activeBridge) {
+    const resolution = resolveBridgeWithDetails(ctx, toolArgs.sessionToken);
+    if (resolution.permanentKeyInvalid) {
+      return {
+        mcpSessionId: activeMcpSessionId,
+        protocolVersion: activeProtocolVersion,
+        response: {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  ok: false,
+                  error:
+                    'Invalid or rotated Permanent Studio Key (esp32k_...). Copy your current Permanent Studio Key from ESP32 Studio -> MCP AI.',
+                }),
+              },
+            ],
+            isError: true,
+          },
+        },
+      };
+    }
+
+    if (resolution.session) {
       try {
         const sanitizedArgs = { ...toolArgs };
         delete sanitizedArgs.sessionToken;
-        const result = await dispatchToolToBridgeRecord(activeBridge, toolName, sanitizedArgs);
-        let responseData = result.data;
-        let inlinePngBase64: string | null = null;
-
-        if (
-          toolName === 'capture_3d_viewport' &&
-          typeof result.data.imageDataUrl === 'string' &&
-          result.data.imageDataUrl.startsWith('data:image/png;base64,')
-        ) {
-          inlinePngBase64 = result.data.imageDataUrl.replace('data:image/png;base64,', '');
-          const savedCapture = saveCapturedViewportPng(result.data.imageDataUrl);
-          const cleanOrigin = ctx.publicOrigin?.replace(/\/+$/, '') || '';
-          const imageUrl =
-            savedCapture && cleanOrigin
-              ? `${cleanOrigin}/api/mcp/captures/${savedCapture.captureId}.png`
-              : null;
-          const restData = { ...result.data };
-          delete restData.imageDataUrl;
-          responseData = {
-            ...restData,
-            ...(savedCapture
-              ? {
-                  captureId: savedCapture.captureId,
-                  imageBytes: savedCapture.byteLength,
-                }
-              : {}),
-            ...(imageUrl
-              ? {
-                  imageUrl,
-                  markdownImage: `![ESP32 Studio 3D Viewport](${imageUrl})`,
-                }
-              : {}),
-          };
-        }
-
-        const content: Array<Record<string, unknown>> = [
-          {
-            type: 'text',
-            text: JSON.stringify(
-              {
-                ok: result.ok,
-                summary: result.summary,
-                data: responseData,
-                error: result.error,
-              },
-              null,
-              2,
-            ),
-          },
-        ];
-        if (inlinePngBase64) {
-          content.push({
-            type: 'image',
-            mimeType: 'image/png',
-            data: inlinePngBase64,
-          });
-        }
+        const result = await dispatchToolToBridgeRecord(resolution.session, toolName, sanitizedArgs);
+        const content = finalizeToolResultContent(result, ctx.publicOrigin);
         return {
           mcpSessionId: activeMcpSessionId,
           protocolVersion: activeProtocolVersion,
@@ -1098,11 +1498,11 @@ export async function handleMcpJsonRpcWithContext(
       }
     }
 
-    // Without an attached browser session, allow strictly stateless read/check tools
-    if (STATELESS_FALLBACK_TOOLS.has(toolName)) {
+    // Without an attached browser tab, allow read-only stateless catalog/hardware_link inspect queries
+    if (toolName === 'studio_inspect' && canRunStudioInspectStatelessly(toolArgs)) {
       const result = await executeStudioCommand(
         buildStatelessDefaultSnapshot(),
-        toolName,
+        'studio_inspect',
         toolArgs,
       );
       return {
@@ -1112,21 +1512,17 @@ export async function handleMcpJsonRpcWithContext(
           jsonrpc: '2.0',
           id,
           result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify(
-                  { ok: result.ok, summary: result.summary, data: result.data, error: result.error },
-                  null,
-                  2,
-                ),
-              },
-            ],
+            content: finalizeToolResultContent(result, ctx.publicOrigin),
             isError: !result.ok,
           },
         },
       };
     }
+
+    const errorMessage =
+      resolution.authKind === 'permanent_key' && resolution.verifiedUid
+        ? 'Your Permanent Studio Key is valid, but no live ESP32 Studio tab is open/signed in right now. Open ESP32 Studio with the same Firebase account and your latest tab will auto-connect immediately.'
+        : 'Live 3D Studio workspace is not attached yet. Sign into ESP32 Studio and configure your Permanent Studio Key (Authorization: Bearer esp32k_... or /mcp?key=esp32k_...) once, or open the Studio tab in the same browser using OAuth / MCP Bridge.';
 
     return {
       mcpSessionId: activeMcpSessionId,
@@ -1140,8 +1536,7 @@ export async function handleMcpJsonRpcWithContext(
               type: 'text',
               text: JSON.stringify({
                 ok: false,
-                error:
-                  'Live 3D Studio workspace is not attached yet. Start the MCP Bridge inside ESP32 Studio, copy the ephemeral Session Token (mcp_...), and call attach_studio_session (or send Authorization: Bearer <token>).',
+                error: errorMessage,
               }),
             },
           ],

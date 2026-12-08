@@ -10,10 +10,13 @@ import {
   Eye,
   EyeOff,
   FlaskConical,
+  KeyRound,
   Layers,
+  LogIn,
   Play,
   Plug,
   Power,
+  RefreshCw,
   RotateCcw,
   Terminal,
   Wrench,
@@ -46,6 +49,14 @@ export interface McpBridgeClientState {
   staticModeOnly: boolean;
 }
 
+export interface StudioKeyClientState {
+  key: string | null;
+  keyEpoch: number | null;
+  loading: boolean;
+  rotating: boolean;
+  error: string | null;
+}
+
 export interface McpStudioDrawerProps {
   open: boolean;
   onClose: () => void;
@@ -62,82 +73,67 @@ export interface McpStudioDrawerProps {
   canUndo: boolean;
   undoCount: number;
   onUndoLastAiStep: () => void;
+  isSignedIn?: boolean;
+  userLabel?: string | null;
+  studioKeyState?: StudioKeyClientState;
+  onRotateStudioKey?: () => Promise<void>;
+  onOpenSignIn?: () => void;
 }
 
 type DrawerTab = 'bridge' | 'tools' | 'logs';
 
 const DEFAULT_TOOL_ARGS: Record<string, string> = {
-  get_workspace_state: '{}',
-  list_catalog_and_pinouts: '{"category":"sensor"}',
-  capture_3d_viewport: '{"cameraPreset":"iso"}',
-  upsert_components: JSON.stringify(
+  studio_inspect: JSON.stringify(
     {
-      items: [
-        { type: 'dht22', label: 'DHT22 Sensor', autoWire: true },
-        { type: 'oled', label: 'SSD1306 OLED', autoWire: true },
-        { type: 'dc_fan', label: 'Cooling Fan', autoWire: true },
+      include: ['workspace', 'validate', 'wire_clearance', 'telemetry'],
+    },
+    null,
+    2,
+  ),
+  studio_execute: JSON.stringify(
+    {
+      actions: [
+        {
+          action: 'upsert_components',
+          items: [
+            { type: 'dht22', label: 'DHT22 Sensor', autoWire: true },
+            { type: 'oled', label: 'SSD1306 OLED', autoWire: true },
+            { type: 'dc_fan', label: 'Cooling Fan', autoWire: true },
+          ],
+        },
+        {
+          action: 'organize_wires',
+          strategy: 'perimeter_bus',
+          bundleBy: 'power_signal',
+          addClips: true,
+        },
+        {
+          action: 'update_firmware',
+          boardId: 'main',
+          code: 'void setup() {\n  Serial.begin(115200);\n  pinMode(2, OUTPUT);\n  digitalWrite(2, HIGH);\n  Serial.println("MCP_BOOT_OK");\n}\nvoid loop() {\n  delay(200);\n}',
+        },
+        {
+          action: 'design_enclosure',
+          autoFit: true,
+          showInSimulator: true,
+          patch: {
+            style: 'screw_lid',
+            lidStyle: 'recessed_bezel',
+            includeVentSlots: true,
+            translucentLid: true,
+          },
+        },
+        {
+          action: 'run_test_scenario',
+          durationMs: 1200,
+          envOverrides: { temperatureC: 35, humidityPct: 70 },
+          assertions: [
+            { kind: 'no_electrical_fault' },
+            { kind: 'pin_high', gpio: 2 },
+            { kind: 'serial_contains', value: 'MCP_BOOT_OK' },
+          ],
+        },
       ],
-    },
-    null,
-    2,
-  ),
-  remove_components: '{"ids":[]}',
-  set_wiring: JSON.stringify(
-    {
-      connect: [
-        { from: { kind: 'esp32', pinLabel: 'D2' }, to: { kind: 'esp32', pinLabel: 'D4' } },
-      ],
-    },
-    null,
-    2,
-  ),
-  validate_circuit_and_layout: '{}',
-  update_firmware: JSON.stringify(
-    {
-      boardId: 'main',
-      code: 'void setup() {\n  Serial.begin(115200);\n  pinMode(2, OUTPUT);\n  digitalWrite(2, HIGH);\n  Serial.println("MCP_BOOT_OK");\n}\nvoid loop() {\n  delay(200);\n}',
-    },
-    null,
-    2,
-  ),
-  compile_firmware: '{"board":"esp32_devkit_v1"}',
-  control_simulation: '{"action":"start"}',
-  set_environment_inputs: '{"temperatureC":34.5,"humidityPct":72,"distanceCm":22}',
-  read_debug_telemetry: '{}',
-  run_test_scenario: JSON.stringify(
-    {
-      durationMs: 1200,
-      envOverrides: { temperatureC: 35, humidityPct: 70 },
-      assertions: [
-        { kind: 'no_electrical_fault' },
-        { kind: 'pin_high', gpio: 2 },
-        { kind: 'serial_contains', value: 'MCP_BOOT_OK' },
-      ],
-    },
-    null,
-    2,
-  ),
-  design_enclosure: JSON.stringify(
-    {
-      autoFit: true,
-      showInSimulator: true,
-      patch: {
-        style: 'screw_lid',
-        lidStyle: 'recessed_bezel',
-        pcbScrewSize: 'M2_5',
-        wallThicknessMm: 2.4,
-        includeVentSlots: true,
-        translucentLid: true,
-      },
-    },
-    null,
-    2,
-  ),
-  link_hardware_board: JSON.stringify(
-    {
-      sceneBoardId: 'main',
-      probeHandshakeBanner: '@@ESPSTUDIO_ID:{"model":"esp32_devkit_v1"}',
-      includeTwinShim: true,
     },
     null,
     2,
@@ -156,12 +152,18 @@ export default function McpStudioDrawer({
   canUndo,
   undoCount,
   onUndoLastAiStep,
+  isSignedIn = false,
+  userLabel = null,
+  studioKeyState,
+  onRotateStudioKey,
+  onOpenSignIn,
 }: McpStudioDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>('bridge');
   const [showToken, setShowToken] = useState(false);
+  const [showPermanentKey, setShowPermanentKey] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [selectedTool, setSelectedTool] = useState<string>('upsert_components');
-  const [argsText, setArgsText] = useState<string>(DEFAULT_TOOL_ARGS.upsert_components);
+  const [selectedTool, setSelectedTool] = useState<string>('studio_execute');
+  const [argsText, setArgsText] = useState<string>(DEFAULT_TOOL_ARGS.studio_execute);
   const [runningTool, setRunningTool] = useState(false);
   const [lastResult, setLastResult] = useState<StudioCommandResult | null>(null);
   const [argsError, setArgsError] = useState<string | null>(null);
@@ -180,11 +182,15 @@ export default function McpStudioDrawer({
   const originUrl =
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const isAiStudioPreviewProxy = /^https?:\/\/ais-(?:dev|pre)-/i.test(originUrl);
-  const mcpEndpointUrl = `${originUrl}/api/mcp`;
+  const permanentKey = studioKeyState?.key ?? null;
+  const preferredToken = permanentKey || bridgeState.sessionToken;
+  const mcpEndpointUrl = `${originUrl}/mcp`;
+  const permanentKeyMcpUrl = permanentKey
+    ? `${originUrl}/mcp?key=${encodeURIComponent(permanentKey)}`
+    : `${originUrl}/mcp`;
   const geminiWebMcpUrl = `${originUrl}/api/mcp/gemini`;
-  const geminiAttachPrompt = bridgeState.sessionToken
-    ? `เชื่อมต่อกับ ESP32 Studio ผ่านเครื่องมือ attach_studio_session โดยใช้ sessionToken: ${bridgeState.sessionToken}`
-    : '';
+
+  const maskSecret = (val: string) => `${val.slice(0, 12)}••••••••••••`;
 
   const handleRegisterGeminiOAuthClient = async () => {
     const trimmed = oauthRedirectInput.trim();
@@ -245,7 +251,7 @@ export default function McpStudioDrawer({
             'esp32-studio': {
               url: mcpEndpointUrl,
               headers: {
-                Authorization: `Bearer ${bridgeState.sessionToken || '<START_SESSION_IN_STUDIO>'}`,
+                Authorization: `Bearer ${preferredToken || '<SIGN_IN_OR_START_BRIDGE>'}`,
               },
             },
           },
@@ -253,7 +259,7 @@ export default function McpStudioDrawer({
         null,
         2,
       ),
-    [mcpEndpointUrl, bridgeState.sessionToken],
+    [mcpEndpointUrl, preferredToken],
   );
 
   const stdioConfigSnippet = useMemo(
@@ -266,7 +272,7 @@ export default function McpStudioDrawer({
               args: ['scripts/mcp-server.mjs'],
               env: {
                 ESP32_STUDIO_MCP_URL: mcpEndpointUrl,
-                ESP32_STUDIO_MCP_TOKEN: bridgeState.sessionToken || '<START_SESSION_IN_STUDIO>',
+                ESP32_STUDIO_MCP_TOKEN: preferredToken || '<SIGN_IN_OR_START_BRIDGE>',
               },
             },
           },
@@ -274,7 +280,7 @@ export default function McpStudioDrawer({
         null,
         2,
       ),
-    [mcpEndpointUrl, bridgeState.sessionToken],
+    [mcpEndpointUrl, preferredToken],
   );
 
   useEffect(() => {
@@ -332,22 +338,22 @@ export default function McpStudioDrawer({
     setRunningTool(true);
     setRecipeStatus(null);
     try {
-      await onRunTool(
-        'upsert_components',
+      const batchRes = await onRunTool(
+        'studio_execute',
         {
-          items: [
-            { type: 'dht22', label: 'DHT22 Env', autoWire: true },
-            { type: 'oled', label: 'OLED Display', autoWire: true },
-            { type: 'dc_fan', label: 'PWM Fan', autoWire: true },
-          ],
-        },
-        'studio_bench',
-      );
-      await onRunTool(
-        'update_firmware',
-        {
-          boardId: 'main',
-          code: `#include <Wire.h>
+          actions: [
+            {
+              action: 'upsert_components',
+              items: [
+                { type: 'dht22', label: 'DHT22 Env', autoWire: true },
+                { type: 'oled', label: 'OLED Display', autoWire: true },
+                { type: 'dc_fan', label: 'PWM Fan', autoWire: true },
+              ],
+            },
+            {
+              action: 'update_firmware',
+              boardId: 'main',
+              code: `#include <Wire.h>
 #include <Adafruit_SSD1306.h>
 #include <DHT.h>
 
@@ -362,41 +368,37 @@ void loop() {
   Serial.println("TEMP_MONITOR_TICK");
   delay(300);
 }`,
-        },
-        'studio_bench',
-      );
-      await onRunTool(
-        'design_enclosure',
-        {
-          autoFit: true,
-          showInSimulator: true,
-          patch: {
-            style: 'screw_lid',
-            lidStyle: 'recessed_bezel',
-            includeVentSlots: true,
-            translucentLid: true,
-          },
-        },
-        'studio_bench',
-      );
-      const testRes = await onRunTool(
-        'run_test_scenario',
-        {
-          durationMs: 1200,
-          envOverrides: { temperatureC: 35.5, humidityPct: 68 },
-          assertions: [
-            { kind: 'no_electrical_fault' },
-            { kind: 'pin_high', gpio: 2 },
-            { kind: 'serial_contains', value: 'SMART_STATION_READY' },
+            },
+            {
+              action: 'design_enclosure',
+              autoFit: true,
+              showInSimulator: true,
+              patch: {
+                style: 'screw_lid',
+                lidStyle: 'recessed_bezel',
+                includeVentSlots: true,
+                translucentLid: true,
+              },
+            },
+            {
+              action: 'run_test_scenario',
+              durationMs: 1200,
+              envOverrides: { temperatureC: 35.5, humidityPct: 68 },
+              assertions: [
+                { kind: 'no_electrical_fault' },
+                { kind: 'pin_high', gpio: 2 },
+                { kind: 'serial_contains', value: 'SMART_STATION_READY' },
+              ],
+            },
           ],
         },
         'studio_bench',
       );
-      setLastResult(testRes);
+      setLastResult(batchRes);
       setRecipeStatus(
         lang === 'th'
-          ? `รัน MCP Full Pipeline เสร็จแล้ว: วาง 3D + เขียนโค้ด + ปั้นกล่อง CAD + ${testRes.summary}`
-          : `Completed full MCP pipeline: 3D build + firmware + CAD enclosure + ${testRes.summary}`,
+          ? `รัน Batch studio_execute เสร็จแล้ว (วาง 3D + โค้ด + กล่อง CAD + เทส): ${batchRes.summary}`
+          : `Completed studio_execute batch (3D + Firmware + CAD + Assertions): ${batchRes.summary}`,
       );
     } finally {
       setRunningTool(false);
@@ -405,8 +407,8 @@ void loop() {
 
   const activeToolDef = MCP_TOOL_DEFINITIONS.find((t) => t.name === selectedTool);
   const capturedImage =
-    lastResult?.toolName === 'capture_3d_viewport' &&
-    typeof lastResult.data.imageDataUrl === 'string'
+    typeof lastResult?.data.imageDataUrl === 'string' &&
+    lastResult.data.imageDataUrl.startsWith('data:image/png;base64,')
       ? lastResult.data.imageDataUrl
       : null;
 
@@ -436,12 +438,12 @@ void loop() {
                 id="mcp-drawer-title"
                 className="font-display text-base font-bold text-stone-950 truncate"
               >
-                {lang === 'th' ? 'MCP AI Studio Bridge' : 'MCP AI Studio Bridge'}
+                MCP AI Studio Bridge
               </h2>
               <p className="text-[11px] text-stone-500 truncate">
                 {lang === 'th'
-                  ? `15 เครื่องมือออกแบบ 3D · เขียนโค้ด/ทดสอบอัตโนมัติ · ออกแบบกล่อง CAD`
-                  : `15 MCP Tools · 3D Layout, Firmware Debug/Test & Enclosure CAD`}
+                  ? '2 Batch Gateway Tools (studio_inspect & studio_execute) · 3D / โค้ด / กล่อง CAD'
+                  : '2 Batch Gateway Tools (studio_inspect & studio_execute) · 3D, Code & CAD'}
               </p>
             </div>
           </div>
@@ -482,7 +484,11 @@ void loop() {
             {(
               [
                 { id: 'bridge', label: lang === 'th' ? 'เชื่อมต่อ AI' : 'Bridge Setup', icon: Plug },
-                { id: 'tools', label: lang === 'th' ? 'เครื่องมือ (15)' : 'Tools & Tests', icon: Wrench },
+                {
+                  id: 'tools',
+                  label: lang === 'th' ? 'เครื่องมือ (2)' : 'Gateway (2)',
+                  icon: Wrench,
+                },
                 {
                   id: 'logs',
                   label:
@@ -521,23 +527,175 @@ void loop() {
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {tab === 'bridge' && (
             <>
+              {/* Permanent Studio Key (Firebase-Bound) */}
+              <section
+                data-testid="mcp-permanent-key-card"
+                className="rounded-xl border border-emerald-300 bg-emerald-50/75 p-4 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-100 border border-emerald-300 flex items-center justify-center shrink-0 mt-0.5">
+                      <KeyRound className="w-3.5 h-3.5 text-emerald-800" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-stone-950">
+                        {lang === 'th'
+                          ? 'Permanent Studio Key (คีย์ถาวรประจำบัญชี)'
+                          : 'Permanent Studio Key (Account-Bound)'}
+                      </div>
+                      <div className="text-[11px] text-stone-700 mt-0.5 leading-relaxed">
+                        {isSignedIn
+                          ? lang === 'th'
+                            ? `Auto-Register เปิดแล้วภายใต้ ${userLabel || 'บัญชีของคุณ'} — รีเฟรชหรือเปิดแท็บใหม่ Gemini จะเชื่อมเข้าแท็บล่าสุดอัตโนมัติ`
+                            : `Auto-Register active for ${userLabel || 'your account'} — refreshing or opening a new tab re-binds Gemini automatically.`
+                          : lang === 'th'
+                            ? 'ล็อกอิน Firebase เพื่อรับคีย์ถาวรที่ตั้งค่าใน Gemini เพียงครั้งเดียวจบ (ผู้ไม่ล็อกอินยังใช้โหมด Session Cookie ด้านล่างได้ปกติ)'
+                            : 'Sign in with Firebase to mint a Permanent Key you configure once (anonymous cookie mode below still works without login).'}
+                      </div>
+                    </div>
+                  </div>
+                  {!isSignedIn && onOpenSignIn && (
+                    <button
+                      type="button"
+                      data-testid="mcp-open-signin-btn"
+                      onClick={onOpenSignIn}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>{lang === 'th' ? 'เข้าสู่ระบบ' : 'Sign In'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {isSignedIn && (
+                  <div className="space-y-2 pt-2 border-t border-emerald-200/80">
+                    {studioKeyState?.error && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                        {studioKeyState.error}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-stone-800 shrink-0">
+                        {lang === 'th'
+                          ? `Key ถาวร (v${studioKeyState?.keyEpoch ?? 1})`
+                          : `Permanent Key (v${studioKeyState?.keyEpoch ?? 1})`}
+                      </span>
+                      {permanentKey ? (
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <code
+                            data-testid="mcp-permanent-key-value"
+                            className="font-mono text-stone-950 bg-white border border-emerald-300 px-2 py-0.5 rounded truncate max-w-[215px]"
+                          >
+                            {showPermanentKey ? permanentKey : maskSecret(permanentKey)}
+                          </code>
+                          <button
+                            type="button"
+                            aria-label={showPermanentKey ? 'Hide permanent key' : 'Reveal permanent key'}
+                            onClick={() => setShowPermanentKey((v) => !v)}
+                            className="p-1 rounded border border-emerald-300 bg-white text-stone-700 hover:text-stone-950 cursor-pointer"
+                          >
+                            {showPermanentKey ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="mcp-copy-permanent-key-btn"
+                            onClick={() => void copyText('perm-key', permanentKey)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 bg-white text-stone-900 hover:bg-emerald-100 cursor-pointer font-semibold"
+                          >
+                            {copiedKey === 'perm-key' ? (
+                              <Check className="w-3 h-3 text-emerald-700" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedKey === 'perm-key' ? 'Copied' : 'Copy'}</span>
+                          </button>
+                          {onRotateStudioKey && (
+                            <button
+                              type="button"
+                              data-testid="mcp-rotate-permanent-key-btn"
+                              disabled={studioKeyState?.rotating}
+                              title={
+                                lang === 'th'
+                                  ? 'รีเซ็ตคีย์ใหม่ (ยกเลิกคีย์เก่าทันที)'
+                                  : 'Rotate Key (revokes previous key)'
+                              }
+                              onClick={() => void onRotateStudioKey()}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer disabled:opacity-50 font-semibold"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${studioKeyState?.rotating ? 'animate-spin' : ''}`}
+                              />
+                              <span>{lang === 'th' ? 'รีเซ็ต' : 'Rotate'}</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-stone-500 font-mono">
+                          {studioKeyState?.loading
+                            ? lang === 'th'
+                              ? 'กำลังโหลดคีย์...'
+                              : 'Loading key...'
+                            : lang === 'th'
+                              ? 'รอการซิงค์บัญชี...'
+                              : 'Syncing account...'}
+                        </span>
+                      )}
+                    </div>
+
+                    {permanentKey && (
+                      <div className="flex items-center justify-between gap-2 text-[11px] bg-white/80 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                        <span className="text-stone-700 truncate font-mono">
+                          {showPermanentKey
+                            ? permanentKeyMcpUrl
+                            : `${originUrl}/mcp?key=${maskSecret(permanentKey)}`}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="mcp-copy-permanent-url-btn"
+                          onClick={() => void copyText('perm-url', permanentKeyMcpUrl)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[10.5px] font-semibold cursor-pointer shrink-0"
+                        >
+                          {copiedKey === 'perm-url' ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>
+                            {copiedKey === 'perm-url'
+                              ? 'Copied URL'
+                              : lang === 'th'
+                                ? 'คัดลอก URL พร้อม Key'
+                                : 'Copy ?key= URL'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
               {/* Live Bridge Control */}
               <section className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <div className="text-xs font-bold text-stone-950">
                       {lang === 'th'
-                        ? 'สถานะ MCP Live Browser Bridge'
-                        : 'Live MCP Browser Bridge'}
+                        ? 'สถานะ Live Tab Bridge (Auto-Register)'
+                        : 'Live Tab Bridge (Auto-Register)'}
                     </div>
                     <div className="text-[11px] text-stone-600 mt-0.5">
                       {bridgeState.connected
                         ? lang === 'th'
-                          ? `เปิดรับคำสั่งอัตโนมัติและคงสถานะข้ามการรีเฟรช (Session ${bridgeState.sessionId})`
-                          : `Auto-listening & persisted across reloads (${bridgeState.sessionId})`
+                          ? `ออนไลน์และพร้อมรับคำสั่ง (${bridgeState.sessionId})`
+                          : `Online & auto-registered (${bridgeState.sessionId})`
                         : lang === 'th'
-                          ? 'ปิดอยู่ชั่วคราว — กดเปิดเพื่อให้ AI เชื่อมต่อและคงสถานะไว้อัตโนมัติหลังรีเฟรช'
-                          : 'Stopped — start to resume live AI connection and persist across reloads'}
+                          ? 'ปิดอยู่ชั่วคราว — กดเปิดเพื่อให้แท็บนี้พร้อมรับคำสั่ง AI'
+                          : 'Stopped — start so this tab receives live AI commands'}
                     </div>
                   </div>
                   {bridgeState.connected ? (
@@ -575,8 +733,8 @@ void loop() {
                 {bridgeState.staticModeOnly && (
                   <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
                     {lang === 'th'
-                      ? 'ไม่พบเส้นทาง /api/mcp/bridge บนโฮสต์นี้ (โหมด Static ล้วน) — หากดีพลอยบน Cloudflare Workers ให้ตรวจว่าใช้ wrangler.jsonc ล่าสุดแล้ว หรือใช้งานแท็บ "เครื่องมือ (15)" ในเบราว์เซอร์ได้ทันที'
-                      : 'No /api/mcp/bridge backend detected on this static host. Deploy with wrangler.jsonc on Cloudflare Workers for live MCP, or use all 15 tools locally in "Tools & Tests".'}
+                      ? 'ไม่พบเส้นทาง /api/mcp/bridge บนโฮสต์นี้ (โหมด Static ล้วน) — สามารถใช้งานแท็บ "เครื่องมือ (2)" ในเบราว์เซอร์ได้ทันที'
+                      : 'No /api/mcp/bridge backend detected on this static host. Deploy on Cloudflare Workers for live MCP or run "Gateway (2)" locally.'}
                   </div>
                 )}
 
@@ -601,9 +759,11 @@ void loop() {
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-semibold text-stone-800 shrink-0">Session Token</span>
+                      <span className="font-semibold text-stone-800 shrink-0">
+                        {lang === 'th' ? 'Session Token (ผู้เยี่ยมชม / คุกกี้)' : 'Guest Session Token'}
+                      </span>
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <code className="font-mono text-stone-900 bg-[#F2E8DA] border border-[#D6C6AF] px-2 py-0.5 rounded truncate max-w-[230px]">
+                        <code className="font-mono text-stone-900 bg-[#F2E8DA] border border-[#D6C6AF] px-2 py-0.5 rounded truncate max-w-[215px]">
                           {showToken
                             ? bridgeState.sessionToken
                             : `${bridgeState.sessionToken.slice(0, 10)}••••••••••••`}
@@ -644,8 +804,8 @@ void loop() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-stone-950">
                       {lang === 'th'
-                        ? '1. เชื่อมต่อ Gemini Web (gemini.google.com)'
-                        : '1. Connect from Gemini Web (gemini.google.com)'}
+                        ? '1. เชื่อมต่อ Gemini Web (ตั้งครั้งเดียวจบ ไม่ต้องส่ง Token ในแชท)'
+                        : '1. Connect from Gemini Web (One-Time Setup)'}
                     </span>
                     <button
                       type="button"
@@ -658,7 +818,7 @@ void loop() {
                       ) : (
                         <Copy className="w-3 h-3" />
                       )}
-                      <span>{copiedKey === 'gemini-url' ? 'Copied' : 'Copy URL'}</span>
+                      <span>{copiedKey === 'gemini-url' ? 'Copied' : 'Copy OAuth URL'}</span>
                     </button>
                   </div>
 
@@ -678,8 +838,8 @@ void loop() {
                       </div>
                       <div>
                         {lang === 'th'
-                          ? 'ลิงก์ ais-dev-* และ ais-pre-* ใน AI Studio ติดหน้าตรวจสอบคุกกี้ทำให้เซิร์ฟเวอร์ Gemini Web เข้ามาตรวจ URL ไม่ได้ กรุณาเปิดเว็บจากลิงก์ที่ Deploy แล้ว (เช่น *.workers.dev หรือ *.run.app) แล้วคัดลอก URL /api/mcp/gemini จากหน้านั้นครับ'
-                          : 'AI Studio preview URLs (ais-dev-* / ais-pre-*) sit behind an auth cookie gate that blocks external Gemini Web probes. Open your deployed public URL (*.workers.dev or *.run.app) and copy /api/mcp/gemini from there.'}
+                          ? 'ลิงก์ ais-dev-* และ ais-pre-* ใน AI Studio ติดหน้าตรวจสอบคุกกี้ทำให้เซิร์ฟเวอร์ Gemini Web เข้ามาตรวจ URL ไม่ได้ กรุณาเปิดเว็บจากลิงก์ที่ Deploy แล้ว (เช่น *.workers.dev หรือ *.run.app) แล้วคัดลอก URL จากหน้านั้นครับ'
+                          : 'AI Studio preview URLs (ais-dev-* / ais-pre-*) sit behind an auth cookie gate that blocks external Gemini Web probes. Open your deployed public URL (*.workers.dev or *.run.app) and copy the MCP URL from there.'}
                       </div>
                     </div>
                   )}
@@ -687,22 +847,17 @@ void loop() {
                   <ol className="list-decimal list-inside text-[11px] text-stone-700 space-y-1 leading-relaxed">
                     <li>
                       {lang === 'th'
-                        ? 'นำ URL ด้านบน (/api/mcp/gemini) ไปวางในช่อง "URL ของเซิร์ฟเวอร์ MCP" บน Gemini Web แล้วกดอนุญาตบนเบราว์เซอร์เดียวกัน — ระบบจะผูกกับหน้า 3D Studio นี้ให้อัตโนมัติโดยไม่ต้องวาง Token ซ้ำ และรองรับสั่งแคปภาพ 3D (capture_3d_viewport) แสดงในแชทได้ทันที'
-                        : 'Paste /api/mcp/gemini into "MCP Server URL" on Gemini Web and approve OAuth in this browser — it auto-binds to this live 3D Studio tab across reloads and returns hosted 3D screenshot links for chat.'}
+                        ? 'วิธีแนะนำ (Permanent Studio Key): ล็อกอินด้านบน 1 ครั้ง แล้วคัดลอกคีย์ถาวร (esp32k_...) ไปใส่ช่อง Authorization: Bearer หรือใช้ลิงก์ /mcp?key=... ตอนเพิ่มเซิร์ฟเวอร์ MCP ใน Gemini Web เพียงครั้งเดียว'
+                        : 'Recommended (Permanent Key): Sign in above, copy your Permanent Key (esp32k_...) into Gemini Web Auth Bearer header or paste /mcp?key=... once.'}
                     </li>
                     <li>
                       {lang === 'th'
-                        ? 'หากเคยเชื่อม Gemini Web ไว้ก่อนหน้านี้หรือเชื่อมจากเบราว์เซอร์อื่น ให้กด "คัดลอกคำสั่งเชื่อมแชท" ด้านล่างแล้วส่งในแชท Gemini 1 ครั้ง (หรือเชื่อมใหม่ในเบราว์เซอร์นี้เพื่อผูกอัตโนมัติ)'
-                        : 'If you connected Gemini Web earlier or from another browser profile, copy and send the one-time chat pair command below (or reconnect once to auto-bind).'}
-                    </li>
-                    <li>
-                      {lang === 'th'
-                        ? 'หากต้องการใส่รหัสในช่อง "การตั้งค่าเพิ่มเติม" ของ Gemini Web ให้วาง URL การเปลี่ยนเส้นทางด้านล่างแล้วกดสร้าง Client ID & Secret'
-                        : 'Optional: If filling "Advanced settings" on Gemini Web, paste its Redirect URL below to generate a Client ID & Secret.'}
+                        ? 'หรือใช้ OAuth URL (/api/mcp/gemini) ด้านบน: กดอนุญาตในเบราว์เซอร์เดียวกัน (ถ้าล็อกอินอยู่ ระบบผูกตามบัญชีให้ถาวร / ถ้าไม่ล็อกอิน ระบบผูกผ่านคุกกี้ให้ทันที)'
+                        : 'Or use /api/mcp/gemini OAuth URL above: approving binds permanently to your Firebase uid (if signed in) or automatically via your browser cookie.'}
                     </li>
                   </ol>
 
-                  {/* Optional Manual OAuth Client ID & Secret Generator for Gemini Web Advanced Settings */}
+                  {/* Optional Manual OAuth Client ID & Secret Generator */}
                   <div className="rounded-lg border border-[#E6C9AC] bg-[#FAF3E6] p-2.5 space-y-2">
                     <div className="text-[11px] font-semibold text-stone-900">
                       {lang === 'th'
@@ -791,37 +946,6 @@ void loop() {
                       </div>
                     )}
                   </div>
-
-                  {bridgeState.connected && bridgeState.sessionToken && (
-                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#F0D5BA]">
-                      <code className="text-[10px] font-mono text-stone-700 truncate">
-                        {showToken
-                          ? geminiAttachPrompt
-                          : `attach_studio_session(${bridgeState.sessionToken.slice(0, 10)}••••••••••••)`}
-                      </code>
-                      <button
-                        type="button"
-                        data-testid="mcp-copy-gemini-pair-btn"
-                        onClick={() => void copyText('gemini-pair', geminiAttachPrompt)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#EA580C] hover:bg-[#C2410C] text-white text-[11px] font-semibold cursor-pointer shrink-0"
-                      >
-                        {copiedKey === 'gemini-pair' ? (
-                          <Check className="w-3 h-3" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span>
-                          {copiedKey === 'gemini-pair'
-                            ? lang === 'th'
-                              ? 'คัดลอกแล้ว'
-                              : 'Copied'
-                            : lang === 'th'
-                              ? 'คัดลอกคำสั่งเชื่อมแชท'
-                              : 'Copy Chat Pair'}
-                        </span>
-                      </button>
-                    </div>
-                  )}
                 </div>
 
                 <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-3.5 space-y-2">
@@ -841,11 +965,8 @@ void loop() {
                     </button>
                   </div>
                   <pre className="rounded-lg bg-[#141413] text-stone-200 p-3 text-[11px] font-mono overflow-x-auto leading-relaxed">
-                    {!showToken && bridgeState.sessionToken
-                      ? httpConfigSnippet.replaceAll(
-                          bridgeState.sessionToken,
-                          `${bridgeState.sessionToken.slice(0, 10)}••••••••••••`,
-                        )
+                    {!(permanentKey ? showPermanentKey : showToken) && preferredToken
+                      ? httpConfigSnippet.replaceAll(preferredToken, maskSecret(preferredToken))
                       : httpConfigSnippet}
                   </pre>
                 </div>
@@ -867,11 +988,8 @@ void loop() {
                     </button>
                   </div>
                   <pre className="rounded-lg bg-[#141413] text-stone-200 p-3 text-[11px] font-mono overflow-x-auto leading-relaxed">
-                    {!showToken && bridgeState.sessionToken
-                      ? stdioConfigSnippet.replaceAll(
-                          bridgeState.sessionToken,
-                          `${bridgeState.sessionToken.slice(0, 10)}••••••••••••`,
-                        )
+                    {!(permanentKey ? showPermanentKey : showToken) && preferredToken
+                      ? stdioConfigSnippet.replaceAll(preferredToken, maskSecret(preferredToken))
                       : stdioConfigSnippet}
                   </pre>
                 </div>
@@ -887,13 +1005,13 @@ void loop() {
                   <div>
                     <div className="text-xs font-bold text-stone-950">
                       {lang === 'th'
-                        ? 'ทดสอบ AI MCP Pipeline ครบวงจรใน 1 คลิก'
-                        : 'Run End-to-End MCP Pipeline Recipe'}
+                        ? 'ทดสอบ Batch studio_execute ครบวงจรใน 1 คลิก'
+                        : 'Run Single-Batch studio_execute Pipeline'}
                     </div>
                     <div className="text-[11px] text-stone-600 mt-0.5">
                       {lang === 'th'
-                        ? 'วาง DHT22 + OLED + Fan ใน 3D · เขียนโค้ด · ปั้นกล่อง Auto-Fit · รันเทสอัตโนมัติ'
-                        : 'Place 3D parts · Write firmware · Auto-fit CAD enclosure · Run assertions'}
+                        ? 'สั่ง 1 ครั้ง: วาง DHT22 + OLED + Fan · เขียนโค้ด · ปั้นกล่อง CAD · รันเทสอัตโนมัติ'
+                        : 'Single batch: Place 3D parts · Write firmware · Auto-fit CAD · Run assertions'}
                     </div>
                   </div>
                   <button
@@ -904,7 +1022,7 @@ void loop() {
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <FlaskConical className="w-3.5 h-3.5" />
-                    <span>{lang === 'th' ? 'รันชุดออกแบบ+เทส' : 'Run Full Recipe'}</span>
+                    <span>{lang === 'th' ? 'รันชุดออกแบบ+เทส' : 'Run Batch Recipe'}</span>
                   </button>
                 </div>
                 {recipeStatus && (
@@ -921,7 +1039,9 @@ void loop() {
               <section className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-4 space-y-3">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-stone-900">
-                    {lang === 'th' ? 'เลือก MCP Tool (15 คำสั่ง)' : 'Select MCP Tool (15 Tools)'}
+                    {lang === 'th'
+                      ? 'เลือก MCP Gateway Tool (2 เครื่องมือหลัก)'
+                      : 'Select MCP Gateway Tool (2 Tools)'}
                   </label>
                   <select
                     aria-label="Select MCP tool"
@@ -945,11 +1065,11 @@ void loop() {
 
                 <div className="space-y-1.5">
                   <label className="block text-xs font-semibold text-stone-800">
-                    {lang === 'th' ? 'Arguments (JSON)' : 'Arguments (JSON)'}
+                    Arguments (JSON)
                   </label>
                   <textarea
                     data-testid="mcp-tool-args"
-                    rows={6}
+                    rows={8}
                     value={argsText}
                     onChange={(e) => setArgsText(e.target.value)}
                     spellCheck={false}
@@ -965,8 +1085,8 @@ void loop() {
                   <div className="text-[11px] text-stone-500">
                     {activeToolDef?.mutatesWorkspace
                       ? lang === 'th'
-                        ? 'คำสั่งนี้แก้โปรเจกต์และบันทึกจุดย้อนกลับ (Undo Checkpoint) อัตโนมัติ'
-                        : 'Mutates workspace with an automatic Undo checkpoint'
+                        ? 'คำสั่งนี้แก้โปรเจกต์ทั้ง Batch และบันทึก Undo Checkpoint ให้อัตโนมัติ'
+                        : 'Batch mutation creates a single Undo checkpoint automatically'
                       : lang === 'th'
                         ? 'คำสั่งอ่านข้อมูล / ตรวจสอบ (ไม่แก้ไขวงจร)'
                         : 'Read-only inspection / verification tool'}

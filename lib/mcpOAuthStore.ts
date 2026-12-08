@@ -18,6 +18,7 @@ interface AuthCodeRecord {
   scope: string;
   resource?: string;
   bridgeSessionId: string | null;
+  ownerUid: string | null;
   expiresAt: number;
 }
 
@@ -27,6 +28,7 @@ export interface OAuthAccessTokenRecord {
   clientId: string;
   scope: string;
   boundBridgeSessionId: string | null;
+  ownerUid: string | null;
   expiresAt: number;
 }
 
@@ -35,6 +37,7 @@ interface OAuthRefreshTokenRecord {
   clientId: string;
   scope: string;
   boundBridgeSessionId: string | null;
+  ownerUid: string | null;
   expiresAt: number;
 }
 
@@ -53,6 +56,7 @@ export interface SerializedOAuthAccessToken {
   clientId: string;
   scope: string;
   boundBridgeSessionId: string | null;
+  ownerUid?: string | null;
   expiresAt: number;
 }
 
@@ -61,6 +65,7 @@ export interface SerializedOAuthRefreshToken {
   clientId: string;
   scope: string;
   boundBridgeSessionId: string | null;
+  ownerUid?: string | null;
   expiresAt: number;
 }
 
@@ -144,6 +149,7 @@ export function hydrateOAuthStore(snapshot: {
         clientId: t.clientId,
         scope: t.scope,
         boundBridgeSessionId: t.boundBridgeSessionId ?? null,
+        ownerUid: t.ownerUid ?? null,
         expiresAt: t.expiresAt,
       });
     }
@@ -156,6 +162,7 @@ export function hydrateOAuthStore(snapshot: {
         clientId: r.clientId,
         scope: r.scope,
         boundBridgeSessionId: r.boundBridgeSessionId ?? null,
+        ownerUid: r.ownerUid ?? null,
         expiresAt: r.expiresAt,
       });
     }
@@ -362,6 +369,7 @@ export function issueAuthorizationCode(params: {
   scope?: string;
   resource?: string;
   bridgeSessionId?: string | null;
+  ownerUid?: string | null;
   serverOrigin?: string;
 }): { ok: true; code: string } | { ok: false; error: string } {
   pruneExpired();
@@ -392,6 +400,7 @@ export function issueAuthorizationCode(params: {
     scope: (params.scope || 'mcp:tools').trim().slice(0, 120),
     resource: params.resource?.trim().slice(0, 256),
     bridgeSessionId: params.bridgeSessionId ?? null,
+    ownerUid: params.ownerUid ?? null,
     expiresAt: Date.now() + AUTH_CODE_TTL_MS,
   });
 
@@ -441,7 +450,7 @@ export function exchangeAuthorizationCode(params: {
     return { ok: false, errorCode: 'invalid_grant', error: 'PKCE S256 verification failed' };
   }
 
-  return mintTokenPair(client.clientId, record.scope, record.bridgeSessionId);
+  return mintTokenPair(client.clientId, record.scope, record.bridgeSessionId, record.ownerUid);
 }
 
 export function exchangeRefreshToken(params: {
@@ -473,13 +482,14 @@ export function exchangeRefreshToken(params: {
   }
   state.refreshTokens.delete(key);
   state.persistence?.deleteRefreshToken(key);
-  return mintTokenPair(client.clientId, record.scope, record.boundBridgeSessionId);
+  return mintTokenPair(client.clientId, record.scope, record.boundBridgeSessionId, record.ownerUid);
 }
 
 function mintTokenPair(
   clientId: string,
   scope: string,
   boundBridgeSessionId: string | null,
+  ownerUid: string | null,
 ): {
   ok: true;
   accessToken: string;
@@ -505,6 +515,7 @@ function mintTokenPair(
     clientId,
     scope,
     boundBridgeSessionId,
+    ownerUid,
     expiresAt: accessExpiresAt,
   });
 
@@ -513,6 +524,7 @@ function mintTokenPair(
     clientId,
     scope,
     boundBridgeSessionId,
+    ownerUid,
     expiresAt: refreshExpiresAt,
   });
 
@@ -522,6 +534,7 @@ function mintTokenPair(
     clientId,
     scope,
     boundBridgeSessionId,
+    ownerUid,
     expiresAt: accessExpiresAt,
   });
 
@@ -530,6 +543,7 @@ function mintTokenPair(
     clientId,
     scope,
     boundBridgeSessionId,
+    ownerUid,
     expiresAt: refreshExpiresAt,
   });
 
@@ -570,6 +584,7 @@ export function bindOAuthAccessTokenToBridge(
     clientId: rec.clientId,
     scope: rec.scope,
     boundBridgeSessionId: rec.boundBridgeSessionId,
+    ownerUid: rec.ownerUid,
     expiresAt: rec.expiresAt,
   });
   for (const [refreshHashHex, refreshRec] of state.refreshTokens.entries()) {
@@ -580,6 +595,7 @@ export function bindOAuthAccessTokenToBridge(
         clientId: refreshRec.clientId,
         scope: refreshRec.scope,
         boundBridgeSessionId: refreshRec.boundBridgeSessionId,
+        ownerUid: refreshRec.ownerUid,
         expiresAt: refreshRec.expiresAt,
       });
     }

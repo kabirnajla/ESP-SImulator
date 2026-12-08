@@ -7,6 +7,9 @@ import {
   EnclosureConfig,
   EnclosureShapeProfile,
   PlacedComponent,
+  WireClipAnchor,
+  WireConnection,
+  WireRouteSpec,
 } from './types';
 import {
   clampEnclosureConfigToHardware,
@@ -20,6 +23,7 @@ import {
   getRequiredHardwareEnvelope,
   isPointInsideInnerProfile,
 } from './layoutPhysics';
+import { evaluateWireEnclosureFit, resolveCircuitWirePaths } from './wireOrganizer';
 
 export const DEFAULT_BOARD_POSE: BoardPose = {
   xMm: -26,
@@ -90,6 +94,11 @@ export function computeAutoFitEnclosurePatch(
   components: PlacedComponent[],
   current: EnclosureConfig,
   boardPresent = true,
+  wireOptions?: {
+    extraWires?: WireConnection[];
+    wireRoutes?: Record<string, WireRouteSpec>;
+    wireClips?: WireClipAnchor[];
+  },
 ): Partial<EnclosureConfig> {
   const hasLip =
     current.style !== 'open_frame' &&
@@ -148,10 +157,33 @@ export function computeAutoFitEnclosurePatch(
     components,
   );
 
+  let finalInnerHeightMm = clamped.innerHeightMm;
+  if (wireOptions) {
+    const resolvedWires = resolveCircuitWirePaths({
+      boardPose,
+      boardPresent,
+      components,
+      extraWires: wireOptions.extraWires ?? [],
+      wireRoutes: wireOptions.wireRoutes,
+      wireClips: wireOptions.wireClips,
+      enclosureConfig: clamped,
+    });
+    const fitReport = evaluateWireEnclosureFit(
+      resolvedWires.wires,
+      clamped,
+      boardPose,
+      boardPresent,
+      components,
+    );
+    if (fitReport.requiredInnerHeightForWiresMm > finalInnerHeightMm) {
+      finalInnerHeightMm = Math.min(160, fitReport.requiredInnerHeightForWiresMm);
+    }
+  }
+
   return {
     innerWidthMm: clamped.innerWidthMm,
     innerLengthMm: clamped.innerLengthMm,
-    innerHeightMm: clamped.innerHeightMm,
+    innerHeightMm: finalInnerHeightMm,
     offsetXMm: clamped.offsetXMm,
     offsetZMm: clamped.offsetZMm,
     usbCutoutOffsetXMm: Math.round((boardPresent ? boardPose.xMm : clamped.offsetXMm) - clamped.offsetXMm),

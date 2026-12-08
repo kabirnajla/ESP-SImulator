@@ -67,9 +67,18 @@ import {
   Language,
   PlacedComponent,
   SelectionTarget,
+  WireClearanceReport,
+  WireClipAnchor,
   WireConnection,
   WireEndpointRef,
+  WireRouteMode,
+  WireRouteSpec,
 } from '@/lib/types';
+import {
+  makeExtraWireId,
+  makePinMapWireId,
+  resolveWireRouteSpec,
+} from '@/lib/wireOrganizer';
 import type { InteractionTool, WireEndpoint } from './Workbench3D';
 
 interface ComponentBuilderPanelProps {
@@ -81,6 +90,11 @@ interface ComponentBuilderPanelProps {
   onRestoreBoard: () => void;
   components: PlacedComponent[];
   extraWires: WireConnection[];
+  wireRoutes?: Record<string, WireRouteSpec>;
+  wireClips?: WireClipAnchor[];
+  wireFitReport?: WireClearanceReport | null;
+  onUpdateWireRoute?: (wireId: string, spec: WireRouteSpec | null) => void;
+  onDeleteWireClip?: (id: string) => void;
   selection: SelectionTarget;
   onSelect: (target: SelectionTarget, focusCamera?: boolean) => void;
   onFocusSelected: () => void;
@@ -435,6 +449,11 @@ export default function ComponentBuilderPanel({
   onRestoreBoard,
   components,
   extraWires,
+  wireRoutes,
+  wireClips,
+  wireFitReport,
+  onUpdateWireRoute,
+  onDeleteWireClip,
   selection,
   onSelect,
   onFocusSelected,
@@ -1533,87 +1552,297 @@ export default function ComponentBuilderPanel({
         </div>
       )}
 
-      {/* Selected Wire Inspector */}
-      {isWireSelected && selectedWireComp && (
-        <div className="border-t border-[#D6C6AF] pt-3 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold text-stone-800">
-              {lang === 'th' ? 'สายไฟที่เลือก' : 'Selected Wire'}:{' '}
-              <span className="font-mono text-[#EA580C]">
-                {selectedWireComp.label}.{selection.pinKey}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onDisconnectWire(selection.compId, selection.pinKey)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 cursor-pointer"
-            >
-              <Trash2 className="w-3 h-3" />
-              <span>{t.deleteSelected}</span>
-            </button>
+      {/* Connected Cable Clips Summary */}
+      {wireClips && wireClips.length > 0 && (
+        <div className="border-t border-[#D6C6AF] pt-3 space-y-1.5">
+          <div className="text-xs font-semibold text-stone-700">
+            {lang === 'th'
+              ? `คลิปรัดสายไฟบนบอร์ด (${wireClips.length})`
+              : `Workbench Cable Clips (${wireClips.length})`}
           </div>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-stone-500">
-              {lang === 'th' ? 'ปลายทางบนบอร์ด ESP32' : 'Connected ESP32 Pin'}
-            </span>
-            <select
-              value={selectedWireComp.pinMap[selection.pinKey] ?? ''}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (!val) {
-                  onDisconnectWire(selection.compId, selection.pinKey);
-                } else {
-                  onUpdateComponent(selection.compId, {
-                    pinMap: { ...selectedWireComp.pinMap, [selection.pinKey]: val },
-                  });
-                }
-              }}
-              className="w-full px-2 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] text-xs font-mono text-stone-800"
-            >
-              <option value="">-- {lang === 'th' ? 'ถอดสาย' : 'Disconnected'} --</option>
-              <option value="GND">GND</option>
-              <option value="GND_L">GND_L (Left)</option>
-              <option value="GND_R">GND_R (Right)</option>
-              <option value="3V3">3V3 (3.3V)</option>
-              <option value="VIN">VIN (5V)</option>
-              {SELECTABLE_GPIO_PINS.map((gp) => (
-                <option key={`wire-${gp.side}-${gp.label}`} value={gp.label}>
-                  {gp.label} (GPIO{gp.gpio})
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+            {wireClips.map((clip) => (
+              <div
+                key={clip.id}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[#D6C6AF] bg-[#FAF3E6] text-[11px] font-mono text-stone-800"
+              >
+                <span>
+                  {clip.id} · X:{clip.xMm.toFixed(1)} Z:{clip.zMm.toFixed(1)}
+                </span>
+                {onDeleteWireClip && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteWireClip(clip.id)}
+                    aria-label={`Remove clip ${clip.id}`}
+                    className="p-0.5 text-stone-400 hover:text-red-600 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Selected Extra Point-to-Point Wire Inspector */}
-      {isExtraWireSelected && selectedExtraWire && (
-        <div className="border-t border-[#D6C6AF] pt-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-stone-800 truncate">
-              {lang === 'th' ? 'สายเชื่อมอิสระที่เลือก' : 'Selected Point-to-Point Wire'}
-            </div>
-            <button
-              type="button"
-              onClick={() => onDisconnectExtraWire(selectedExtraWire.id)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 cursor-pointer shrink-0"
+      {/* Selected Wire Inspector (PinMap OR Extra Point-to-Point) */}
+      {(isWireSelected || isExtraWireSelected) &&
+        ((isWireSelected && selectedWireComp) || (isExtraWireSelected && selectedExtraWire)) &&
+        (() => {
+          const activeWireId =
+            isWireSelected && selection?.kind === 'wire'
+              ? makePinMapWireId(selection.compId, selection.pinKey)
+              : isExtraWireSelected && selectedExtraWire
+                ? makeExtraWireId(selectedExtraWire.id)
+                : '';
+          const routeSpec = resolveWireRouteSpec(
+            activeWireId,
+            wireRoutes,
+            isExtraWireSelected ? selectedExtraWire : undefined,
+          );
+          const wireStat = wireFitReport?.perWireStats.find((s) => s.wireId === activeWireId);
+          const wireCol = wireFitReport?.collidingSegments.find((c) => c.wireId === activeWireId);
+          const wireBend = wireFitReport?.bendRadiusWarnings.find((b) => b.wireId === activeWireId);
+          const waypoints = routeSpec.waypoints ?? [];
+
+          const seedPoint = (() => {
+            if (isWireSelected && selectedWireComp) {
+              return {
+                xMm: Number(((boardPose.xMm + selectedWireComp.xMm) / 2).toFixed(1)),
+                yMm: 10,
+                zMm: Number(((boardPose.zMm + selectedWireComp.zMm) / 2).toFixed(1)),
+              };
+            }
+            return { xMm: Number(boardPose.xMm.toFixed(1)), yMm: 10, zMm: Number(boardPose.zMm.toFixed(1)) };
+          })();
+
+          const ROUTE_MODES: Array<{ id: WireRouteMode; th: string; en: string }> = [
+            { id: 'auto', th: 'อัตโนมัติ', en: 'Auto' },
+            { id: 'direct', th: 'ตรง', en: 'Direct' },
+            { id: 'perimeter', th: 'อ้อมขอบ', en: 'Perimeter' },
+            { id: 'low_profile', th: 'แนบต่ำ', en: 'Low' },
+            { id: 'under_pcb', th: 'ใต้ PCB', en: 'Under' },
+            { id: 'custom', th: 'กำหนดเอง', en: 'Custom' },
+          ];
+
+          return (
+            <div
+              data-testid="selected-wire-inspector"
+              className="border-t border-[#D6C6AF] pt-3 space-y-2.5"
             >
-              <Trash2 className="w-3 h-3" />
-              <span>{t.deleteSelected}</span>
-            </button>
-          </div>
-          <div className="px-2.5 py-2 rounded-lg border border-[#D6C6AF] bg-[#FAF3E6] font-mono text-xs text-stone-800">
-            {formatWireEndpoint(selectedExtraWire.from, components)}{' '}
-            <span className="text-[#EA580C]">↔</span>{' '}
-            {formatWireEndpoint(selectedExtraWire.to, components)}
-          </div>
-          <p className="text-[11px] text-stone-500">
-            {lang === 'th'
-              ? 'สามารถลากหัวปลั๊กสายสีส้ม/ดำในมุมมอง 3D เพื่อย้ายขาต่อได้ทันที'
-              : 'Drag either DuPont plug in the 3D viewport to move this wire to another pin or breadboard socket.'}
-          </p>
-        </div>
-      )}
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-stone-800 truncate">
+                  {isWireSelected && selectedWireComp && selection?.kind === 'wire' ? (
+                    <>
+                      {lang === 'th' ? 'สายไฟที่เลือก' : 'Selected Wire'}:{' '}
+                      <span className="font-mono text-[#EA580C]">
+                        {selectedWireComp.label}.{selection.pinKey}
+                      </span>
+                    </>
+                  ) : (
+                    <span>
+                      {lang === 'th' ? 'สายเชื่อมอิสระที่เลือก' : 'Selected Point-to-Point Wire'}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isWireSelected && selection?.kind === 'wire') {
+                      onDisconnectWire(selection.compId, selection.pinKey);
+                    } else if (isExtraWireSelected && selectedExtraWire) {
+                      onDisconnectExtraWire(selectedExtraWire.id);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>{t.deleteSelected}</span>
+                </button>
+              </div>
+
+              {isWireSelected && selectedWireComp && selection?.kind === 'wire' ? (
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-stone-500">
+                    {lang === 'th' ? 'ปลายทางบนบอร์ด ESP32' : 'Connected ESP32 Pin'}
+                  </span>
+                  <select
+                    value={selectedWireComp.pinMap[selection.pinKey] ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        onDisconnectWire(selection.compId, selection.pinKey);
+                      } else {
+                        onUpdateComponent(selection.compId, {
+                          pinMap: { ...selectedWireComp.pinMap, [selection.pinKey]: val },
+                        });
+                      }
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] text-xs font-mono text-stone-800"
+                  >
+                    <option value="">-- {lang === 'th' ? 'ถอดสาย' : 'Disconnected'} --</option>
+                    <option value="GND">GND</option>
+                    <option value="GND_L">GND_L (Left)</option>
+                    <option value="GND_R">GND_R (Right)</option>
+                    <option value="3V3">3V3 (3.3V)</option>
+                    <option value="VIN">VIN (5V)</option>
+                    {SELECTABLE_GPIO_PINS.map((gp) => (
+                      <option key={`wire-${gp.side}-${gp.label}`} value={gp.label}>
+                        {gp.label} (GPIO{gp.gpio})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                selectedExtraWire && (
+                  <div className="px-2.5 py-2 rounded-lg border border-[#D6C6AF] bg-[#FAF3E6] font-mono text-xs text-stone-800">
+                    {formatWireEndpoint(selectedExtraWire.from, components)}{' '}
+                    <span className="text-[#EA580C]">↔</span>{' '}
+                    {formatWireEndpoint(selectedExtraWire.to, components)}
+                  </div>
+                )
+              )}
+
+              {/* Freeform 3D Route Dressing & Sculpting Controls */}
+              {onUpdateWireRoute && (
+                <div className="rounded-xl border border-[#D6C6AF] bg-[#FAF3E6] p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-stone-800">
+                      {lang === 'th' ? 'จัดเส้นทางสาย 3D' : '3D Wire Routing Mode'}
+                    </span>
+                    {wireStat && (
+                      <span className="text-[10.5px] font-mono tabular-nums text-stone-600">
+                        H:{wireStat.peakYmm.toFixed(1)}mm · R:{wireStat.minBendRadiusMm.toFixed(1)}mm ·{' '}
+                        {wireStat.lengthMm.toFixed(0)}mm
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {ROUTE_MODES.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-testid={`wire-mode-${m.id}`}
+                        onClick={() => {
+                          if (m.id === 'auto') {
+                            onUpdateWireRoute(activeWireId, null);
+                          } else {
+                            onUpdateWireRoute(activeWireId, {
+                              ...routeSpec,
+                              mode: m.id,
+                              waypoints:
+                                m.id === 'custom' && waypoints.length === 0
+                                  ? [seedPoint]
+                                  : routeSpec.waypoints,
+                            });
+                          }
+                        }}
+                        className={`px-1.5 py-1 rounded border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                          routeSpec.mode === m.id
+                            ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
+                            : 'border-[#CDBEAA] bg-[#F2E8DA] text-stone-700 hover:bg-[#EAE0D0]'
+                        }`}
+                      >
+                        {lang === 'th' ? m.th : m.en}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      data-testid="wire-add-waypoint-btn"
+                      onClick={() => {
+                        const baseWps = waypoints.length > 0 ? waypoints : [seedPoint];
+                        const lastWp = baseWps[baseWps.length - 1];
+                        const nextWp =
+                          waypoints.length === 0
+                            ? seedPoint
+                            : {
+                                xMm: Number((lastWp.xMm + 8).toFixed(1)),
+                                yMm: lastWp.yMm,
+                                zMm: Number((lastWp.zMm + 6).toFixed(1)),
+                              };
+                        onUpdateWireRoute(activeWireId, {
+                          ...routeSpec,
+                          mode: 'custom',
+                          waypoints: waypoints.length === 0 ? [nextWp] : [...baseWps, nextWp],
+                        });
+                      }}
+                      className="px-2 py-1 rounded border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] text-[10.5px] font-semibold text-stone-800 cursor-pointer"
+                    >
+                      {lang === 'th' ? '+ เพิ่มจุดดัด' : '+ Waypoint'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="wire-y-up-btn"
+                      onClick={() => {
+                        const baseWps = waypoints.length > 0 ? waypoints : [seedPoint];
+                        onUpdateWireRoute(activeWireId, {
+                          ...routeSpec,
+                          mode: 'custom',
+                          waypoints: baseWps.map((wp) => ({
+                            ...wp,
+                            yMm: Number(Math.min(55, wp.yMm + 2).toFixed(1)),
+                          })),
+                        });
+                      }}
+                      className="px-2 py-1 rounded border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] text-[10.5px] font-semibold text-stone-800 cursor-pointer"
+                    >
+                      Y +2mm
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="wire-y-down-btn"
+                      onClick={() => {
+                        const baseWps = waypoints.length > 0 ? waypoints : [seedPoint];
+                        onUpdateWireRoute(activeWireId, {
+                          ...routeSpec,
+                          mode: 'custom',
+                          waypoints: baseWps.map((wp) => ({
+                            ...wp,
+                            yMm: Number(Math.max(-10, wp.yMm - 2).toFixed(1)),
+                          })),
+                        });
+                      }}
+                      className="px-2 py-1 rounded border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] text-[10.5px] font-semibold text-stone-800 cursor-pointer"
+                    >
+                      Y -2mm
+                    </button>
+                    {waypoints.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="wire-clear-waypoints-btn"
+                        onClick={() => onUpdateWireRoute(activeWireId, null)}
+                        className="px-2 py-1 rounded border border-red-200 bg-red-50 hover:bg-red-100 text-[10.5px] font-semibold text-red-700 cursor-pointer"
+                      >
+                        {lang === 'th' ? 'ล้างจุดดัด' : 'Reset Path'}
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-[10.5px] text-stone-500 leading-snug">
+                    {lang === 'th'
+                      ? `มีจุดดัดอิสระ ${waypoints.length} จุด · ลากลูกบอลสีส้ม/เหลืองใน 3D (กด Shift หรือจับกรวยด้านบนเพื่อปรับความสูง Y)`
+                      : `${waypoints.length} control point(s) · Drag the amber node in 3D (hold Shift or pull orange cone for Y height).`}
+                  </p>
+
+                  {wireCol && (
+                    <div className="rounded border border-red-300 bg-red-50 px-2 py-1 text-[10.5px] text-red-800">
+                      {lang === 'th' ? wireCol.causeTh : wireCol.causeEn}
+                    </div>
+                  )}
+                  {wireBend && (
+                    <div className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10.5px] text-amber-900">
+                      {lang === 'th' ? wireBend.messageTh : wireBend.messageEn}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
       {/* Inspector: ESP32 Board Pose OR Selected Component */}
       {isBoardSelected && boardPresent ? (

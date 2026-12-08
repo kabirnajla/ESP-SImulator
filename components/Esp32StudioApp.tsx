@@ -33,6 +33,8 @@ import {
   Package,
   Usb,
   Plug,
+  Waypoints,
+  Paperclip,
 } from 'lucide-react';
 import type {
   CameraPreset,
@@ -47,6 +49,7 @@ import HardwareLinkDrawer from './HardwareLinkDrawer';
 import McpStudioDrawer, {
   type McpActionLogEntry,
   type McpBridgeClientState,
+  type StudioKeyClientState,
 } from './McpStudioDrawer';
 import { useFirebaseAuth } from './FirebaseProvider';
 import CodeSimulatorPanel from './CodeSimulatorPanel';
@@ -76,6 +79,14 @@ import {
   BuiltEnclosureGeometries,
   DEFAULT_ENCLOSURE_CONFIG,
 } from '@/lib/enclosureBuilder';
+import {
+  evaluateWireEnclosureFit,
+  makeExtraWireId,
+  makePinMapWireId,
+  organizeCircuitWires,
+  resolveCircuitWirePaths,
+  type WireOrganizeStrategy,
+} from '@/lib/wireOrganizer';
 import { DEFAULT_LOCALE_DICT, loadLocaleDict, type UiCopy } from '@/lib/i18n/index';
 import type { JumperWireMeta } from '@/lib/esp32Model';
 import {
@@ -131,7 +142,9 @@ import {
   SimEngineMode,
   SimulationState,
   ViewPresentation,
+  WireClipAnchor,
   WireConnection,
+  WireRouteSpec,
   WorkspaceMode,
 } from '@/lib/types';
 
@@ -172,6 +185,10 @@ export default function Esp32StudioApp({
   const [code, setCode] = useState<string>(DEFAULT_FREEFORM_CODE);
   const [components, setComponents] = useState<PlacedComponent[]>([]);
   const [extraWires, setExtraWires] = useState<WireConnection[]>([]);
+  const [wireRoutes, setWireRoutes] = useState<Record<string, WireRouteSpec>>({});
+  const [wireClips, setWireClips] = useState<WireClipAnchor[]>([]);
+  const [clipPlaceMode, setClipPlaceMode] = useState<boolean>(false);
+  const [wireOrganizerOpen, setWireOrganizerOpen] = useState<boolean>(false);
   const [selection, setSelection] = useState<SelectionTarget>(null);
   const [interactionTool, setInteractionTool] = useState<InteractionTool>('move');
   const [pendingWireFrom, setPendingWireFrom] = useState<WireEndpoint | null>(null);
@@ -316,7 +333,7 @@ export default function Esp32StudioApp({
     seq: number;
   } | null>(null);
 
-  // MCP AI Studio Bridge + Action Log + 1-Click Undo Checkpoints
+  // MCP AI Studio Bridge + Permanent Studio Key + Action Log + 1-Click Undo Checkpoints
   const [mcpDrawerOpen, setMcpDrawerOpen] = useState(false);
   const [mcpBridgeState, setMcpBridgeState] = useState<McpBridgeClientState>(() => ({
     connected: false,
@@ -326,9 +343,20 @@ export default function Esp32StudioApp({
     error: null,
     staticModeOnly: false,
   }));
+  const [studioKeyState, setStudioKeyState] = useState<StudioKeyClientState>(() => ({
+    key: null,
+    keyEpoch: null,
+    loading: false,
+    rotating: false,
+    error: null,
+  }));
   const [mcpActionLogs, setMcpActionLogs] = useState<McpActionLogEntry[]>([]);
   const [mcpUndoStack, setMcpUndoStack] = useState<StudioWorkspaceSnapshot[]>([]);
   const mcpTokenRef = useRef<string | null>(null);
+  const cloudUserRef = useRef(cloudUser);
+  useEffect(() => {
+    cloudUserRef.current = cloudUser;
+  }, [cloudUser]);
 
   const workspaceMode: WorkspaceMode =
     activeSection === 'enclosure' ? 'enclosure' : 'simulator';
@@ -372,6 +400,8 @@ export default function Esp32StudioApp({
             setCode(preset.code);
             setComponents(preset.components);
             setExtraWires(preset.extraWires ?? []);
+            setWireRoutes(preset.wireRoutes ?? {});
+            setWireClips(preset.wireClips ?? []);
             setEnclosureConfig((prev) =>
               clampEnclosureConfigToHardware(
                 { ...prev, ...preset.enclosureOverrides, customCutouts: [] },
@@ -394,6 +424,10 @@ export default function Esp32StudioApp({
           setCode(parsed.code);
           setComponents(parsed.components);
           setExtraWires(Array.isArray(parsed.extraWires) ? parsed.extraWires : []);
+          setWireRoutes(
+            parsed.wireRoutes && typeof parsed.wireRoutes === 'object' ? parsed.wireRoutes : {},
+          );
+          setWireClips(Array.isArray(parsed.wireClips) ? parsed.wireClips : []);
           setBoardPose(nextPose);
           if (parsed.boardCodes && typeof parsed.boardCodes === 'object') {
             setBoardCodes(parsed.boardCodes);
@@ -426,6 +460,8 @@ export default function Esp32StudioApp({
       boardCodes,
       components,
       extraWires,
+      wireRoutes,
+      wireClips,
       enclosureConfig,
     };
     let flushed = false;
@@ -446,7 +482,18 @@ export default function Esp32StudioApp({
       window.removeEventListener('pagehide', flushNow);
       window.removeEventListener('beforeunload', flushNow);
     };
-  }, [projectName, boardPresent, boardPose, code, boardCodes, components, extraWires, enclosureConfig]);
+  }, [
+    projectName,
+    boardPresent,
+    boardPose,
+    code,
+    boardCodes,
+    components,
+    extraWires,
+    wireRoutes,
+    wireClips,
+    enclosureConfig,
+  ]);
 
   const syncPersistedSdFiles = useCallback((files?: Record<string, string>) => {
     if (!sdPersistRef.current || !files) return;
@@ -575,12 +622,26 @@ export default function Esp32StudioApp({
   const handleDeleteTarget = useCallback((target: SelectionTarget) => {
     if (!target) return;
     if (target.kind === 'wire') {
+      const wid = makePinMapWireId(target.compId, target.pinKey);
       setComponents((prev) =>
         disconnectComponentWire(prev, target.compId, target.pinKey),
       );
+      setWireRoutes((prev) => {
+        if (!(wid in prev)) return prev;
+        const next = { ...prev };
+        delete next[wid];
+        return next;
+      });
       setSelection(null);
     } else if (target.kind === 'extra_wire') {
+      const wid = makeExtraWireId(target.id);
       setExtraWires((prev) => disconnectExtraWire(prev, target.id));
+      setWireRoutes((prev) => {
+        if (!(wid in prev)) return prev;
+        const next = { ...prev };
+        delete next[wid];
+        return next;
+      });
       setSelection(null);
     } else if (target.kind === 'comp') {
       const removedId = target.id;
@@ -591,13 +652,33 @@ export default function Esp32StudioApp({
         delete next[removedId];
         return next;
       });
-      setExtraWires((prev) =>
-        prev.filter(
+      setExtraWires((prev) => {
+        const droppedIds = new Set(
+          prev
+            .filter(
+              (w) =>
+                (w.from.kind === 'comp' && w.from.compId === removedId) ||
+                (w.to.kind === 'comp' && w.to.compId === removedId),
+            )
+            .map((w) => makeExtraWireId(w.id)),
+        );
+        setWireRoutes((routes) => {
+          const next = { ...routes };
+          let changed = false;
+          for (const k of Object.keys(next)) {
+            if (k.startsWith(`pinMap:${removedId}:`) || droppedIds.has(k)) {
+              delete next[k];
+              changed = true;
+            }
+          }
+          return changed ? next : routes;
+        });
+        return prev.filter(
           (w) =>
             !(w.from.kind === 'comp' && w.from.compId === removedId) &&
             !(w.to.kind === 'comp' && w.to.compId === removedId),
-        ),
-      );
+        );
+      });
       setPendingWireFrom(null);
       setSelection(null);
     } else if (target.kind === 'esp32') {
@@ -891,6 +972,8 @@ export default function Esp32StudioApp({
       setCode(DEFAULT_FREEFORM_CODE);
       setComponents([]);
       setExtraWires([]);
+      setWireRoutes({});
+      setWireClips([]);
       setSelection({ kind: 'esp32' });
       setEnclosureConfig(
         clampEnclosureConfigToHardware(
@@ -917,6 +1000,8 @@ export default function Esp32StudioApp({
     setCode(preset.code);
     setComponents(preset.components);
     setExtraWires(preset.extraWires ?? []);
+    setWireRoutes(preset.wireRoutes ?? {});
+    setWireClips(preset.wireClips ?? []);
     setSelection(preset.components[0] ? { kind: 'comp', id: preset.components[0].id } : { kind: 'esp32' });
     setEnclosureConfig(
       clampEnclosureConfigToHardware(
@@ -1165,6 +1250,26 @@ export default function Esp32StudioApp({
       delete copy[id];
       return copy;
     });
+    const droppedIds = new Set(
+      extraWires
+        .filter(
+          (w) =>
+            (w.from.kind === 'comp' && w.from.compId === id) ||
+            (w.to.kind === 'comp' && w.to.compId === id),
+        )
+        .map((w) => makeExtraWireId(w.id)),
+    );
+    setWireRoutes((prev) => {
+      const copy = { ...prev };
+      let changed = false;
+      for (const k of Object.keys(copy)) {
+        if (k.startsWith(`pinMap:${id}:`) || droppedIds.has(k)) {
+          delete copy[k];
+          changed = true;
+        }
+      }
+      return changed ? copy : prev;
+    });
     setExtraWires((prev) =>
       prev.filter(
         (w) =>
@@ -1182,7 +1287,14 @@ export default function Esp32StudioApp({
 
   const handleDisconnectWire = useCallback(
     (compId: string, pinKey: string) => {
+      const wid = makePinMapWireId(compId, pinKey);
       setComponents((prev) => disconnectComponentWire(prev, compId, pinKey));
+      setWireRoutes((prev) => {
+        if (!(wid in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[wid];
+        return copy;
+      });
       if (
         selection?.kind === 'wire' &&
         selection.compId === compId &&
@@ -1196,13 +1308,135 @@ export default function Esp32StudioApp({
 
   const handleDisconnectExtraWire = useCallback(
     (wireId: string) => {
+      const wid = makeExtraWireId(wireId);
       setExtraWires((prev) => disconnectExtraWire(prev, wireId));
+      setWireRoutes((prev) => {
+        if (!(wid in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[wid];
+        return copy;
+      });
       if (selection?.kind === 'extra_wire' && selection.id === wireId) {
         setSelection(null);
       }
     },
     [selection],
   );
+
+  const handleUpdateWireRoute = useCallback((wireId: string, spec: WireRouteSpec | null) => {
+    setWireRoutes((prev) => {
+      const next = { ...prev };
+      if (
+        !spec ||
+        (spec.mode === 'auto' &&
+          (!spec.waypoints || spec.waypoints.length === 0) &&
+          !spec.bundleGroup &&
+          spec.maxHeightMm === undefined)
+      ) {
+        delete next[wireId];
+      } else {
+        next[wireId] = spec;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleAddWireClip = useCallback(
+    (xMm: number, zMm: number) => {
+      const id = `clip-${Date.now().toString(36)}`;
+      setWireClips((prev) => [
+        ...prev,
+        {
+          id,
+          xMm: Number(xMm.toFixed(1)),
+          yMm: 0,
+          zMm: Number(zMm.toFixed(1)),
+          rotationDeg: 0,
+          widthMm: 9,
+        },
+      ]);
+      setClipPlaceMode(false);
+      showCodeFeedback(
+        lang === 'th'
+          ? `วางคลิปรัดสายที่ (${xMm.toFixed(0)}, ${zMm.toFixed(0)}) แล้ว`
+          : `Placed cable clip at (${xMm.toFixed(0)}, ${zMm.toFixed(0)})`,
+      );
+    },
+    [lang, showCodeFeedback],
+  );
+
+  const handleMoveWireClip = useCallback((id: string, xMm: number, zMm: number) => {
+    setWireClips((prev) =>
+      prev.map((c) =>
+        c.id === id ? { ...c, xMm: Number(xMm.toFixed(1)), zMm: Number(zMm.toFixed(1)) } : c,
+      ),
+    );
+  }, []);
+
+  const handleDeleteWireClip = useCallback((id: string) => {
+    setWireClips((prev) => prev.filter((c) => c.id !== id));
+  }, []);
+
+  const handleOrganizeWires = useCallback(
+    (strategy: WireOrganizeStrategy, opts?: { addClips?: boolean; preserveCustom?: boolean }) => {
+      const res = organizeCircuitWires({
+        strategy,
+        preserveCustom: opts?.preserveCustom ?? true,
+        bundleBy: 'power_signal',
+        addClips: opts?.addClips ?? false,
+        boardPose,
+        boardPresent,
+        components,
+        extraWires,
+        wireRoutes,
+        wireClips,
+        enclosureConfig,
+      });
+      setWireRoutes(res.wireRoutes);
+      setWireClips(res.wireClips);
+      setWireOrganizerOpen(false);
+      if (res.physicallySkipped.length > 0) {
+        const first = res.physicallySkipped[0];
+        showCodeFeedback(lang === 'th' ? first.reasonTh : first.reasonEn);
+      } else {
+        showCodeFeedback(
+          lang === 'th'
+            ? `จัดระเบียบสาย ${res.organizedCount} เส้น (${strategy}) · สูงสุด ${res.report.peakWireYmm}mm`
+            : `Organized ${res.organizedCount} wire(s) [${strategy}] · peak ${res.report.peakWireYmm}mm`,
+        );
+      }
+    },
+    [
+      boardPose,
+      boardPresent,
+      components,
+      extraWires,
+      wireRoutes,
+      wireClips,
+      enclosureConfig,
+      lang,
+      showCodeFeedback,
+    ],
+  );
+
+  const wireFitReport = useMemo(() => {
+    const resolved = resolveCircuitWirePaths({
+      boardPose,
+      boardPresent,
+      components,
+      extraWires,
+      wireRoutes,
+      wireClips,
+      enclosureConfig,
+    });
+    return evaluateWireEnclosureFit(
+      resolved.wires,
+      enclosureConfig,
+      boardPose,
+      boardPresent,
+      components,
+    );
+  }, [boardPose, boardPresent, components, extraWires, wireRoutes, wireClips, enclosureConfig]);
 
   const handleConnectWire = useCallback(
     (from: WireEndpoint, to: WireEndpoint) => {
@@ -1388,6 +1622,8 @@ export default function Esp32StudioApp({
         boardCodes,
         components,
         extraWires,
+        wireRoutes,
+        wireClips,
         enclosureConfig,
         envInputs,
       },
@@ -1427,6 +1663,10 @@ export default function Esp32StudioApp({
           setBoardCodes(parsed.boardCodes && typeof parsed.boardCodes === 'object' ? parsed.boardCodes : {});
           setComponents(parsed.components);
           setExtraWires(Array.isArray(parsed.extraWires) ? parsed.extraWires : []);
+          setWireRoutes(
+            parsed.wireRoutes && typeof parsed.wireRoutes === 'object' ? parsed.wireRoutes : {},
+          );
+          setWireClips(Array.isArray(parsed.wireClips) ? parsed.wireClips : []);
           if (parsed.envInputs && typeof parsed.envInputs === 'object') {
             setEnvInputs((prev) => ({ ...prev, ...parsed.envInputs }));
           }
@@ -1458,6 +1698,8 @@ export default function Esp32StudioApp({
       boardCodes?: Record<string, string>;
       components: PlacedComponent[];
       extraWires?: WireConnection[];
+      wireRoutes?: Record<string, WireRouteSpec>;
+      wireClips?: WireClipAnchor[];
       enclosureConfig?: Partial<EnclosureConfig>;
     }) => {
       setIsRunning(false);
@@ -1476,6 +1718,8 @@ export default function Esp32StudioApp({
       setBoardCodes(proj.boardCodes ?? {});
       setComponents(proj.components);
       setExtraWires(proj.extraWires ?? []);
+      setWireRoutes(proj.wireRoutes ?? {});
+      setWireClips(proj.wireClips ?? []);
       setSelection(
         proj.components[0]
           ? { kind: 'comp', id: proj.components[0].id }
@@ -1636,6 +1880,8 @@ export default function Esp32StudioApp({
       }
       setComponents(snap.components);
       setExtraWires(snap.extraWires ?? []);
+      setWireRoutes({});
+      setWireClips([]);
       if (snap.enclosureConfig && typeof snap.enclosureConfig === 'object') {
         setEnclosureConfig((prev) =>
           clampEnclosureConfigToHardware(
@@ -1815,6 +2061,8 @@ export default function Esp32StudioApp({
     boardCodes,
     components,
     extraWires,
+    wireRoutes,
+    wireClips,
     enclosureConfig,
     showEnclosureInSim,
     enclosureMetrics,
@@ -1832,6 +2080,8 @@ export default function Esp32StudioApp({
       boardCodes,
       components,
       extraWires,
+      wireRoutes,
+      wireClips,
       enclosureConfig,
       showEnclosureInSim,
       enclosureMetrics,
@@ -1848,6 +2098,8 @@ export default function Esp32StudioApp({
     boardCodes,
     components,
     extraWires,
+    wireRoutes,
+    wireClips,
     enclosureConfig,
     showEnclosureInSim,
     enclosureMetrics,
@@ -1865,6 +2117,8 @@ export default function Esp32StudioApp({
     setBoardCodes(snap.boardCodes);
     setComponents(snap.components);
     setExtraWires(snap.extraWires);
+    setWireRoutes(snap.wireRoutes ?? {});
+    setWireClips(snap.wireClips ?? []);
     setEnclosureConfig(snap.enclosureConfig);
     setShowEnclosureInSim(snap.showEnclosureInSim);
     setEngineMode(snap.engineMode);
@@ -1914,7 +2168,7 @@ export default function Esp32StudioApp({
         },
       });
 
-      const hasUndoCheckpoint = Boolean(result.ok && result.mutated && result.nextSnapshot);
+      const hasUndoCheckpoint = Boolean(result.mutated && result.nextSnapshot);
       if (hasUndoCheckpoint && result.nextSnapshot) {
         setMcpUndoStack((prev) => [...prev.slice(-14), beforeSnap]);
         applyStudioSnapshot(result.nextSnapshot);
@@ -1969,11 +2223,17 @@ export default function Esp32StudioApp({
     }
     setMcpBridgeState((prev) => ({ ...prev, connecting: true, error: null, staticModeOnly: false }));
     try {
+      const currentUser = cloudUserRef.current;
+      const firebaseIdToken = currentUser ? await currentUser.getIdToken().catch(() => null) : null;
       const res = await fetch('/api/mcp/bridge', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'start' }),
+        body: JSON.stringify({
+          action: 'start',
+          projectName: latestWorkspaceRef.current.projectName || 'ESP32 Studio',
+          ...(firebaseIdToken ? { firebaseIdToken } : {}),
+        }),
       });
       if (!res.ok) {
         const text = await res.text();
@@ -2017,6 +2277,81 @@ export default function Esp32StudioApp({
     }
   }, []);
 
+  const fetchPermanentStudioKey = useCallback(async () => {
+    const currentUser = cloudUserRef.current;
+    if (!currentUser) {
+      setStudioKeyState({ key: null, keyEpoch: null, loading: false, rotating: false, error: null });
+      return;
+    }
+    setStudioKeyState((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch('/api/mcp/studio-key', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) {
+        if (res.status === 404) {
+          setStudioKeyState({ key: null, keyEpoch: null, loading: false, rotating: false, error: null });
+          return;
+        }
+        const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errData?.error || `Failed to load Permanent Studio Key (${res.status})`);
+      }
+      const data = (await res.json()) as { key?: string; keyEpoch?: number };
+      setStudioKeyState({
+        key: data.key ?? null,
+        keyEpoch: typeof data.keyEpoch === 'number' ? data.keyEpoch : 1,
+        loading: false,
+        rotating: false,
+        error: null,
+      });
+    } catch (err) {
+      setStudioKeyState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }, []);
+
+  const handleRotateStudioKey = useCallback(async () => {
+    const currentUser = cloudUserRef.current;
+    if (!currentUser) return;
+    setStudioKeyState((prev) => ({ ...prev, rotating: true, error: null }));
+    try {
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch('/api/mcp/studio-key', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ action: 'rotate' }),
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errData?.error || `Failed to rotate Permanent Studio Key (${res.status})`);
+      }
+      const data = (await res.json()) as { key?: string; keyEpoch?: number };
+      setStudioKeyState({
+        key: data.key ?? null,
+        keyEpoch: typeof data.keyEpoch === 'number' ? data.keyEpoch : 1,
+        loading: false,
+        rotating: false,
+        error: null,
+      });
+    } catch (err) {
+      setStudioKeyState((prev) => ({
+        ...prev,
+        rotating: false,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }, []);
+
   const handleStopMcpBridge = useCallback(async () => {
     try {
       window.localStorage.setItem(MCP_BRIDGE_DISABLED_KEY, '1');
@@ -2044,11 +2379,11 @@ export default function Esp32StudioApp({
     }
   }, []);
 
-  // Auto-start / auto-resume MCP Bridge on page load unless user explicitly stopped it.
-  // Because /api/mcp/bridge stores the live session in a same-origin HttpOnly cookie,
-  // refreshing the tab preserves the exact same sessionId so Gemini Web stays attached.
+  // Auto-start / auto-register latest active tab on page load and whenever Firebase sign-in changes.
+  // Signed-in users bind the active tab to their uid (Permanent Studio Key); guests use the HttpOnly cookie.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    void fetchPermanentStudioKey();
     let disabledByUser = false;
     try {
       disabledByUser = window.localStorage.getItem(MCP_BRIDGE_DISABLED_KEY) === '1';
@@ -2066,7 +2401,7 @@ export default function Esp32StudioApp({
       cancelled = true;
       window.clearTimeout(timerId);
     };
-  }, [handleStartMcpBridge]);
+  }, [cloudUser?.uid, fetchPermanentStudioKey, handleStartMcpBridge]);
 
   // Background long-poll worker receiving external MCP tool calls while bridge is active
   const runMcpToolRef = useRef(handleRunMcpTool);
@@ -2607,6 +2942,14 @@ export default function Esp32StudioApp({
             boardPose={boardPose}
             components={components}
             extraWires={extraWires}
+            wireRoutes={wireRoutes}
+            wireClips={wireClips}
+            wireFitReport={wireFitReport}
+            clipPlaceMode={clipPlaceMode}
+            onUpdateWireRoute={handleUpdateWireRoute}
+            onAddWireClip={handleAddWireClip}
+            onMoveWireClip={handleMoveWireClip}
+            onDeleteWireClip={handleDeleteWireClip}
             selection={selection}
             pendingWireFrom={pendingWireFrom}
             onSelect={(target) => handleSelect(target, false)}
@@ -2638,6 +2981,108 @@ export default function Esp32StudioApp({
             captureViewportRef={captureViewportRef}
           />
 
+          {/* Stage Feedback Toast + Wire Organizer Popover (above bottom dock so never clipped) */}
+          {codeFeedback && (
+            <div
+              data-testid="stage-feedback-banner"
+              className="pointer-events-none absolute bottom-16 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6]/95 shadow-md text-xs font-medium text-stone-900 max-w-md text-center"
+            >
+              {codeFeedback}
+            </div>
+          )}
+
+          {wireOrganizerOpen && !bottomDockCollapsed && workspaceMode === 'simulator' && (
+            <div
+              data-testid="wire-organizer-popover"
+              className="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 w-[330px] rounded-xl border border-[#CDBEAA] bg-[#FAF3E6] shadow-xl p-3 space-y-2 text-xs"
+            >
+              <div className="flex items-center justify-between border-b border-[#E2D4C0] pb-1.5">
+                <span className="font-bold text-stone-900 flex items-center gap-1.5">
+                  <Waypoints className="w-3.5 h-3.5 text-[#EA580C]" />
+                  <span>{lang === 'th' ? 'จัดระเบียบสายไฟ 3D อัตโนมัติ' : 'Auto Wire Dressing'}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setWireOrganizerOpen(false)}
+                  aria-label="Close wire organizer"
+                  className="p-0.5 text-stone-500 hover:text-stone-900 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="organize-perimeter-btn"
+                  onClick={() => handleOrganizeWires('perimeter_bus', { addClips: true })}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg border border-[#D6C6AF] bg-[#F2E8DA] hover:border-[#EA580C] hover:bg-[#FCEBD9]/60 cursor-pointer"
+                >
+                  <div className="font-semibold text-stone-900">
+                    {lang === 'th' ? 'เดินสายอ้อมขอบกล่อง (Perimeter Bus + คลิป)' : 'Perimeter Bus + Clips'}
+                  </div>
+                  <div className="text-[10.5px] text-stone-600">
+                    {lang === 'th'
+                      ? 'รวบสายเดินเลียบรางด้านนอก ไม่บังหน้าจอ OLED/บอร์ด'
+                      : 'Routes cables neatly around outer channels, keeping displays clear.'}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  data-testid="organize-low-profile-btn"
+                  onClick={() => handleOrganizeWires('low_profile')}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg border border-[#D6C6AF] bg-[#F2E8DA] hover:border-[#EA580C] hover:bg-[#FCEBD9]/60 cursor-pointer"
+                >
+                  <div className="font-semibold text-stone-900">
+                    {lang === 'th' ? 'แนบต่ำพิเศษเพื่อปิดฝา (Low-Profile)' : 'Low-Profile (Lid Clearance)'}
+                  </div>
+                  <div className="text-[10.5px] text-stone-600">
+                    {lang === 'th'
+                      ? 'กดส่วนโค้งสายให้ต่ำที่สุดเท่าที่ปลั๊ก DuPont แข็งและรัศมีโค้งรับได้'
+                      : 'Flattens mid-span arcs while preserving rigid plug tails & R≥4.5mm bends.'}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  data-testid="organize-clear-displays-btn"
+                  onClick={() => handleOrganizeWires('clear_displays')}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg border border-[#D6C6AF] bg-[#F2E8DA] hover:border-[#EA580C] hover:bg-[#FCEBD9]/60 cursor-pointer"
+                >
+                  <div className="font-semibold text-stone-900">
+                    {lang === 'th' ? 'หลบหน้าจอ & บอร์ดหลัก (Clear Displays)' : 'Unblock Displays & MCUs'}
+                  </div>
+                  <div className="text-[10.5px] text-stone-600">
+                    {lang === 'th'
+                      ? 'ย้ายเฉพาะสายที่พาดทับ OLED / LCD / บอร์ด MCU ให้เลี่ยงด้านข้าง'
+                      : 'Reroutes only wires crossing over screens or main boards.'}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  data-testid="organize-under-pcb-btn"
+                  onClick={() => handleOrganizeWires('under_pcb')}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg border border-[#D6C6AF] bg-[#F2E8DA] hover:border-[#EA580C] hover:bg-[#FCEBD9]/60 cursor-pointer"
+                >
+                  <div className="font-semibold text-stone-900">
+                    {lang === 'th' ? 'ลอดใต้บอร์ด PCB (ต้องการเสา ≥ 4mm)' : 'Under-PCB Routing (Standoff ≥ 4mm)'}
+                  </div>
+                  <div className="text-[10.5px] text-stone-600">
+                    {lang === 'th'
+                      ? 'หากช่องว่างใต้ PCB ไม่พอจริง ระบบจะแจ้งและเดินอ้อมขอบให้อัตโนมัติ'
+                      : 'Refuses if physical standoff gap < 4mm and falls back cleanly.'}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  data-testid="organize-reset-auto-btn"
+                  onClick={() => handleOrganizeWires('reset_auto', { preserveCustom: false })}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg border border-[#D6C6AF] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-700 font-semibold cursor-pointer"
+                >
+                  {lang === 'th' ? 'รีเซ็ตสายทั้งหมดกลับเป็นอัตโนมัติ' : 'Reset All Wires to Auto'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Bottom-Center Viewport Control Dock (Collapsible via button or H key) */}
           {bottomDockCollapsed ? (
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10">
@@ -2654,9 +3099,9 @@ export default function Esp32StudioApp({
           ) : (
             <div
               data-testid="bottom-viewport-dock"
-              className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#CDBEAA] bg-[#F2E8DA] shadow-sm max-w-[96%] overflow-x-auto"
+              className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2 py-1 rounded-xl border border-[#CDBEAA] bg-[#F2E8DA] shadow-sm max-w-[96%] overflow-x-auto"
             >
-              <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#D6C6AF] shrink-0">
+              <div className="flex items-center gap-0.5 pr-1 border-r border-[#D6C6AF] shrink-0">
                 {(['iso', 'top', 'front', 'side'] as CameraPreset[]).map((preset) => (
                   <button
                     key={preset}
@@ -2670,7 +3115,7 @@ export default function Esp32StudioApp({
               </div>
 
               {workspaceMode === 'simulator' ? (
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#E6D9C5] shrink-0">
                     {(
                       [
@@ -2690,7 +3135,7 @@ export default function Esp32StudioApp({
                             setInteractionTool(tl.id);
                             setPendingWireFrom(null);
                           }}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
                             interactionTool === tl.id
                               ? 'bg-[#FAF3E6] text-[#EA580C] shadow-sm'
                               : 'text-stone-700 hover:text-stone-900'
@@ -2713,7 +3158,7 @@ export default function Esp32StudioApp({
                         ? 'เปิดการยกและอธิบายชิ้นส่วนย่อยบนบอร์ด ESP32 ในทุกเครื่องมือ (เปิดอัตโนมัติในโหมด Orbit)'
                         : 'Enable lifting & explaining ESP32 sub-parts in all modes (auto-on in Orbit)'
                     }
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                       inspectSubparts || interactionTool === 'orbit'
                         ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0369A1]'
                         : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
@@ -2732,7 +3177,7 @@ export default function Esp32StudioApp({
                         onClick={() => triggerFocus(selection)}
                         aria-label={t.focusSelected}
                         title={t.focusSelected}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-[11px] font-semibold text-stone-800 cursor-pointer whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-[11px] font-semibold text-stone-800 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Crosshair className="w-3.5 h-3.5 text-[#EA580C]" />
                         <span className="hidden 2xl:inline">{t.focusSelected}</span>
@@ -2742,13 +3187,59 @@ export default function Esp32StudioApp({
                         onClick={handleDeleteSelected}
                         aria-label={t.deleteSelected}
                         title={t.deleteSelected}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-[11px] font-semibold text-red-700 cursor-pointer whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-[11px] font-semibold text-red-700 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span className="hidden 2xl:inline">{t.deleteSelected}</span>
                       </button>
                     </>
                   )}
+
+                  <button
+                    type="button"
+                    data-testid="wire-organizer-btn"
+                    onClick={() => {
+                      setWireOrganizerOpen((o) => !o);
+                      setClipPlaceMode(false);
+                    }}
+                    aria-label={lang === 'th' ? 'จัดระเบียบสายไฟ 3D' : 'Wire Organizer'}
+                    title={lang === 'th' ? 'จัดระเบียบสายไฟ 3D อัตโนมัติ' : 'Auto-Dress 3D Jumper Wires'}
+                    className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      wireOrganizerOpen
+                        ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
+                        : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
+                    }`}
+                  >
+                    <Waypoints className="w-3.5 h-3.5 text-[#EA580C]" />
+                    <span className="hidden xl:inline">
+                      {lang === 'th' ? 'จัดสาย' : 'Dress Wires'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="toggle-clip-place-btn"
+                    onClick={() => {
+                      setClipPlaceMode((v) => !v);
+                      setWireOrganizerOpen(false);
+                    }}
+                    aria-label={lang === 'th' ? 'วางคลิปรัดสายบนบอร์ด' : 'Place Cable Clip'}
+                    title={
+                      lang === 'th'
+                        ? 'คลิกบนพื้นโต๊ะ 3D เพื่อวางคลิปรัด/นำทางสายไฟ'
+                        : 'Click workbench in 3D to place a wire routing clip'
+                    }
+                    className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      clipPlaceMode
+                        ? 'border-[#EA580C] bg-[#EA580C] text-white'
+                        : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
+                    }`}
+                  >
+                    <Paperclip className="w-3.5 h-3.5" />
+                    <span className="hidden 2xl:inline">
+                      {lang === 'th' ? 'วางคลิป' : 'Clip'}
+                    </span>
+                  </button>
 
                   <button
                     type="button"
@@ -2761,7 +3252,7 @@ export default function Esp32StudioApp({
                       }
                       setShowEnclosureInSim(next);
                     }}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       showEnclosureInSim
                         ? 'bg-[#EA580C] text-white'
                         : 'bg-[#FAF3E6] border border-[#CDBEAA] text-stone-800 hover:bg-[#EAE0D0]'
@@ -2786,14 +3277,14 @@ export default function Esp32StudioApp({
                         ? 'หรี่ความทึบสายไฟเพื่อดูขาและบอร์ดชัดขึ้น'
                         : 'Dim unselected wires for board clarity'
                     }
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                       wireOpacityMode === 'dim'
                         ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0369A1]'
                         : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
                     }`}
                   >
                     <EyeOff className="w-3.5 h-3.5" />
-                    <span className="hidden xl:inline">
+                    <span className="hidden 2xl:inline">
                       {lang === 'th' ? 'หรี่สายไฟ' : 'Dim Wires'}
                     </span>
                   </button>
@@ -2984,6 +3475,11 @@ export default function Esp32StudioApp({
                   }}
                   components={components}
                   extraWires={extraWires}
+                  wireRoutes={wireRoutes}
+                  wireClips={wireClips}
+                  wireFitReport={wireFitReport}
+                  onUpdateWireRoute={handleUpdateWireRoute}
+                  onDeleteWireClip={handleDeleteWireClip}
                   selection={selection}
                   onSelect={handleSelect}
                   onFocusSelected={() => triggerFocus(selection)}
@@ -3012,6 +3508,14 @@ export default function Esp32StudioApp({
                   boardPresent={boardPresent}
                   boardPose={boardPose}
                   components={components}
+                  extraWires={extraWires}
+                  wireRoutes={wireRoutes}
+                  wireClips={wireClips}
+                  wireFitReport={wireFitReport}
+                  onAutoDressWires={(strategy) => handleOrganizeWires(strategy)}
+                  onExpandHeightForWires={(targetH) =>
+                    handleUpdateEnclosureConfig({ innerHeightMm: targetH })
+                  }
                   onChangeConfig={handleUpdateEnclosureConfig}
                   onExportStl={handleExportStl}
                   lastExportMessage={lastExportMessage}
@@ -3089,6 +3593,14 @@ export default function Esp32StudioApp({
         canUndo={mcpUndoStack.length > 0}
         undoCount={mcpUndoStack.length}
         onUndoLastAiStep={handleUndoLastAiStep}
+        isSignedIn={Boolean(cloudUser)}
+        userLabel={cloudUser?.email || cloudUser?.displayName || null}
+        studioKeyState={studioKeyState}
+        onRotateStudioKey={handleRotateStudioKey}
+        onOpenSignIn={() => {
+          setMcpDrawerOpen(false);
+          setCloudDrawerOpen(true);
+        }}
       />
 
       <BuildPackModal

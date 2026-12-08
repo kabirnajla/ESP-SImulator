@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import {
   closeBridgeSession,
   completeBridgeCommand,
   createBridgeSession,
   deleteMcpClientSession,
+  getOrCreateStudioKeyForUser,
   handleMcpJsonRpcWithContext,
   pollBridgeCommand,
+  resetBridgeStoreForTests,
+  rotateStudioKeyForUser,
+  setActiveBridgeForUser,
+  verifyPermanentStudioKey,
 } from './mcpBridgeStore';
+import { verifyFirebaseIdToken, type FirebaseJwk } from './firebaseAuthVerify';
 import {
   authenticateOAuthAccessToken,
   buildAuthorizationServerMetadata,
@@ -20,7 +26,43 @@ import {
   registerOAuthClient,
 } from './mcpOAuthStore';
 
-test('Gemini Web Streamable HTTP MCP handshake negotiates version, issues Mcp-Session-Id, and returns null for notifications', async () => {
+async function signTestFirebaseJwt(params: {
+  privateKey: webcrypto.CryptoKey;
+  kid: string;
+  aud: string;
+  iss: string;
+  sub: string;
+  exp: number;
+  iat: number;
+}): Promise<string> {
+  const headerB64 = Buffer.from(
+    JSON.stringify({ alg: 'RS256', kid: params.kid, typ: 'JWT' }),
+    'utf8',
+  ).toString('base64url');
+  const payloadB64 = Buffer.from(
+    JSON.stringify({
+      aud: params.aud,
+      iss: params.iss,
+      sub: params.sub,
+      exp: params.exp,
+      iat: params.iat,
+      auth_time: params.iat,
+      email: 'maker@example.com',
+      email_verified: true,
+    }),
+    'utf8',
+  ).toString('base64url');
+  const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+  const sigBuf = await webcrypto.subtle.sign(
+    { name: 'RSASSA-PKCS1-v1_5' },
+    params.privateKey,
+    signingInput,
+  );
+  const sigB64 = Buffer.from(sigBuf).toString('base64url');
+  return `${headerB64}.${payloadB64}.${sigB64}`;
+}
+
+test('Gemini Web Streamable HTTP MCP handshake negotiates version, exposes 2 gateway tools, and reads resources', async () => {
   const init = await handleMcpJsonRpcWithContext({
     jsonrpc: '2.0',
     id: 1,
@@ -52,15 +94,30 @@ test('Gemini Web Streamable HTTP MCP handshake negotiates version, issues Mcp-Se
   assert.equal(notif.response, null);
   assert.equal(notif.isNotification, true);
 
-  // Discovery endpoints work cleanly without Bearer header
+  // Discovery endpoints expose strictly 2 gateway tools (studio_inspect, studio_execute)
   const toolsList = await handleMcpJsonRpcWithContext(
     { jsonrpc: '2.0', id: 2, method: 'tools/list' },
     { mcpSessionId: init.mcpSessionId },
   );
   const tools = (toolsList.response?.result as { tools: Array<{ name: string }> }).tools;
-  assert.ok(tools.some((t) => t.name === 'attach_studio_session'));
-  assert.ok(tools.some((t) => t.name === 'upsert_components'));
-  assert.ok(tools.length >= 16);
+  assert.equal(tools.length, 2);
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['studio_execute', 'studio_inspect']);
+
+  // Catalog resource reads via unified studio_inspect
+  const catalogRead = await handleMcpJsonRpcWithContext(
+    {
+      jsonrpc: '2.0',
+      id: 20,
+      method: 'resources/read',
+      params: { uri: 'esp32studio://catalog/hardware' },
+    },
+    { mcpSessionId: init.mcpSessionId },
+  );
+  const contents = (
+    catalogRead.response?.result as { contents: Array<{ uri: string; text: string }> }
+  ).contents;
+  assert.equal(contents.length, 1);
+  assert.match(contents[0].text, /"items"/);
 
   const promptsList = await handleMcpJsonRpcWithContext(
     { jsonrpc: '2.0', id: 3, method: 'prompts/list' },
@@ -81,83 +138,141 @@ test('Gemini Web Streamable HTTP MCP handshake negotiates version, issues Mcp-Se
   assert.equal(deleteMcpClientSession(init.mcpSessionId), true);
 });
 
-test('attach_studio_session binds Mcp-Session-Id to live bridge and revokes when bridge closes', async () => {
-  const init = await handleMcpJsonRpcWithContext({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'initialize',
-    params: { protocolVersion: '2025-03-26' },
-  });
-  const mcpSessionId = init.mcpSessionId!;
+test('Permanent Studio Key authenticates statelessly, tracks active user tab, and immediately revokes old key on rotation', async () => {
+  resetBridgeStoreForTests();
+  const uid = 'firebase_user_abc_123';
 
-  // Invalid token must fail cleanly
-  const badAttach = await handleMcpJsonRpcWithContext(
-    {
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'tools/call',
-      params: { name: 'attach_studio_session', arguments: { sessionToken: 'mcp_wrong_token_0000' } },
-    },
-    { mcpSessionId },
-  );
-  assert.equal((badAttach.response?.result as { isError: boolean }).isError, true);
+  const issued1 = getOrCreateStudioKeyForUser(uid);
+  assert.ok(issued1.key.startsWith('esp32k_'));
+  assert.equal(issued1.keyEpoch, 1);
+  assert.deepEqual(verifyPermanentStudioKey(issued1.key), { uid, keyEpoch: 1 });
 
-  // Create real Studio bridge session and attach
-  const bridge = createBridgeSession('Smart Greenhouse');
-  const goodAttach = await handleMcpJsonRpcWithContext(
-    {
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/call',
-      params: {
-        name: 'attach_studio_session',
-        arguments: { sessionToken: bridge.sessionToken },
-      },
-    },
-    { mcpSessionId },
-  );
-  assert.equal((goodAttach.response?.result as { isError: boolean }).isError, false);
+  // Open Tab A for user
+  const tabA = createBridgeSession('Tab A', uid);
+  setActiveBridgeForUser(uid, tabA.sessionId);
 
-  // Subsequent live tool call WITHOUT Authorization header dispatches through bound Mcp-Session-Id
-  const pollPromise = pollBridgeCommand(bridge.sessionToken, 3000);
+  const pollPromise = pollBridgeCommand(tabA.sessionToken, 2000);
   const callPromise = handleMcpJsonRpcWithContext(
     {
       jsonrpc: '2.0',
-      id: 4,
+      id: 1,
       method: 'tools/call',
-      params: { name: 'get_workspace_state', arguments: {} },
+      params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
     },
-    { mcpSessionId },
+    { sessionToken: issued1.key },
   );
 
   const polled = await pollPromise;
   assert.ok(polled);
-  assert.equal(polled.toolName, 'get_workspace_state');
-  completeBridgeCommand(bridge.sessionToken, polled.commandId, {
+  assert.equal(polled.toolName, 'studio_inspect');
+  completeBridgeCommand(tabA.sessionToken, polled.commandId, {
     ok: true,
-    toolName: 'get_workspace_state',
+    toolName: 'studio_inspect',
     mutated: false,
-    summary: 'Snapshot returned',
-    data: { projectName: 'Smart Greenhouse' },
+    summary: 'Tab A inspected',
+    data: { workspace: { projectName: 'Tab A' } },
   });
 
   const callOut = await callPromise;
   assert.equal((callOut.response?.result as { isError: boolean }).isError, false);
 
-  // Closing the Studio bridge MUST immediately revoke the binding
-  closeBridgeSession(bridge.sessionToken);
+  // Rotate key -> old key is IMMEDIATELY invalid even while Tab A is open
+  const issued2 = rotateStudioKeyForUser(uid);
+  assert.equal(issued2.keyEpoch, 2);
+  assert.notEqual(issued2.key, issued1.key);
+  assert.equal(verifyPermanentStudioKey(issued1.key), null);
+  assert.deepEqual(verifyPermanentStudioKey(issued2.key), { uid, keyEpoch: 2 });
+
+  const oldKeyAttempt = await handleMcpJsonRpcWithContext(
+    {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
+    },
+    { sessionToken: issued1.key },
+  );
+  assert.equal((oldKeyAttempt.response?.result as { isError: boolean }).isError, true);
+
+  // Closing the active bridge causes clean disconnected-tab error for permanent key
+  closeBridgeSession(tabA.sessionToken);
   const afterClose = await handleMcpJsonRpcWithContext(
     {
       jsonrpc: '2.0',
-      id: 5,
+      id: 3,
       method: 'tools/call',
-      params: { name: 'get_workspace_state', arguments: {} },
+      params: { name: 'studio_inspect', arguments: { include: ['workspace'] } },
     },
-    { mcpSessionId },
+    { sessionToken: issued2.key },
   );
   assert.equal((afterClose.response?.result as { isError: boolean }).isError, true);
+});
 
-  deleteMcpClientSession(mcpSessionId);
+test('verifyFirebaseIdToken validates RS256 signature, issuer, audience, and expiration cleanly', async () => {
+  const keyPair = await webcrypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const pubJwk = (await webcrypto.subtle.exportKey('jwk', keyPair.publicKey)) as FirebaseJwk;
+  pubJwk.kid = 'test_kid_1';
+  pubJwk.alg = 'RS256';
+  pubJwk.use = 'sig';
+
+  const nowSec = 1_800_000_000;
+  const projectId = 'gen-lang-client-0188073913';
+  const jwksFetcher = async () => [pubJwk];
+
+  const validJwt = await signTestFirebaseJwt({
+    privateKey: keyPair.privateKey,
+    kid: 'test_kid_1',
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    sub: 'uid_verified_99',
+    exp: nowSec + 3600,
+    iat: nowSec - 60,
+  });
+
+  const verified = await verifyFirebaseIdToken(validJwt, { projectId, nowSec, jwksFetcher });
+  assert.deepEqual(verified, {
+    uid: 'uid_verified_99',
+    email: 'maker@example.com',
+    emailVerified: true,
+  });
+
+  // Expired token rejected
+  const expiredJwt = await signTestFirebaseJwt({
+    privateKey: keyPair.privateKey,
+    kid: 'test_kid_1',
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    sub: 'uid_verified_99',
+    exp: nowSec - 120,
+    iat: nowSec - 3600,
+  });
+  assert.equal(await verifyFirebaseIdToken(expiredJwt, { projectId, nowSec, jwksFetcher }), null);
+
+  // Wrong audience rejected
+  const wrongAudJwt = await signTestFirebaseJwt({
+    privateKey: keyPair.privateKey,
+    kid: 'test_kid_1',
+    aud: 'wrong-project',
+    iss: `https://securetoken.google.com/${projectId}`,
+    sub: 'uid_verified_99',
+    exp: nowSec + 3600,
+    iat: nowSec - 60,
+  });
+  assert.equal(await verifyFirebaseIdToken(wrongAudJwt, { projectId, nowSec, jwksFetcher }), null);
+
+  // Tampered payload rejected
+  const parts = validJwt.split('.');
+  const tamperedJwt = `${parts[0]}.${parts[1]}A.${parts[2]}`;
+  assert.equal(await verifyFirebaseIdToken(tamperedJwt, { projectId, nowSec, jwksFetcher }), null);
 });
 
 test('Gemini Web OAuth 2.1 enforces redirect allowlist, DCR, PKCE S256, single-use codes, and refresh rotation', async () => {

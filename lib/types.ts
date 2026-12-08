@@ -124,11 +124,97 @@ export type WireEndpointRef =
   | { kind: 'esp32'; pinLabel: string }
   | { kind: 'comp'; compId: string; pinKey: string };
 
+export type WireRouteMode =
+  | 'auto'
+  | 'direct'
+  | 'perimeter'
+  | 'low_profile'
+  | 'under_pcb'
+  | 'custom';
+
+export interface WireWaypoint {
+  xMm: number;
+  yMm: number;
+  zMm: number;
+  pinned?: boolean;
+}
+
+export interface WireRouteSpec {
+  mode: WireRouteMode;
+  waypoints?: WireWaypoint[];
+  bundleGroup?: string;
+  maxHeightMm?: number;
+}
+
+export interface WireClipAnchor {
+  id: string;
+  xMm: number;
+  yMm: number;
+  zMm: number;
+  rotationDeg: number;
+  widthMm?: number;
+}
+
+export interface WireCollisionIssue {
+  wireId: string;
+  wireLabel: string;
+  segmentIndex: number;
+  xMm: number;
+  yMm: number;
+  zMm: number;
+  blockingPart: 'lid' | 'lip' | 'screw_boss' | 'wall' | 'sloped_roof';
+  penetrationMm: number;
+  physicallyFixableByReroute: boolean;
+  causeEn: string;
+  causeTh: string;
+}
+
+export interface WireBendWarning {
+  wireId: string;
+  wireLabel: string;
+  minBendRadiusMm: number;
+  recommendedMinMm: number;
+  severity: 'warning' | 'error';
+  messageEn: string;
+  messageTh: string;
+}
+
+export interface WireOcclusionIssue {
+  wireId: string;
+  wireLabel: string;
+  occludedItemId: string;
+  occludedItemLabel: string;
+  occlusionType: 'display' | 'mcu' | 'sensor';
+}
+
+export interface WireClearanceReport {
+  wireCount: number;
+  peakWireYmm: number;
+  enclosureRoofClearanceMm: number;
+  fitsInsideEnclosure: boolean;
+  requiredInnerHeightForWiresMm: number;
+  recommendedInnerHeightMm: number;
+  collidingSegments: WireCollisionIssue[];
+  bendRadiusWarnings: WireBendWarning[];
+  occludedItems: WireOcclusionIssue[];
+  routeModeCounts: Record<WireRouteMode, number>;
+  perWireStats: Array<{
+    wireId: string;
+    label: string;
+    mode: WireRouteMode;
+    peakYmm: number;
+    minBendRadiusMm: number;
+    occludesDisplayOrMcu: boolean;
+    lengthMm: number;
+  }>;
+}
+
 export interface WireConnection {
   id: string;
   from: WireEndpointRef;
   to: WireEndpointRef;
   color?: string;
+  route?: WireRouteSpec;
 }
 
 export interface BoardPose {
@@ -425,6 +511,8 @@ export interface StarterPreset {
   boardPose: BoardPose;
   components: PlacedComponent[];
   extraWires?: WireConnection[];
+  wireRoutes?: Record<string, WireRouteSpec>;
+  wireClips?: WireClipAnchor[];
   enclosureOverrides?: Partial<EnclosureConfig>;
 }
 

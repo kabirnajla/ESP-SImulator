@@ -306,6 +306,77 @@ function closestDistToWirePolyline(
   return Math.sqrt(bestSq);
 }
 
+export interface WireRouteBuildOptions {
+  routeMode?: 'auto' | 'direct' | 'perimeter' | 'low_profile' | 'under_pcb' | 'custom';
+  customWaypoints?: Array<{ xMm: number; yMm: number; zMm: number; pinned?: boolean }>;
+  targetMaxY?: number;
+  minYFloorMm?: number;
+}
+
+export interface WirePolylineStats {
+  lengthMm: number;
+  peakYmm: number;
+  minBendRadiusMm: number;
+}
+
+/**
+ * Computes physical curve length, peak vertical Y elevation, and minimum discrete
+ * circumradius across interior segments (ignoring rigid DuPont plug housings).
+ */
+export function computeWirePolylineStats(
+  points: THREE.Vector3[],
+  curve?: THREE.CatmullRomCurve3,
+  startTailMm = 7.55,
+  endTailMm = 7.55,
+): WirePolylineStats {
+  if (points.length === 0) {
+    return { lengthMm: 0, peakYmm: 0, minBendRadiusMm: 999 };
+  }
+  let lengthMm = 0;
+  let peakYmm = -Infinity;
+  for (let i = 0; i < points.length; i++) {
+    if (points[i].y > peakYmm) peakYmm = points[i].y;
+    if (i > 0) lengthMm += points[i].distanceTo(points[i - 1]);
+  }
+  const bendPts = curve ? curve.getSpacedPoints(36) : points;
+  const pStart = bendPts[0];
+  const pEnd = bendPts[bendPts.length - 1];
+  const minIdx = curve ? 4 : 2;
+  const maxIdx = bendPts.length - (curve ? 5 : 3);
+  let minBendRadiusMm = 999;
+  const u = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  const chord = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+  for (let i = minIdx; i <= maxIdx; i++) {
+    const pt = bendPts[i];
+    if (curve) {
+      if (pt.distanceTo(pStart) < startTailMm + 2.4) continue;
+      if (pt.distanceTo(pEnd) < endTailMm + 2.4) continue;
+    }
+    u.subVectors(pt, bendPts[i - 1]);
+    v.subVectors(bendPts[i + 1], pt);
+    const lu = u.length();
+    const lv = v.length();
+    if (lu < 0.35 || lv < 0.35) continue;
+    chord.subVectors(bendPts[i + 1], bendPts[i - 1]);
+    const lc = chord.length();
+    cross.crossVectors(u, v);
+    const crossLen = cross.length();
+    if (crossLen < 1e-4) continue;
+    // Triangle circumradius R = (|u| * |v| * |u+v|) / (2 * |u x v|)
+    const R = (lu * lv * lc) / (2 * crossLen);
+    if (Number.isFinite(R) && R > 0.05 && R < minBendRadiusMm) {
+      minBendRadiusMm = R;
+    }
+  }
+  return {
+    lengthMm: Number(lengthMm.toFixed(2)),
+    peakYmm: Number((Number.isFinite(peakYmm) ? peakYmm : 0).toFixed(2)),
+    minBendRadiusMm: Number(minBendRadiusMm.toFixed(2)),
+  };
+}
+
 export function buildRoutedWireCurve(
   startWorld: THREE.Vector3,
   endWorld: THREE.Vector3,
@@ -317,21 +388,74 @@ export function buildRoutedWireCurve(
   endTailMm = DUPONT_PLUG_H + 1.05,
   existingWires?: WirePolylineSample[],
   wireLayerIndex = 0,
+  routeOptions?: WireRouteBuildOptions,
 ): WireCurveWithHandles {
   const nStart = (startNormal ?? _wireUpAxis).clone().normalize();
   const nEnd = (endNormal ?? _wireUpAxis).clone().normalize();
+  const routeMode = routeOptions?.routeMode ?? 'auto';
+  const minYFloor =
+    routeOptions?.minYFloorMm ??
+    (routeMode === 'under_pcb' ? -20 : routeMode === 'custom' ? 1.0 : 1.4);
 
   const p0 = startWorld.clone().addScaledVector(nStart, startTailMm);
   const p3 = endWorld.clone().addScaledVector(nEnd, endTailMm);
   const dist = p0.distanceTo(p3);
-  const ext = Math.min(13.0, Math.max(5.5, dist * 0.17));
+  const extBase =
+    routeMode === 'low_profile'
+      ? Math.min(7.2, Math.max(3.6, dist * 0.12))
+      : routeMode === 'perimeter' || routeMode === 'under_pcb'
+        ? Math.min(8.5, Math.max(4.0, dist * 0.13))
+        : Math.min(13.0, Math.max(5.5, dist * 0.17));
 
-  const p1 = p0.clone().addScaledVector(nStart, ext);
-  const p2 = p3.clone().addScaledVector(nEnd, ext);
-  if (p1.y < -1.5) p1.y = -1.5;
-  if (p2.y < -1.5) p2.y = -1.5;
+  const p1 = p0.clone().addScaledVector(nStart, extBase);
+  const p2 = p3.clone().addScaledVector(nEnd, extBase);
+  if (p1.y < minYFloor - 2.5) p1.y = minYFloor - 2.5;
+  if (p2.y < minYFloor - 2.5) p2.y = minYFloor - 2.5;
 
   const baseCurve = new THREE.CubicBezierCurve3(p0, p1, p2, p3);
+
+  const hasCustomWaypoints =
+    Array.isArray(routeOptions?.customWaypoints) && routeOptions.customWaypoints.length > 0;
+
+  // Explicit user-sculpted or organizer-computed spline waypoints: strictly preserve collinear stems!
+  if (hasCustomWaypoints) {
+    const rawUserPts = routeOptions!.customWaypoints!.map(
+      (wp) =>
+        new THREE.Vector3(
+          Number.isFinite(wp.xMm) ? wp.xMm : 0,
+          Math.max(minYFloor, Number.isFinite(wp.yMm) ? wp.yMm : 3.0),
+          Number.isFinite(wp.zMm) ? wp.zMm : 0,
+        ),
+    );
+    const stemDistA = Math.min(2.6, Math.max(1.1, dist * 0.07));
+    const stemDistB = Math.min(5.2, Math.max(2.3, dist * 0.14));
+    const p0StemA = p0.clone().addScaledVector(nStart, stemDistA);
+    const p0StemB = p0.clone().addScaledVector(nStart, stemDistB);
+    const p3StemB = p3.clone().addScaledVector(nEnd, stemDistB);
+    const p3StemA = p3.clone().addScaledVector(nEnd, stemDistA);
+
+    const rawPts = [p0, p0StemA, p0StemB, ...rawUserPts, p3StemB, p3StemA, p3];
+    const deduped: THREE.Vector3[] = [];
+    for (const pt of rawPts) {
+      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !Number.isFinite(pt.z)) continue;
+      if (deduped.length === 0 || pt.distanceToSquared(deduped[deduped.length - 1]) > 0.04) {
+        deduped.push(pt);
+      }
+    }
+    if (deduped.length >= 4) {
+      const c = new THREE.CatmullRomCurve3(
+        deduped,
+        false,
+        'centripetal',
+        0.4,
+      ) as WireCurveWithHandles;
+      c.v0 = p0;
+      c.v1 = p1;
+      c.v2 = p2;
+      c.v3 = p3;
+      return c;
+    }
+  }
 
   // Spatial AABB pre-filtering: ignore distant boards & unrelated wires across large 20-30 component layouts
   const spanPad = Math.max(24, dist * 0.45);
@@ -343,7 +467,7 @@ export function buildRoutedWireCurve(
   const segMaxZ = Math.max(p0.z, p3.z, p1.z, p2.z) + spanPad;
 
   const nearbyObstacles: WireObstacleBox[] = [];
-  if (obstacles && obstacles.length > 0) {
+  if (routeMode !== 'direct' && obstacles && obstacles.length > 0) {
     for (let i = 0; i < obstacles.length; i++) {
       const ob = obstacles[i];
       if (
@@ -358,7 +482,7 @@ export function buildRoutedWireCurve(
   }
 
   const nearbyWires: WirePolylineSample[] = [];
-  if (!fastPreview && existingWires && existingWires.length > 0) {
+  if (!fastPreview && routeMode !== 'direct' && existingWires && existingWires.length > 0) {
     for (let i = 0; i < existingWires.length; i++) {
       const ow = existingWires[i];
       if (
@@ -374,13 +498,12 @@ export function buildRoutedWireCurve(
 
   const hasObstacles = nearbyObstacles.length > 0;
   const hasOtherWires = nearbyWires.length > 0;
-  // Keep base waypoints along Bezier span; only short spans (< 7mm) can return raw baseCurve cleanly
-  if (dist < 7.0 && !hasObstacles && !hasOtherWires) {
+  if (routeMode === 'direct' || (dist < 7.0 && !hasObstacles && !hasOtherWires)) {
     return baseCurve;
   }
 
   const padXZ = 2.0;
-  const padTopY = 2.4;
+  const padTopY = routeMode === 'low_profile' ? 1.5 : 2.4;
   const pointHitsBox = (pt: THREE.Vector3, ob: WireObstacleBox, extraMargin = 0) =>
     pt.x >= ob.minX - (padXZ + extraMargin) &&
     pt.x <= ob.maxX + (padXZ + extraMargin) &&
@@ -390,17 +513,22 @@ export function buildRoutedWireCurve(
     pt.y <= ob.maxY + (padTopY + extraMargin);
 
   const pushPointOutOfBox = (pt: THREE.Vector3, ob: WireObstacleBox, liftBonus = 0) => {
-    const upTargetY = ob.maxY + 4.4 + liftBonus;
+    const upClear = routeMode === 'low_profile' ? 2.4 : 4.4;
+    const upTargetY = ob.maxY + upClear + liftBonus;
     const upCost = Math.max(0, upTargetY - pt.y);
-    const sidePad = 4.6 + liftBonus * 0.5;
+    const sidePad = (routeMode === 'low_profile' ? 3.8 : 4.6) + liftBonus * 0.5;
     const dxMin = Math.abs(pt.x - (ob.minX - sidePad));
     const dxMax = Math.abs(ob.maxX + sidePad - pt.x);
     const dzMin = Math.abs(pt.z - (ob.minZ - sidePad));
     const dzMax = Math.abs(ob.maxZ + sidePad - pt.z);
     const minSide = Math.min(dxMin, dxMax, dzMin, dzMax);
 
-    const preferSideAroundTallBox = ob.maxY >= 28 && pt.y < ob.maxY * 0.78 && minSide <= upCost * 1.4;
-    if (!preferSideAroundTallBox && (ob.maxY <= 44 || upCost <= minSide * 1.45)) {
+    const preferSideAroundBox =
+      routeMode === 'low_profile'
+        ? minSide <= upCost * 2.1 || (typeof routeOptions?.targetMaxY === 'number' && upTargetY > routeOptions.targetMaxY)
+        : ob.maxY >= 28 && pt.y < ob.maxY * 0.78 && minSide <= upCost * 1.4;
+
+    if (!preferSideAroundBox && (ob.maxY <= 44 || upCost <= minSide * 1.45)) {
       pt.y = Math.max(pt.y, upTargetY);
     } else if (minSide === dxMin) {
       pt.x = ob.minX - sidePad;
@@ -422,7 +550,15 @@ export function buildRoutedWireCurve(
   const sampleCount = fastPreview ? 10 : 24;
   const interior: THREE.Vector3[] = [];
   for (let i = 1; i < sampleCount; i++) {
-    interior.push(baseCurve.getPoint(i / sampleCount));
+    const pt = baseCurve.getPoint(i / sampleCount);
+    if (routeMode === 'low_profile' && typeof routeOptions?.targetMaxY === 'number') {
+      const spanFrac = i / sampleCount;
+      // Tuck mid-span cleanly while preserving smooth plug exit tangents
+      if (spanFrac > 0.2 && spanFrac < 0.8) {
+        pt.y = Math.min(pt.y, Math.max(minYFloor + 1.2, routeOptions.targetMaxY));
+      }
+    }
+    interior.push(pt);
   }
 
   let anyHit = false;
@@ -534,7 +670,7 @@ export function buildRoutedWireCurve(
           p0StemB
             .clone()
             .lerp(p3StemB, 0.5)
-            .add(new THREE.Vector3(0, 4.5, 0)),
+            .add(new THREE.Vector3(0, routeMode === 'low_profile' ? 2.0 : 4.5, 0)),
         ];
 
   // Smooth elevated waypoints upward without sharp dips

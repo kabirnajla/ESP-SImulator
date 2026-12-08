@@ -2,19 +2,23 @@ import {
   authenticateBridgeToken,
   closeBridgeSession,
   completeBridgeCommand,
-  createBridgeSession,
   deleteMcpClientSession,
   getActiveBridgeCount,
   getCapturedViewportPng,
+  getOrCreateStudioKeyForUser,
   handleMcpJsonRpcWithContext,
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_INFO,
   pollBridgeCommand,
+  registerActiveTabBridgeSession,
+  rotateStudioKeyForUser,
   SUPPORTED_MCP_PROTOCOL_VERSIONS,
   touchBridgeSession,
+  verifyPermanentStudioKey,
   type JsonRpcRequest,
   type JsonRpcResponse,
 } from './mcpBridgeStore';
+import { verifyFirebaseIdToken } from './firebaseAuthVerify';
 import {
   authenticateOAuthAccessToken,
   buildAuthorizationServerMetadata,
@@ -94,6 +98,7 @@ function jsonResponse(
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
       ...(init.headers ?? {}),
     },
@@ -106,22 +111,30 @@ function redirectResponse(location: string, status = 302): Response {
     headers: {
       Location: location,
       'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
     },
   });
-}
-
-function extractBearerToken(request: Request): string | null {
-  const auth = request.headers.get('authorization');
-  if (auth && /^Bearer\s+/i.test(auth)) {
-    return auth.replace(/^Bearer\s+/i, '').trim() || null;
-  }
-  return request.headers.get('x-mcp-session-token')?.trim() || null;
 }
 
 function extractAuthorizationBearerOnly(request: Request): string | null {
   const auth = request.headers.get('authorization');
   if (auth && /^Bearer\s+/i.test(auth)) {
     return auth.replace(/^Bearer\s+/i, '').trim() || null;
+  }
+  return null;
+}
+
+function extractMcpAuthCredential(request: Request): string | null {
+  const bearer = extractAuthorizationBearerOnly(request);
+  if (bearer) return bearer;
+  const headerToken = request.headers.get('x-mcp-session-token')?.trim();
+  if (headerToken) return headerToken;
+  try {
+    const url = new URL(request.url);
+    const keyParam = url.searchParams.get('key')?.trim() || url.searchParams.get('token')?.trim();
+    if (keyParam) return keyParam;
+  } catch {
+    // ignore invalid request URL
   }
   return null;
 }
@@ -154,6 +167,7 @@ function buildMcpHeaders(options?: {
 }): Record<string, string> {
   const headers: Record<string, string> = {
     'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
     'MCP-Protocol-Version': options?.protocolVersion || MCP_PROTOCOL_VERSION,
   };
@@ -253,16 +267,13 @@ async function handleCoreMcpRequest(request: Request): Promise<Response> {
         supportedProtocolVersions: SUPPORTED_MCP_PROTOCOL_VERSIONS,
         serverInfo: MCP_SERVER_INFO,
         transport: 'streamable-http',
-        toolCount: MCP_TOOL_DEFINITIONS.length + 1,
+        toolCount: MCP_TOOL_DEFINITIONS.length,
         activeBridgeSessions: getActiveBridgeCount(),
-        tools: [
-          { name: 'attach_studio_session', category: 'session', mutatesWorkspace: false },
-          ...MCP_TOOL_DEFINITIONS.map((t) => ({
-            name: t.name,
-            category: t.category,
-            mutatesWorkspace: t.mutatesWorkspace,
-          })),
-        ],
+        tools: MCP_TOOL_DEFINITIONS.map((t) => ({
+          name: t.name,
+          category: t.category,
+          mutatesWorkspace: t.mutatesWorkspace,
+        })),
       },
       { headers: buildMcpHeaders({ mcpSessionId }) },
     );
@@ -313,7 +324,7 @@ async function handleCoreMcpRequest(request: Request): Promise<Response> {
       );
     }
 
-    const token = extractBearerToken(request);
+    const token = extractMcpAuthCredential(request);
     const incomingMcpSessionId = request.headers.get('mcp-session-id')?.trim() || null;
     const publicOrigin = getPublicOriginFromRequest(request);
 
@@ -421,9 +432,12 @@ async function handleGeminiMcpRequest(request: Request): Promise<Response> {
   if (request.method.toUpperCase() === 'OPTIONS') {
     return handleCoreMcpRequest(request);
   }
-  const token = extractBearerToken(request);
+  const token = extractMcpAuthCredential(request);
   const authorized = Boolean(
-    token && (authenticateOAuthAccessToken(token) || authenticateBridgeToken(token)),
+    token &&
+      (authenticateOAuthAccessToken(token) ||
+        authenticateBridgeToken(token) ||
+        verifyPermanentStudioKey(token)),
   );
   if (!authorized) {
     const origin = getPublicOriginFromRequest(request);
@@ -431,7 +445,8 @@ async function handleGeminiMcpRequest(request: Request): Promise<Response> {
     return jsonResponse(
       {
         error: 'unauthorized',
-        error_description: 'OAuth 2.1 Bearer token required for Gemini Web MCP endpoint',
+        error_description:
+          'OAuth 2.1 Bearer token or Permanent Studio Key (?key=esp32k_... / Bearer) required for Gemini Web MCP endpoint',
       },
       {
         status: 401,
@@ -443,6 +458,55 @@ async function handleGeminiMcpRequest(request: Request): Promise<Response> {
     );
   }
   return handleCoreMcpRequest(request);
+}
+
+async function handleStudioKeyRequest(request: Request): Promise<Response> {
+  const method = request.method.toUpperCase();
+  if (method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: { Allow: 'GET, POST, OPTIONS', 'Cache-Control': 'no-store' },
+    });
+  }
+  if (method !== 'GET' && method !== 'POST') {
+    return jsonResponse({ ok: false, error: 'Method not allowed' }, { status: 405 });
+  }
+  if (method === 'POST' && !isSameOriginMutation(request)) {
+    return jsonResponse({ ok: false, error: 'Cross-origin studio-key mutation blocked' }, { status: 403 });
+  }
+
+  const bearer = extractAuthorizationBearerOnly(request);
+  const verified = await verifyFirebaseIdToken(bearer);
+  if (!verified) {
+    return jsonResponse(
+      { ok: false, error: 'Valid Firebase ID token in Authorization Bearer header is required' },
+      { status: 401 },
+    );
+  }
+
+  if (method === 'GET') {
+    const issued = getOrCreateStudioKeyForUser(verified.uid);
+    return jsonResponse({
+      ok: true,
+      uid: verified.uid,
+      email: verified.email,
+      ...issued,
+    });
+  }
+
+  const body = (await request.json().catch(() => ({}))) as { action?: unknown } | null;
+  const action = body?.action === 'rotate' ? 'rotate' : 'get';
+  const issued =
+    action === 'rotate'
+      ? rotateStudioKeyForUser(verified.uid)
+      : getOrCreateStudioKeyForUser(verified.uid);
+  return jsonResponse({
+    ok: true,
+    rotated: action === 'rotate',
+    uid: verified.uid,
+    email: verified.email,
+    ...issued,
+  });
 }
 
 async function handleBridgeRequest(request: Request): Promise<Response> {
@@ -472,6 +536,7 @@ async function handleBridgeRequest(request: Request): Promise<Response> {
           active: true,
           sessionId: sess.sessionId,
           sessionToken: token,
+          ownerUid: sess.ownerUid,
           createdAt: sess.createdAt,
         },
         { headers: { 'Set-Cookie': buildBridgeSetCookie(token, origin) } },
@@ -498,6 +563,7 @@ async function handleBridgeRequest(request: Request): Promise<Response> {
       action?: unknown;
       projectName?: unknown;
       forceNew?: unknown;
+      firebaseIdToken?: unknown;
       commandId?: unknown;
       result?: unknown;
     } | null;
@@ -508,29 +574,28 @@ async function handleBridgeRequest(request: Request): Promise<Response> {
 
     if (body.action === 'start') {
       const existingCookieToken = extractBridgeCookie(request);
-      if (body.forceNew !== true && existingCookieToken) {
-        const existingSess = authenticateBridgeToken(existingCookieToken);
-        if (existingSess) {
-          touchBridgeSession(existingSess);
-          return jsonResponse(
-            {
-              ok: true,
-              resumed: true,
-              sessionId: existingSess.sessionId,
-              sessionToken: existingCookieToken,
-              createdAt: existingSess.createdAt,
-            },
-            { headers: { 'Set-Cookie': buildBridgeSetCookie(existingCookieToken, origin) } },
-          );
-        }
-      }
+      const bearerHeader = extractAuthorizationBearerOnly(request);
+      const candidateIdToken =
+        typeof body.firebaseIdToken === 'string' && body.firebaseIdToken.trim()
+          ? body.firebaseIdToken.trim()
+          : bearerHeader && !bearerHeader.startsWith('mcp_') && !bearerHeader.startsWith('esp32k_')
+            ? bearerHeader
+            : null;
 
+      const verifiedUser = candidateIdToken ? await verifyFirebaseIdToken(candidateIdToken) : null;
       const projectName =
         typeof body.projectName === 'string' ? body.projectName.slice(0, 120) : 'ESP32 Studio';
-      const created = createBridgeSession(projectName);
+
+      const registered = registerActiveTabBridgeSession({
+        existingCookieToken,
+        ownerUid: verifiedUser?.uid ?? null,
+        projectName,
+        forceNew: body.forceNew === true,
+      });
+
       return jsonResponse(
-        { ok: true, resumed: false, ...created },
-        { headers: { 'Set-Cookie': buildBridgeSetCookie(created.sessionToken, origin) } },
+        { ok: true, ...registered },
+        { headers: { 'Set-Cookie': buildBridgeSetCookie(registered.sessionToken, origin) } },
       );
     }
 
@@ -721,6 +786,7 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
       code_challenge_method?: unknown;
       resource?: unknown;
       bridge_token?: unknown;
+      firebase_id_token?: unknown;
     } | null;
 
     if (!body || typeof body !== 'object') {
@@ -736,6 +802,8 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
       typeof body.code_challenge_method === 'string' ? body.code_challenge_method.trim() : '';
     const resource = typeof body.resource === 'string' ? body.resource.trim() : undefined;
     const bridgeToken = typeof body.bridge_token === 'string' ? body.bridge_token.trim() : '';
+    const firebaseIdToken =
+      typeof body.firebase_id_token === 'string' ? body.firebase_id_token.trim() : '';
 
     const client = getOAuthClient(clientId);
     if (!client || !client.redirectUris.includes(redirectUri) || !isAllowedOAuthRedirectUri(redirectUri, origin)) {
@@ -754,6 +822,9 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
       return jsonResponse({ ok: true, redirectTo: denyUrl.toString() });
     }
 
+    const verifiedUser = firebaseIdToken ? await verifyFirebaseIdToken(firebaseIdToken) : null;
+    const ownerUid = verifiedUser?.uid ?? null;
+
     let bridgeSessionId: string | null = null;
     let mintedBridgeCookie: string | null = null;
 
@@ -771,19 +842,13 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
       }
       bridgeSessionId = matched.sessionId;
     } else {
-      // Auto-bind to this browser's existing MCP Bridge cookie, or pre-create one
-      // so the Studio tab immediately receives Gemini commands with zero manual token pasting.
-      const cookieToken = extractBridgeCookie(request);
-      const matchedCookie = authenticateBridgeToken(cookieToken);
-      if (matchedCookie && cookieToken) {
-        touchBridgeSession(matchedCookie);
-        bridgeSessionId = matchedCookie.sessionId;
-        mintedBridgeCookie = buildBridgeSetCookie(cookieToken, origin);
-      } else {
-        const autoCreated = createBridgeSession('ESP32 Studio');
-        bridgeSessionId = autoCreated.sessionId;
-        mintedBridgeCookie = buildBridgeSetCookie(autoCreated.sessionToken, origin);
-      }
+      const registered = registerActiveTabBridgeSession({
+        existingCookieToken: extractBridgeCookie(request),
+        ownerUid,
+        projectName: 'ESP32 Studio',
+      });
+      bridgeSessionId = registered.sessionId;
+      mintedBridgeCookie = buildBridgeSetCookie(registered.sessionToken, origin);
     }
 
     const issued = issueAuthorizationCode({
@@ -794,6 +859,7 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
       scope,
       resource,
       bridgeSessionId,
+      ownerUid,
       serverOrigin: origin,
     });
 
@@ -806,7 +872,12 @@ async function handleOAuthAuthorizeRequest(request: Request): Promise<Response> 
     if (state) callbackUrl.searchParams.set('state', state);
     callbackUrl.searchParams.set('iss', origin);
     return jsonResponse(
-      { ok: true, redirectTo: callbackUrl.toString(), autoBound: Boolean(bridgeSessionId) },
+      {
+        ok: true,
+        redirectTo: callbackUrl.toString(),
+        autoBound: Boolean(bridgeSessionId),
+        ownerUid,
+      },
       mintedBridgeCookie ? { headers: { 'Set-Cookie': mintedBridgeCookie } } : {},
     );
   }
@@ -895,9 +966,11 @@ export function isMcpWorkerRoute(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '') || '/';
   return (
     clean === '/api/health' ||
+    clean === '/mcp' ||
     clean === '/api/mcp' ||
     clean === '/api/mcp/gemini' ||
     clean === '/api/mcp/bridge' ||
+    clean === '/api/mcp/studio-key' ||
     clean.startsWith('/api/mcp/captures/') ||
     clean === '/api/mcp/oauth/register' ||
     clean === '/api/mcp/oauth/authorize' ||
@@ -911,8 +984,8 @@ export function isMcpWorkerRoute(pathname: string): boolean {
 
 /**
  * Framework-agnostic Web Standard router handling all MCP Streamable HTTP,
- * OAuth 2.1 + PKCE + DCR, RFC 9728 discovery, Live Browser Bridge, and hosted 3D captures.
- * Returns null if the pathname should fall through to Static Assets.
+ * Permanent Studio Key issuance, OAuth 2.1 + PKCE + DCR, RFC 9728 discovery,
+ * Live Browser Bridge, and hosted 3D captures.
  */
 export async function handleMcpWorkerRequest(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
@@ -926,6 +999,7 @@ export async function handleMcpWorkerRequest(request: Request): Promise<Response
       runtime: 'cloudflare-workers-do',
       mcp: true,
       protocolVersion: MCP_PROTOCOL_VERSION,
+      toolCount: MCP_TOOL_DEFINITIONS.length,
       activeBridgeSessions: getActiveBridgeCount(),
     });
   }
@@ -993,11 +1067,15 @@ export async function handleMcpWorkerRequest(request: Request): Promise<Response
     return handleOAuthTokenRequest(request);
   }
 
+  if (pathname === '/api/mcp/studio-key') {
+    return handleStudioKeyRequest(request);
+  }
+
   if (pathname === '/api/mcp/gemini') {
     return handleGeminiMcpRequest(request);
   }
 
-  if (pathname === '/api/mcp') {
+  if (pathname === '/api/mcp' || pathname === '/mcp') {
     return handleCoreMcpRequest(request);
   }
 

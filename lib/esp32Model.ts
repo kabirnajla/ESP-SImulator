@@ -24,7 +24,7 @@ import {
   markSharedAsset,
 } from './modelAssetCache';
 import { get3DRotatedBoxMetrics, getEffectiveRotXDeg, getEffectiveRotZDeg } from './layoutPhysics';
-import { BoardPose, OledCommand, PlacedComponent, WireEndpointRef } from './types';
+import { BoardPose, OledCommand, PlacedComponent, WireClipAnchor, WireEndpointRef } from './types';
 import {
   DUPONT_PLUG_H,
   SPLITTER_PORT_SPACING,
@@ -41,6 +41,7 @@ import {
   type WireEndPinKind,
   type WireObstacleBox,
   type WirePolylineSample,
+  type WireRouteBuildOptions,
 } from './wireRouting';
 
 export {
@@ -60,6 +61,7 @@ export {
   type WireEndPinKind,
   type WireObstacleBox,
   type WirePolylineSample,
+  type WireRouteBuildOptions,
 };
 
 // ---------------------------------------------------------------------------
@@ -5180,6 +5182,7 @@ export interface JumperWireHandle {
   setHighlighted: (active: boolean) => void;
   setSignalLevel: (level: number) => void;
   setOpacity?: (opacity: number) => void;
+  setHazardState?: (hazard: 'none' | 'bend' | 'collision') => void;
   updateEndpoints: (
     startWorld: THREE.Vector3,
     endWorld: THREE.Vector3,
@@ -5189,6 +5192,7 @@ export interface JumperWireHandle {
     fastPreview?: boolean,
     existingWires?: WirePolylineSample[],
     wireLayerIndex?: number,
+    routeOptions?: WireRouteBuildOptions,
   ) => void;
   dispose: () => void;
 }
@@ -5445,6 +5449,7 @@ export function buildJumperWireMesh(
     fastPreview?: boolean;
     existingWires?: WirePolylineSample[];
     wireLayerIndex?: number;
+    routeOptions?: WireRouteBuildOptions;
   },
 ): JumperWireHandle {
   const wireGroup = new THREE.Group();
@@ -5471,6 +5476,7 @@ export function buildJumperWireMesh(
     endTailMm,
     options?.existingWires,
     options?.wireLayerIndex ?? 0,
+    options?.routeOptions,
   );
   let curvePolyline = sampleWireCurvePolyline(curve, 28);
 
@@ -5609,6 +5615,7 @@ export function buildJumperWireMesh(
   let highlighted = false;
   let signalLevel = 0;
   let baseOpacity = 1;
+  let hazardState: 'none' | 'bend' | 'collision' = 'none';
   const syncEmissive = () => {
     const nextOp = highlighted ? 1 : baseOpacity;
     const shouldBeTransparent = nextOp < 0.99;
@@ -5620,6 +5627,12 @@ export function buildJumperWireMesh(
     if (highlighted) {
       wireMat.emissive.set('#EA580C');
       wireMat.emissiveIntensity = 0.88;
+    } else if (hazardState === 'collision') {
+      wireMat.emissive.set('#EF4444');
+      wireMat.emissiveIntensity = 0.72;
+    } else if (hazardState === 'bend') {
+      wireMat.emissive.set('#F59E0B');
+      wireMat.emissiveIntensity = 0.48;
     } else if (signalLevel > 0.02) {
       wireMat.emissive.set('#10B981');
       wireMat.emissiveIntensity = 0.42 + Math.min(1, signalLevel) * 0.78;
@@ -5652,6 +5665,11 @@ export function buildJumperWireMesh(
       baseOpacity = clamped;
       syncEmissive();
     },
+    setHazardState: (hazard: 'none' | 'bend' | 'collision') => {
+      if (hazardState === hazard) return;
+      hazardState = hazard;
+      syncEmissive();
+    },
     updateEndpoints: (
       nextStart: THREE.Vector3,
       nextEnd: THREE.Vector3,
@@ -5661,6 +5679,7 @@ export function buildJumperWireMesh(
       fastPreview = true,
       existingWires?: WirePolylineSample[],
       wireLayerIndex = 0,
+      routeOptions?: WireRouteBuildOptions,
     ) => {
       const ns = (nextStartNormal ?? upVec).clone().normalize();
       const ne = (nextEndNormal ?? upVec).clone().normalize();
@@ -5683,6 +5702,7 @@ export function buildJumperWireMesh(
         endTailMm,
         existingWires,
         wireLayerIndex,
+        routeOptions,
       );
       handle.curvePolyline = sampleWireCurvePolyline(nextCurve, 28);
       const nextTubeGeo = new THREE.TubeGeometry(
@@ -5710,6 +5730,88 @@ export function buildJumperWireMesh(
     },
   };
   return handle;
+}
+
+export function buildWireClipMesh(clip: WireClipAnchor): {
+  mesh: THREE.Group;
+  dispose: () => void;
+} {
+  const assets = getSharedPlugAssets();
+  const group = new THREE.Group();
+  group.position.set(clip.xMm, Math.max(0, clip.yMm || 0), clip.zMm);
+  group.rotation.y = (clip.rotationDeg * Math.PI) / 180;
+
+  const channelW = Math.max(4.8, clip.widthMm ?? 9);
+  const clipLen = 6.8;
+  const wallH = 4.5;
+
+  const baseGeo = new THREE.BoxGeometry(channelW + 3.4, 0.9, clipLen);
+  const wallGeo = new THREE.BoxGeometry(1.3, wallH, clipLen);
+  const lipGeo = new THREE.BoxGeometry(1.1, 0.85, clipLen);
+  const tabGeo = new THREE.BoxGeometry(channelW * 0.52, 0.35, 1.6);
+  const pickGeo = new THREE.BoxGeometry(channelW + 5.0, wallH + 3.0, clipLen + 2.4);
+
+  const nylonMat = new THREE.MeshStandardMaterial({
+    color: '#334155',
+    roughness: 0.56,
+    metalness: 0.08,
+  });
+  const padMat = new THREE.MeshStandardMaterial({
+    color: '#94A3B8',
+    roughness: 0.78,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: '#EA580C',
+    roughness: 0.42,
+  });
+
+  const base = new THREE.Mesh(baseGeo, nylonMat);
+  base.position.y = 0.45;
+  base.castShadow = true;
+  base.receiveShadow = true;
+
+  const adhesive = new THREE.Mesh(baseGeo, padMat);
+  adhesive.scale.set(0.94, 0.28, 0.94);
+  adhesive.position.y = 0.14;
+
+  const leftWall = new THREE.Mesh(wallGeo, nylonMat);
+  leftWall.position.set(-(channelW / 2 + 0.65), wallH / 2 + 0.4, 0);
+  leftWall.castShadow = true;
+
+  const rightWall = new THREE.Mesh(wallGeo, nylonMat);
+  rightWall.position.set(channelW / 2 + 0.65, wallH / 2 + 0.4, 0);
+  rightWall.castShadow = true;
+
+  const leftLip = new THREE.Mesh(lipGeo, nylonMat);
+  leftLip.position.set(-(channelW / 2 - 0.15), wallH + 0.1, 0);
+
+  const rightLip = new THREE.Mesh(lipGeo, nylonMat);
+  rightLip.position.set(channelW / 2 - 0.15, wallH + 0.1, 0);
+
+  const indicator = new THREE.Mesh(tabGeo, accentMat);
+  indicator.position.set(0, 0.98, 0);
+
+  const pick = new THREE.Mesh(pickGeo, assets.pickMat);
+  pick.position.y = wallH * 0.55;
+
+  for (const m of [base, adhesive, leftWall, rightWall, leftLip, rightLip, indicator, pick]) {
+    m.userData.wireClipId = clip.id;
+    group.add(m);
+  }
+
+  return {
+    mesh: group,
+    dispose: () => {
+      baseGeo.dispose();
+      wallGeo.dispose();
+      lipGeo.dispose();
+      tabGeo.dispose();
+      pickGeo.dispose();
+      nylonMat.dispose();
+      padMat.dispose();
+      accentMat.dispose();
+    },
+  };
 }
 
 export function getEsp32PinWorldLocalPos(

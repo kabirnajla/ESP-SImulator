@@ -227,3 +227,183 @@ test('Micro:bit v2 small edge connector pins all sit along bottom edge without r
     }
   }
 });
+
+import {
+  evaluateWireEnclosureFit,
+  makePinMapWireId,
+  organizeCircuitWires,
+  resolveCircuitWirePaths,
+} from './wireOrganizer';
+import { computeAutoFitEnclosurePatch, DEFAULT_ENCLOSURE_CONFIG } from './enclosureBuilder';
+import type { PlacedComponent } from './types';
+
+test('organizeCircuitWires perimeter_bus routes cleanly with collinear plug stems and honors under-PCB < 4mm physical limit', () => {
+  const components: PlacedComponent[] = [
+    {
+      id: 'oled-1',
+      type: 'oled',
+      label: 'OLED',
+      xMm: -52,
+      zMm: 0,
+      rotationDeg: 0,
+      pinMap: { vcc: '3V3', gnd: 'GND1', sda: 'D21', scl: 'D22' },
+    },
+    {
+      id: 'dht-1',
+      type: 'dht22',
+      label: 'DHT22',
+      xMm: 52,
+      zMm: 0,
+      rotationDeg: 0,
+      pinMap: { vcc: '3V3', data: 'D4', gnd: 'GND2' },
+    },
+  ];
+  const boardPose = { xMm: 0, zMm: 0, rotationDeg: 0 };
+  const tightEnc = {
+    ...DEFAULT_ENCLOSURE_CONFIG,
+    innerWidthMm: 165,
+    innerLengthMm: 110,
+    innerHeightMm: 30,
+    includePcbStandoffs: true,
+    standoffHeightMm: 2.5,
+  };
+
+  // 1. Under-PCB with 2.5mm standoff must honestly refuse under_pcb and fall back to perimeter
+  const underTight = organizeCircuitWires({
+    strategy: 'under_pcb',
+    boardPose,
+    boardPresent: true,
+    components,
+    extraWires: [],
+    enclosureConfig: tightEnc,
+  });
+  assert.ok(underTight.physicallySkipped.length > 0);
+  const firstId = makePinMapWireId('dht-1', 'data');
+  assert.equal(underTight.wireRoutes[firstId]?.mode, 'perimeter');
+
+  // 2. Under-PCB with 6.5mm standoff succeeds without skipping
+  const roomyStandoffEnc = { ...tightEnc, standoffHeightMm: 6.5 };
+  const underRoomy = organizeCircuitWires({
+    strategy: 'under_pcb',
+    boardPose,
+    boardPresent: true,
+    components,
+    extraWires: [],
+    enclosureConfig: roomyStandoffEnc,
+  });
+  assert.equal(underRoomy.physicallySkipped.length, 0);
+  assert.equal(underRoomy.wireRoutes[firstId]?.mode, 'under_pcb');
+
+  // 3. Perimeter bus + clips produces clip_auto_n/s and preserves collinear plug start/end tangents
+  const perim = organizeCircuitWires({
+    strategy: 'perimeter_bus',
+    addClips: true,
+    boardPose,
+    boardPresent: true,
+    components,
+    extraWires: [],
+    enclosureConfig: { ...tightEnc, innerHeightMm: 38 },
+  });
+  assert.ok(perim.wireClips.length >= 1);
+  const resolvedPerim = resolveCircuitWirePaths({
+    boardPose,
+    boardPresent: true,
+    components,
+    extraWires: [],
+    wireRoutes: perim.wireRoutes,
+    wireClips: perim.wireClips,
+    enclosureConfig: { ...tightEnc, innerHeightMm: 38 },
+  });
+  for (const w of resolvedPerim.wires) {
+    assert.ok(w.curve.getTangent(0).dot(w.startNormal) >= 0.98);
+    assert.ok(w.curve.getTangent(1).dot(w.endNormal.clone().negate()) >= 0.98);
+  }
+});
+
+test('evaluateWireEnclosureFit detects rigid DuPont plug roof collisions, sharp bends, and drives auto-fit height', () => {
+  const components: PlacedComponent[] = [
+    {
+      id: 'led-1',
+      type: 'led',
+      label: 'LED',
+      xMm: 46,
+      zMm: 0,
+      rotationDeg: 0,
+      pinMap: { anode: 'D2', cathode: 'GND1' },
+    },
+  ];
+  const boardPose = { xMm: 0, zMm: 0, rotationDeg: 0 };
+
+  // Very shallow enclosure (14mm) collides with rigid DuPont plug tail above ESP32 header
+  const shallowEnc = {
+    ...DEFAULT_ENCLOSURE_CONFIG,
+    innerWidthMm: 140,
+    innerLengthMm: 90,
+    innerHeightMm: 14,
+    includePcbStandoffs: true,
+    standoffHeightMm: 2.5,
+  };
+  const resolved = resolveCircuitWirePaths({
+    boardPose,
+    boardPresent: true,
+    components,
+    extraWires: [],
+    enclosureConfig: shallowEnc,
+  });
+  const fitBad = evaluateWireEnclosureFit(resolved.wires, shallowEnc, boardPose, true, components);
+  assert.equal(fitBad.fitsInsideEnclosure, false);
+  assert.ok(fitBad.collidingSegments.length > 0);
+  assert.ok(
+    fitBad.collidingSegments.some((c) => c.physicallyFixableByReroute === false),
+    'Rigid DuPont plug collisions must be flagged as non-reroutable (physicallyFixableByReroute=false)',
+  );
+
+  // Wire-aware auto-fit raises innerHeightMm to clear wires + rigid plugs
+  const autoPatch = computeAutoFitEnclosurePatch(boardPose, components, shallowEnc, true, {
+    extraWires: [],
+    wireRoutes: {},
+    wireClips: [],
+  });
+  const fittedEnc = { ...shallowEnc, ...autoPatch };
+  const resolvedAfter = resolveCircuitWirePaths({
+    boardPose,
+    boardPresent: true,
+    components,
+    extraWires: [],
+    enclosureConfig: fittedEnc,
+  });
+  const fitGood = evaluateWireEnclosureFit(resolvedAfter.wires, fittedEnc, boardPose, true, components);
+  assert.equal(fitGood.fitsInsideEnclosure, true);
+  assert.ok(fitGood.enclosureRoofClearanceMm >= 0.5);
+
+  // Tight hairpin custom waypoints trigger bendRadiusWarnings (< 4.5mm)
+  const wireId = makePinMapWireId('led-1', 'anode');
+  const sharpResolved = resolveCircuitWirePaths({
+    boardPose,
+    boardPresent: true,
+    components,
+    extraWires: [],
+    wireRoutes: {
+      [wireId]: {
+        mode: 'custom',
+        waypoints: [
+          { xMm: 22, yMm: 14, zMm: 0 },
+          { xMm: 22.8, yMm: 20, zMm: 0.4 },
+          { xMm: 23.6, yMm: 14, zMm: 0 },
+        ],
+      },
+    },
+    enclosureConfig: fittedEnc,
+  });
+  const sharpReport = evaluateWireEnclosureFit(
+    sharpResolved.wires,
+    fittedEnc,
+    boardPose,
+    true,
+    components,
+  );
+  assert.ok(
+    sharpReport.bendRadiusWarnings.some((b) => b.wireId === wireId && b.minBendRadiusMm < 2.8),
+  );
+});
+
