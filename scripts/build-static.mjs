@@ -23,6 +23,13 @@ const serverRouteDirs = [
     backupLabel: '.well-known-backup',
     moved: false,
   },
+  {
+    label: 'app/mcp',
+    srcDir: path.join(projectRoot, 'app', 'mcp'),
+    backupDir: path.join(projectRoot, '.mcp-backup'),
+    backupLabel: '.mcp-backup',
+    moved: false,
+  },
 ];
 
 function restoreServerRouteDirs() {

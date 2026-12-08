@@ -1,7 +1,4 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
 import {
   executeStudioCommand,
   MCP_TOOL_DEFINITIONS,
@@ -176,8 +173,35 @@ export function setStudioKeySecret(secret?: string | null): void {
   g[GLOBAL_STUDIO_SECRET_OVERRIDE_KEY] = trimmed.length >= 16 ? trimmed : null;
 }
 
-function getNodeDiskFilePath(): string | null {
+interface NodeDiskModules {
+  fs: {
+    existsSync(p: string): boolean;
+    mkdirSync(p: string, opts?: { recursive?: boolean }): void;
+    readFileSync(p: string, enc: BufferEncoding): string;
+    writeFileSync(p: string, data: string, opts?: { encoding?: BufferEncoding; mode?: number }): void;
+  };
+  os: { tmpdir(): string };
+  path: { dirname(p: string): string; join(...paths: string[]): string };
+}
+
+function getNodeDiskModules(): NodeDiskModules | null {
   if (typeof process === 'undefined' || !process.versions?.node) return null;
+  const loader = (
+    process as unknown as { getBuiltinModule?: (id: string) => unknown }
+  ).getBuiltinModule;
+  if (typeof loader !== 'function') return null;
+  try {
+    const fsMod = loader('node:fs') as NodeDiskModules['fs'] | undefined;
+    const osMod = loader('node:os') as NodeDiskModules['os'] | undefined;
+    const pathMod = loader('node:path') as NodeDiskModules['path'] | undefined;
+    if (!fsMod || !osMod || !pathMod) return null;
+    return { fs: fsMod, os: osMod, path: pathMod };
+  } catch {
+    return null;
+  }
+}
+
+function getNodeDiskFilePath(mods: NodeDiskModules): string | null {
   const g = globalThis as unknown as Record<string, unknown>;
   if (g[GLOBAL_SKIP_DISK_FOR_TESTS_KEY] === true && !process.env.ESP32_MCP_STATE_FILE) {
     return null;
@@ -186,7 +210,7 @@ function getNodeDiskFilePath(): string | null {
     return process.env.ESP32_MCP_STATE_FILE;
   }
   if (process.env.NODE_ENV === 'test') return null;
-  return join(tmpdir(), 'esp32-studio-mcp-state.json');
+  return mods.path.join(mods.os.tmpdir(), 'esp32-studio-mcp-state.json');
 }
 
 function ensureNodeStateLoaded(): void {
@@ -196,12 +220,14 @@ function ensureNodeStateLoaded(): void {
 
   // Skip Node filesystem persistence when Durable Object adapters are active
   if (getStudioPersistence() || getBridgePersistence()) return;
-  const filePath = getNodeDiskFilePath();
+  const mods = getNodeDiskModules();
+  if (!mods) return;
+  const filePath = getNodeDiskFilePath(mods);
   if (!filePath) return;
 
   try {
-    if (!existsSync(filePath)) return;
-    const raw = readFileSync(filePath, 'utf8');
+    if (!mods.fs.existsSync(filePath)) return;
+    const raw = mods.fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw) as {
       meta?: Record<string, string>;
       accounts?: StudioAccountRecord[];
@@ -226,11 +252,13 @@ function ensureNodeStateLoaded(): void {
 
 function flushNodeDiskState(): void {
   if (getStudioPersistence() || getBridgePersistence()) return;
-  const filePath = getNodeDiskFilePath();
+  const mods = getNodeDiskModules();
+  if (!mods) return;
+  const filePath = getNodeDiskFilePath(mods);
   if (!filePath) return;
 
   try {
-    mkdirSync(dirname(filePath), { recursive: true });
+    mods.fs.mkdirSync(mods.path.dirname(filePath), { recursive: true });
     const sessions: SerializedBridgeSession[] = [];
     for (const s of getSessionMap().values()) {
       sessions.push({
@@ -251,7 +279,7 @@ function flushNodeDiskState(): void {
       accounts: Array.from(getStudioAccountMap().values()),
       sessions,
     });
-    writeFileSync(filePath, payload, { encoding: 'utf8', mode: 0o600 });
+    mods.fs.writeFileSync(filePath, payload, { encoding: 'utf8', mode: 0o600 });
   } catch {
     // Ignore readonly or Workers FS stub
   }
