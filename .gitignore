@@ -2,6 +2,8 @@ node_modules/
 .next/
 out/
 .static-export-stage/
+.api-backup/
+.well-known-backup/
 coverage/
 .DS_Store
 *.log

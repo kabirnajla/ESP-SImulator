@@ -5,26 +5,42 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
-const apiDir = path.join(projectRoot, 'app', 'api');
-const backupDir = path.join(projectRoot, '.api-backup');
 const nextTypesDir = path.join(projectRoot, '.next', 'types');
 
-let movedApi = false;
+// Server-only App Router directories that cannot be statically exported with `output: "export"`
+const serverRouteDirs = [
+  {
+    label: 'app/api',
+    srcDir: path.join(projectRoot, 'app', 'api'),
+    backupDir: path.join(projectRoot, '.api-backup'),
+    backupLabel: '.api-backup',
+    moved: false,
+  },
+  {
+    label: 'app/.well-known',
+    srcDir: path.join(projectRoot, 'app', '.well-known'),
+    backupDir: path.join(projectRoot, '.well-known-backup'),
+    backupLabel: '.well-known-backup',
+    moved: false,
+  },
+];
 
-function restoreApiDir() {
-  if (!movedApi) return;
-  if (fs.existsSync(backupDir) && !fs.existsSync(apiDir)) {
-    fs.renameSync(backupDir, apiDir);
-    movedApi = false;
-    console.log('[build:static] Restored app/api from .api-backup');
+function restoreServerRouteDirs() {
+  for (const entry of [...serverRouteDirs].reverse()) {
+    if (!entry.moved) continue;
+    if (fs.existsSync(entry.backupDir) && !fs.existsSync(entry.srcDir)) {
+      fs.renameSync(entry.backupDir, entry.srcDir);
+      entry.moved = false;
+      console.log(`[build:static] Restored ${entry.label} from ${entry.backupLabel}`);
+    }
   }
 }
 
-// Guard against Ctrl+C / SIGTERM so app/api is never left displaced
+// Guard against Ctrl+C / SIGTERM so server route dirs are never left displaced
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     try {
-      restoreApiDir();
+      restoreServerRouteDirs();
     } finally {
       process.exit(1);
     }
@@ -34,22 +50,26 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 let exitCode = 0;
 
 try {
-  if (fs.existsSync(backupDir)) {
-    if (!fs.existsSync(apiDir)) {
-      console.warn('[build:static] Found leftover .api-backup without app/api; proceeding with existing backup.');
-      movedApi = true;
-    } else {
-      throw new Error(
-        'Both app/api and .api-backup exist. Please resolve .api-backup manually before running build:static.',
-      );
+  for (const entry of serverRouteDirs) {
+    if (fs.existsSync(entry.backupDir)) {
+      if (!fs.existsSync(entry.srcDir)) {
+        console.warn(
+          `[build:static] Found leftover ${entry.backupLabel} without ${entry.label}; proceeding with existing backup.`,
+        );
+        entry.moved = true;
+      } else {
+        throw new Error(
+          `Both ${entry.label} and ${entry.backupLabel} exist. Please resolve ${entry.backupLabel} manually before running build:static.`,
+        );
+      }
+    } else if (fs.existsSync(entry.srcDir)) {
+      fs.renameSync(entry.srcDir, entry.backupDir);
+      entry.moved = true;
+      console.log(`[build:static] Temporarily moved ${entry.label} -> ${entry.backupLabel}`);
     }
-  } else if (fs.existsSync(apiDir)) {
-    fs.renameSync(apiDir, backupDir);
-    movedApi = true;
-    console.log('[build:static] Temporarily moved app/api -> .api-backup');
   }
 
-  // Clear stale generated route types so TypeScript does not reference the moved app/api routes
+  // Clear stale generated route types so TypeScript does not reference moved server routes
   if (fs.existsSync(nextTypesDir)) {
     fs.rmSync(nextTypesDir, { recursive: true, force: true });
   }
@@ -75,7 +95,7 @@ try {
   }
   exitCode = typeof result.status === 'number' ? result.status : 1;
 } finally {
-  restoreApiDir();
+  restoreServerRouteDirs();
 }
 
 process.exitCode = exitCode;
