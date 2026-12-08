@@ -324,7 +324,7 @@ export default function Esp32StudioApp({
     sessionId: null,
     sessionToken: null,
     error: null,
-    staticModeOnly: process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true',
+    staticModeOnly: false,
   }));
   const [mcpActionLogs, setMcpActionLogs] = useState<McpActionLogEntry[]>([]);
   const [mcpUndoStack, setMcpUndoStack] = useState<StudioWorkspaceSnapshot[]>([]);
@@ -1951,16 +1951,7 @@ export default function Esp32StudioApp({
   }, [applyStudioSnapshot, lang, showCodeFeedback]);
 
   const handleStartMcpBridge = useCallback(async () => {
-    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true') {
-      setMcpBridgeState((prev) => ({
-        ...prev,
-        staticModeOnly: true,
-        connected: false,
-        connecting: false,
-      }));
-      return;
-    }
-    setMcpBridgeState((prev) => ({ ...prev, connecting: true, error: null }));
+    setMcpBridgeState((prev) => ({ ...prev, connecting: true, error: null, staticModeOnly: false }));
     try {
       const res = await fetch('/api/mcp/bridge', {
         method: 'POST',
@@ -1971,7 +1962,7 @@ export default function Esp32StudioApp({
         const text = await res.text();
         throw new Error(
           res.status === 404
-            ? 'MCP bridge API unavailable in static export build.'
+            ? 'MCP bridge API unavailable (404 static-only deployment).'
             : `Bridge start failed (${res.status}): ${text.slice(0, 120)}`,
         );
       }

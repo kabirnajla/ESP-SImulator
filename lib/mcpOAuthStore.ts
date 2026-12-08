@@ -38,11 +38,48 @@ interface OAuthRefreshTokenRecord {
   expiresAt: number;
 }
 
+export interface SerializedOAuthClient {
+  clientId: string;
+  clientSecretHashHex: string | null;
+  clientName: string;
+  redirectUris: string[];
+  tokenEndpointAuthMethod: 'none' | 'client_secret_post' | 'client_secret_basic';
+  createdAt: number;
+}
+
+export interface SerializedOAuthAccessToken {
+  tokenHashHex: string;
+  tokenId: string;
+  clientId: string;
+  scope: string;
+  boundBridgeSessionId: string | null;
+  expiresAt: number;
+}
+
+export interface SerializedOAuthRefreshToken {
+  tokenHashHex: string;
+  clientId: string;
+  scope: string;
+  boundBridgeSessionId: string | null;
+  expiresAt: number;
+}
+
+export interface OAuthPersistenceAdapter {
+  saveClient(client: SerializedOAuthClient): void;
+  deleteClient(clientId: string): void;
+  saveAccessToken(token: SerializedOAuthAccessToken): void;
+  deleteAccessToken(tokenHashHex: string): void;
+  saveRefreshToken(token: SerializedOAuthRefreshToken): void;
+  deleteRefreshToken(tokenHashHex: string): void;
+  clearBridgeBindings(bridgeSessionId: string): void;
+}
+
 interface McpOAuthState {
   clients: Map<string, OAuthClientRecord>;
   codes: Map<string, AuthCodeRecord>;
   accessTokens: Map<string, OAuthAccessTokenRecord>;
   refreshTokens: Map<string, OAuthRefreshTokenRecord>;
+  persistence: OAuthPersistenceAdapter | null;
 }
 
 const GLOBAL_OAUTH_KEY = '__esp32StudioMcpOAuthState__';
@@ -69,9 +106,69 @@ function getOAuthState(): McpOAuthState {
       codes: new Map<string, AuthCodeRecord>(),
       accessTokens: new Map<string, OAuthAccessTokenRecord>(),
       refreshTokens: new Map<string, OAuthRefreshTokenRecord>(),
+      persistence: null,
     } satisfies McpOAuthState;
   }
   return g[GLOBAL_OAUTH_KEY] as McpOAuthState;
+}
+
+export function setOAuthPersistenceAdapter(adapter: OAuthPersistenceAdapter | null): void {
+  getOAuthState().persistence = adapter;
+}
+
+export function hydrateOAuthStore(snapshot: {
+  clients?: SerializedOAuthClient[];
+  accessTokens?: SerializedOAuthAccessToken[];
+  refreshTokens?: SerializedOAuthRefreshToken[];
+}): void {
+  const state = getOAuthState();
+  const now = Date.now();
+  if (Array.isArray(snapshot.clients)) {
+    for (const c of snapshot.clients) {
+      state.clients.set(c.clientId, {
+        clientId: c.clientId,
+        clientSecretHash: c.clientSecretHashHex ? Buffer.from(c.clientSecretHashHex, 'hex') : null,
+        clientName: c.clientName,
+        redirectUris: Array.isArray(c.redirectUris) ? c.redirectUris : [],
+        tokenEndpointAuthMethod: c.tokenEndpointAuthMethod,
+        createdAt: c.createdAt,
+      });
+    }
+  }
+  if (Array.isArray(snapshot.accessTokens)) {
+    for (const t of snapshot.accessTokens) {
+      if (t.expiresAt <= now) continue;
+      state.accessTokens.set(t.tokenHashHex, {
+        tokenId: t.tokenId,
+        tokenHash: Buffer.from(t.tokenHashHex, 'hex'),
+        clientId: t.clientId,
+        scope: t.scope,
+        boundBridgeSessionId: t.boundBridgeSessionId ?? null,
+        expiresAt: t.expiresAt,
+      });
+    }
+  }
+  if (Array.isArray(snapshot.refreshTokens)) {
+    for (const r of snapshot.refreshTokens) {
+      if (r.expiresAt <= now) continue;
+      state.refreshTokens.set(r.tokenHashHex, {
+        tokenHash: Buffer.from(r.tokenHashHex, 'hex'),
+        clientId: r.clientId,
+        scope: r.scope,
+        boundBridgeSessionId: r.boundBridgeSessionId ?? null,
+        expiresAt: r.expiresAt,
+      });
+    }
+  }
+}
+
+export function resetOAuthStoreForTests(): void {
+  const state = getOAuthState();
+  state.clients.clear();
+  state.codes.clear();
+  state.accessTokens.clear();
+  state.refreshTokens.clear();
+  state.persistence = null;
 }
 
 function sha256Buf(value: string): Buffer {
@@ -95,10 +192,16 @@ function pruneExpired(): void {
     if (v.expiresAt <= now) state.codes.delete(k);
   }
   for (const [k, v] of state.accessTokens.entries()) {
-    if (v.expiresAt <= now) state.accessTokens.delete(k);
+    if (v.expiresAt <= now) {
+      state.accessTokens.delete(k);
+      state.persistence?.deleteAccessToken(k);
+    }
   }
   for (const [k, v] of state.refreshTokens.entries()) {
-    if (v.expiresAt <= now) state.refreshTokens.delete(k);
+    if (v.expiresAt <= now) {
+      state.refreshTokens.delete(k);
+      state.persistence?.deleteRefreshToken(k);
+    }
   }
 }
 
@@ -185,7 +288,10 @@ export function registerOAuthClient(input: {
   const state = getOAuthState();
   if (state.clients.size >= MAX_CLIENTS) {
     const oldestKey = state.clients.keys().next().value;
-    if (oldestKey) state.clients.delete(oldestKey);
+    if (oldestKey) {
+      state.clients.delete(oldestKey);
+      state.persistence?.deleteClient(oldestKey);
+    }
   }
 
   const method: 'none' | 'client_secret_post' | 'client_secret_basic' =
@@ -199,10 +305,20 @@ export function registerOAuthClient(input: {
   const clientSecret = method === 'none' ? undefined : `esp32sec_${randomBytes(24).toString('hex')}`;
   const clientName = (input.clientName || 'Gemini MCP Client').trim().slice(0, 100);
   const createdAt = Date.now();
+  const secretHash = clientSecret ? sha256Buf(clientSecret) : null;
 
   state.clients.set(clientId, {
     clientId,
-    clientSecretHash: clientSecret ? sha256Buf(clientSecret) : null,
+    clientSecretHash: secretHash,
+    clientName,
+    redirectUris: validUris,
+    tokenEndpointAuthMethod: method,
+    createdAt,
+  });
+
+  state.persistence?.saveClient({
+    clientId,
+    clientSecretHashHex: secretHash ? secretHash.toString('hex') : null,
     clientName,
     redirectUris: validUris,
     tokenEndpointAuthMethod: method,
@@ -356,6 +472,7 @@ export function exchangeRefreshToken(params: {
     return { ok: false, errorCode: 'invalid_client', error: 'Invalid client_secret' };
   }
   state.refreshTokens.delete(key);
+  state.persistence?.deleteRefreshToken(key);
   return mintTokenPair(client.clientId, record.scope, record.boundBridgeSessionId);
 }
 
@@ -376,23 +493,44 @@ function mintTokenPair(
   const refreshToken = `mcprt_${randomBytes(24).toString('hex')}`;
   const accessHash = sha256Buf(accessToken);
   const refreshHash = sha256Buf(refreshToken);
+  const accessHashHex = accessHash.toString('hex');
+  const refreshHashHex = refreshHash.toString('hex');
   const tokenId = `oat_${randomBytes(8).toString('hex')}`;
+  const accessExpiresAt = now + ACCESS_TOKEN_TTL_MS;
+  const refreshExpiresAt = now + REFRESH_TOKEN_TTL_MS;
 
-  state.accessTokens.set(accessHash.toString('hex'), {
+  state.accessTokens.set(accessHashHex, {
     tokenId,
     tokenHash: accessHash,
     clientId,
     scope,
     boundBridgeSessionId,
-    expiresAt: now + ACCESS_TOKEN_TTL_MS,
+    expiresAt: accessExpiresAt,
   });
 
-  state.refreshTokens.set(refreshHash.toString('hex'), {
+  state.refreshTokens.set(refreshHashHex, {
     tokenHash: refreshHash,
     clientId,
     scope,
     boundBridgeSessionId,
-    expiresAt: now + REFRESH_TOKEN_TTL_MS,
+    expiresAt: refreshExpiresAt,
+  });
+
+  state.persistence?.saveAccessToken({
+    tokenHashHex: accessHashHex,
+    tokenId,
+    clientId,
+    scope,
+    boundBridgeSessionId,
+    expiresAt: accessExpiresAt,
+  });
+
+  state.persistence?.saveRefreshToken({
+    tokenHashHex: refreshHashHex,
+    clientId,
+    scope,
+    boundBridgeSessionId,
+    expiresAt: refreshExpiresAt,
   });
 
   return {
@@ -425,6 +563,14 @@ export function bindOAuthAccessTokenToBridge(
   const rec = authenticateOAuthAccessToken(token);
   if (!rec) return false;
   rec.boundBridgeSessionId = bridgeSessionId;
+  getOAuthState().persistence?.saveAccessToken({
+    tokenHashHex: rec.tokenHash.toString('hex'),
+    tokenId: rec.tokenId,
+    clientId: rec.clientId,
+    scope: rec.scope,
+    boundBridgeSessionId: rec.boundBridgeSessionId,
+    expiresAt: rec.expiresAt,
+  });
   return true;
 }
 
@@ -440,6 +586,7 @@ export function revokeBridgeFromOAuthTokens(bridgeSessionId: string): void {
       rec.boundBridgeSessionId = null;
     }
   }
+  state.persistence?.clearBridgeBindings(bridgeSessionId);
 }
 
 export function buildProtectedResourceMetadata(origin: string, resourcePath = '/api/mcp') {

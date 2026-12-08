@@ -575,8 +575,8 @@ void loop() {
                 {bridgeState.staticModeOnly && (
                   <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
                     {lang === 'th'
-                      ? 'แอปกำลังทำงานในโหมด Static Export (Cloudflare) ซึ่งไม่มี Route /api/mcp — คุณยังสามารถใช้งานแท็บ "เครื่องมือ (15)" เพื่อสั่งรันและทดสอบในเบราว์เซอร์ได้ครบทุกตัว'
-                      : 'Running in Static Export mode without /api/mcp backend routes. You can still execute all 15 tools locally in the "Tools & Tests" tab.'}
+                      ? 'ไม่พบเส้นทาง /api/mcp/bridge บนโฮสต์นี้ (โหมด Static ล้วน) — หากดีพลอยบน Cloudflare Workers ให้ตรวจว่าใช้ wrangler.jsonc ล่าสุดแล้ว หรือใช้งานแท็บ "เครื่องมือ (15)" ในเบราว์เซอร์ได้ทันที'
+                      : 'No /api/mcp/bridge backend detected on this static host. Deploy with wrangler.jsonc on Cloudflare Workers for live MCP, or use all 15 tools locally in "Tools & Tests".'}
                   </div>
                 )}
 
@@ -673,13 +673,13 @@ void loop() {
                     >
                       <div className="font-bold">
                         {lang === 'th'
-                          ? 'ต้อง Deploy เป็น Cloud Run สาธารณะก่อนเชื่อม Gemini Web'
-                          : 'Deploy to public Cloud Run before connecting Gemini Web'}
+                          ? 'ต้องใช้ลิงก์ดีพลอยสาธารณะ (Cloudflare Workers หรือ Cloud Run) เพื่อเชื่อม Gemini Web'
+                          : 'Use your public deployed URL (Cloudflare Workers or Cloud Run) for Gemini Web'}
                       </div>
                       <div>
                         {lang === 'th'
-                          ? 'ทั้งลิงก์ ais-dev-* และ ais-pre-* ใน AI Studio ติดหน้าตรวจสอบคุกกี้ (302 /__cookie_check.html) ทำให้เซิร์ฟเวอร์ Gemini Web เข้ามาตรวจ URL ไม่ได้ กรุณากดปุ่ม Deploy to Cloud Run (รูปจรวดมุมขวาบน) เพื่อรับโดเมน *.run.app สาธารณะ แล้วเปิดหน้า Studio จากลิงก์นั้นเพื่อคัดลอก URL /api/mcp/gemini ครับ'
-                          : 'Both ais-dev-* and ais-pre-* AI Studio preview URLs sit behind an auth cookie redirect (302 /__cookie_check.html) that blocks external Gemini Web probes. Click "Deploy to Cloud Run" to get a public *.run.app URL without the preview gate, then copy /api/mcp/gemini from that deployed URL.'}
+                          ? 'ลิงก์ ais-dev-* และ ais-pre-* ใน AI Studio ติดหน้าตรวจสอบคุกกี้ทำให้เซิร์ฟเวอร์ Gemini Web เข้ามาตรวจ URL ไม่ได้ กรุณาเปิดเว็บจากลิงก์ที่ Deploy แล้ว (เช่น *.workers.dev หรือ *.run.app) แล้วคัดลอก URL /api/mcp/gemini จากหน้านั้นครับ'
+                          : 'AI Studio preview URLs (ais-dev-* / ais-pre-*) sit behind an auth cookie gate that blocks external Gemini Web probes. Open your deployed public URL (*.workers.dev or *.run.app) and copy /api/mcp/gemini from there.'}
                       </div>
                     </div>
                   )}
