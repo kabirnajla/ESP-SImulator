@@ -60,6 +60,7 @@ interface CloudProjectsDrawerProps {
   enclosureConfig: EnclosureConfig;
   onLoadProject: (project: CloudProjectRecord) => void;
   onRestoreSnapshot: (snap: CloudSnapshotRecord) => void;
+  onOpenWorkHub?: () => void;
 }
 
 type DrawerTab = 'my' | 'public';
@@ -80,6 +81,7 @@ export default function CloudProjectsDrawer({
   enclosureConfig,
   onLoadProject,
   onRestoreSnapshot,
+  onOpenWorkHub,
 }: CloudProjectsDrawerProps) {
   const {
     user,
@@ -160,6 +162,17 @@ export default function CloudProjectsDrawer({
       window.clearTimeout(timer);
     };
   }, [open, authReady, user, refreshLists]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -296,8 +309,12 @@ export default function CloudProjectsDrawer({
         note: saveLabNote || saveDescription,
         status,
         code,
+        boardPresent,
+        boardPose,
+        boardCodes,
         components,
         extraWires,
+        enclosureConfig,
       });
       setSnapshotsByProject((prev) => ({
         ...prev,
@@ -352,14 +369,29 @@ export default function CloudProjectsDrawer({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={lang === 'th' ? 'ปิดหน้าต่าง Cloud' : 'Close Cloud Drawer'}
-            className="p-1.5 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-[#EAE0D0] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onOpenWorkHub && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenWorkHub();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] text-[11px] font-semibold text-stone-800 cursor-pointer whitespace-nowrap"
+              >
+                <FolderOpen className="w-3 h-3 text-[#EA580C]" />
+                <span>{lang === 'th' ? 'เปิดหน้า Work' : 'Work Gallery'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={lang === 'th' ? 'ปิดหน้าต่าง Cloud' : 'Close Cloud Drawer'}
+              className="p-1.5 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-[#EAE0D0] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">

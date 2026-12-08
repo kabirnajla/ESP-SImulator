@@ -145,6 +145,7 @@ export interface Workbench3DProps {
   onCursorInsertCode?: (snippet: string, summary: string) => void;
   onDeleteTarget?: (target: SelectionTarget) => void;
   onEnclosureBuilt?: (built: BuiltEnclosureGeometries, metrics: EnclosureMetrics) => void;
+  captureViewportRef?: React.MutableRefObject<(() => string | null) | null>;
 }
 
 interface ProjectedCallout {
@@ -220,8 +221,13 @@ export default function Workbench3D({
   onCursorInsertCode,
   onDeleteTarget,
   onEnclosureBuilt,
+  captureViewportRef,
 }: Workbench3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const captureViewportRefHolder = useRef(captureViewportRef);
+  useEffect(() => {
+    captureViewportRefHolder.current = captureViewportRef;
+  }, [captureViewportRef]);
   const calloutSvgRef = useRef<SVGSVGElement | null>(null);
   const calloutPolyRef = useRef<SVGPolylineElement | null>(null);
   const calloutRingOuterRef = useRef<SVGCircleElement | null>(null);
@@ -454,6 +460,17 @@ export default function Workbench3D({
     controls.minDistance = 24;
     controls.maxDistance = 310;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
+
+    if (captureViewportRefHolder.current) {
+      captureViewportRefHolder.current.current = () => {
+        try {
+          renderer.render(scene, camera);
+          return renderer.domElement.toDataURL('image/png');
+        } catch {
+          return null;
+        }
+      };
+    }
 
     const hemi = new THREE.HemisphereLight(0xf1f5f9, 0xd6d0c4, 0.85);
     scene.add(hemi);
@@ -4459,6 +4476,9 @@ export default function Workbench3D({
       gizmoLiftStemGeo.dispose();
       gizmoLiftConeGeo.dispose();
       gizmoLiftPickGeo.dispose();
+      if (captureViewportRefHolder.current) {
+        captureViewportRefHolder.current.current = null;
+      }
       envTex.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {

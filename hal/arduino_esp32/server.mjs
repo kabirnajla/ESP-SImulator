@@ -715,6 +715,116 @@ export function createCompileServer(options = {}) {
     }
   }
 
+  async function handleBinaryBuild(code, board) {
+    const boardId = typeof board === 'string' && board in BOARD_TARGETS ? board : 'esp32_devkit_v1';
+    const target = BOARD_TARGETS[boardId];
+    const safetyErr = validateSketchSafety(code, 'syntax');
+    if (safetyErr) {
+      return {
+        status: 422,
+        payload: { ok: false, board: target.id, fqbn: target.fqbn, message: safetyErr },
+      };
+    }
+
+    let arduinoCliAvailable = false;
+    try {
+      await execFileAsync('arduino-cli', ['version'], {
+        timeout: 2500,
+        env: { NODE_ENV: 'production', PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
+      });
+      arduinoCliAvailable = true;
+    } catch {
+      arduinoCliAvailable = false;
+    }
+
+    if (!arduinoCliAvailable) {
+      return {
+        status: 501,
+        payload: {
+          ok: false,
+          board: target.id,
+          fqbn: target.fqbn,
+          message:
+            'arduino-cli is not installed on this compile server instance. Install arduino-cli + board core in Docker to enable direct browser binary flashing, or export the .ino + Twin Shim sketch.',
+        },
+      };
+    }
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'esp32-bin-'));
+    const sketchDir = path.join(tmpDir, 'sketch');
+    const buildDir = path.join(tmpDir, 'build');
+    try {
+      await fs.mkdir(sketchDir, { recursive: true });
+      await fs.mkdir(buildDir, { recursive: true });
+      await fs.writeFile(path.join(sketchDir, 'sketch.ino'), code, 'utf8');
+
+      const { stdout, stderr } = await execFileAsync(
+        'arduino-cli',
+        ['compile', '--fqbn', target.fqbn, '--output-dir', buildDir, sketchDir],
+        {
+          timeout: Math.max(compileTimeoutMs, 25000),
+          maxBuffer: 512 * 1024,
+          env: { NODE_ENV: 'production', PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin' },
+        },
+      );
+
+      const files = await fs.readdir(buildDir);
+      const binFile =
+        files.find((f) => f.endsWith('.merged.bin')) ||
+        files.find((f) => f.endsWith('.ino.bin')) ||
+        files.find((f) => f.endsWith('.ino.hex')) ||
+        files.find((f) => f.endsWith('.uf2'));
+
+      if (!binFile) {
+        return {
+          status: 500,
+          payload: {
+            ok: false,
+            board: target.id,
+            fqbn: target.fqbn,
+            message: 'Compilation succeeded but no firmware binary artifact was produced.',
+            rawLog: `${stdout}\n${stderr}`.trim(),
+          },
+        };
+      }
+
+      const buf = await fs.readFile(path.join(buildDir, binFile));
+      const format = binFile.endsWith('.hex') ? 'hex' : binFile.endsWith('.uf2') ? 'uf2' : 'bin';
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          board: target.id,
+          fqbn: target.fqbn,
+          format,
+          sizeBytes: buf.length,
+          binaryBase64: buf.toString('base64'),
+          message: `Built ${binFile} (${Math.round(buf.length / 1024)} KB) for ${target.label}`,
+          rawLog: `${stdout}\n${stderr}`.trim(),
+        },
+      };
+    } catch (err) {
+      const stderr =
+        err && typeof err === 'object' && 'stderr' in err
+          ? String(err.stderr || '')
+          : err instanceof Error
+            ? err.message
+            : 'arduino-cli build failed';
+      return {
+        status: 422,
+        payload: {
+          ok: false,
+          board: target.id,
+          fqbn: target.fqbn,
+          message: stderr.split(/\r?\n/)[0] || 'Firmware binary compilation failed',
+          rawLog: stderr.slice(0, 4000),
+        },
+      };
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
   function sendJson(res, status, payload, corsHeaderValue) {
     const headers = {
       'Content-Type': 'application/json; charset=utf-8',
@@ -777,6 +887,7 @@ export function createCompileServer(options = {}) {
             health: '/health',
             compile: '/compile',
             compileCpp: '/compile-cpp',
+            compileBin: '/compile-bin',
           },
           capabilities: {
             syntaxCheck: gpp.available,
@@ -795,6 +906,8 @@ export function createCompileServer(options = {}) {
         pathname === '/api/compile' ||
         pathname === '/compile-cpp' ||
         pathname === '/api/compile-cpp' ||
+        pathname === '/compile-bin' ||
+        pathname === '/api/compile-bin' ||
         pathname === '/')
     ) {
       if (activeJobs >= maxConcurrent) {
@@ -825,6 +938,9 @@ export function createCompileServer(options = {}) {
       try {
         if (pathname === '/compile' || pathname === '/api/compile') {
           const { status, payload } = await handleSyntaxCompile(body.code, body.board);
+          sendJson(res, status, payload, cors.headerValue);
+        } else if (pathname === '/compile-bin' || pathname === '/api/compile-bin') {
+          const { status, payload } = await handleBinaryBuild(body.code, body.board);
           sendJson(res, status, payload, cors.headerValue);
         } else {
           const simConfig = body.simConfig && typeof body.simConfig === 'object' ? body.simConfig : {};

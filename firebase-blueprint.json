@@ -121,6 +121,16 @@
           "type": "string",
           "maxLength": 1500
         },
+        "remixedFromId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "remixedFromTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -152,7 +162,7 @@
     },
     "ProjectSnapshot": {
       "title": "ProjectSnapshot",
-      "description": "Lab submission or version checkpoint stored under a parent project.",
+      "description": "Lab submission or version checkpoint stored under a parent project (includes optional 3D board pose & enclosure CAD config).",
       "type": "object",
       "properties": {
         "projectId": {
@@ -184,11 +194,23 @@
           "type": "string",
           "maxLength": 65536
         },
+        "boardPresent": {
+          "type": "boolean"
+        },
+        "boardPose": {
+          "type": "object"
+        },
+        "boardCodes": {
+          "type": "object"
+        },
         "components": {
           "type": "array"
         },
         "extraWires": {
           "type": "array"
+        },
+        "enclosureConfig": {
+          "type": "object"
         },
         "createdAt": {
           "type": "string",

@@ -1,12 +1,12 @@
 {
-  "projectId": "cultivated-pact-zpd8p",
-  "appId": "1:398401616787:web:a8bfe46376f109cfac8666",
-  "apiKey": "AIzaSyDGPRHmX83gnYIkjTkbTYIfohfB8BIWIwc",
-  "authDomain": "cultivated-pact-zpd8p.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-espsimulator-0680b4df-ba6c-4e6a-a0b9-e351d6ed6669",
-  "storageBucket": "cultivated-pact-zpd8p.firebasestorage.app",
-  "messagingSenderId": "398401616787",
+  "projectId": "gen-lang-client-0188073913",
+  "appId": "1:649117419284:web:119dca3684b74dfcd96401",
+  "apiKey": "AIzaSyCeMc-CdGWfhqv5iPQfYaCgukAd863oBis",
+  "authDomain": "gen-lang-client-0188073913.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-espsimulator-c00b3fe6-268e-4159-8f57-30ccb326000c",
+  "storageBucket": "gen-lang-client-0188073913.firebasestorage.app",
+  "messagingSenderId": "649117419284",
   "measurementId": "",
-  "oAuthClientId": "398401616787-lh55di4hrtkm4m5jvtc5oieipf32lpm3.apps.googleusercontent.com",
+  "oAuthClientId": "649117419284-hf7cda7vlu265ouu7igbocq6g3pi6qdm.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Image from 'next/image';
 import {
   ArrowRight,
@@ -15,13 +16,21 @@ import {
 import type { User } from 'firebase/auth';
 import AuthModal, { type AuthModalMode } from '@/components/AuthModal';
 import { useFirebaseAuth } from '@/components/FirebaseProvider';
-import LandingBoard3D from '@/components/LandingBoard3D';
 import {
   AutonomousShowcaseFrame,
   evaluateShowcaseTimeline,
   LANDING_SCENES,
 } from '@/lib/landingDemos';
 import type { Language } from '@/lib/types';
+
+const LandingBoard3D = dynamic(() => import('@/components/LandingBoard3D'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-full flex items-center justify-center bg-[#EFE4D3] text-stone-500 text-xs font-medium">
+      Loading 3D Preview...
+    </div>
+  ),
+});
 
 export interface LandingShowcaseProps {
   lang: Language;
@@ -63,19 +72,8 @@ export default function LandingShowcase({
     setAuthModalOpen(true);
   };
 
-  const handleRequestSimulatorEntry = (presetId?: string, labTitle?: string) => {
-    if (user) {
-      onEnterSimulator(presetId, user);
-      return;
-    }
-    const banner = labTitle
-      ? lang === 'th'
-        ? `กรุณาเข้าสู่ระบบหรือสมัครสมาชิกก่อนเปิดแลป "${labTitle}"`
-        : `Please sign in or register before opening "${labTitle}".`
-      : lang === 'th'
-        ? 'กรุณาเข้าสู่ระบบหรือสมัครสมาชิกก่อนเข้าใช้งาน ESP32 Simulator'
-        : 'Please sign in or register before entering the ESP32 Simulator.';
-    openAuthGate('login', presetId ?? null, banner);
+  const handleRequestSimulatorEntry = (presetId?: string) => {
+    onEnterSimulator(presetId, user);
   };
 
   const activeScene =
@@ -265,35 +263,35 @@ export default function LandingShowcase({
                     <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
-                        data-testid="landing-auth-register-btn"
-                        onClick={() => openAuthGate('register')}
+                        data-testid="landing-enter-simulator-btn"
+                        onClick={() => handleRequestSimulatorEntry()}
                         className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#EA580C] hover:bg-[#C2410C] text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        <UserPlus className="w-4 h-4" />
                         <span>
-                          {lang === 'th'
-                            ? 'สมัครสมาชิก / เข้าสู่ระบบ'
-                            : 'Register / Sign In'}
+                          {lang === 'th' ? 'เข้าสู่ Simulator เลย' : 'Enter Simulator'}
                         </span>
+                        <ArrowRight className="w-4 h-4" />
                       </button>
 
                       <button
                         type="button"
-                        data-testid="landing-enter-simulator-btn"
-                        onClick={() => handleRequestSimulatorEntry()}
-                        className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-900 text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                        data-testid="landing-auth-register-btn"
+                        onClick={() => openAuthGate('register')}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-900 text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
                       >
+                        <UserPlus className="w-4 h-4 text-[#EA580C]" />
                         <span>
-                          {lang === 'th' ? 'เข้าสู่ Simulator' : 'Enter Simulator'}
+                          {lang === 'th'
+                            ? 'สมัครสมาชิก / Cloud'
+                            : 'Sign In / Cloud'}
                         </span>
-                        <ArrowRight className="w-4 h-4 text-[#EA580C]" />
                       </button>
                     </div>
 
                     <p className="text-xs text-stone-600">
                       {lang === 'th'
-                        ? 'ต้องเข้าสู่ระบบหรือสมัครสมาชิกก่อนเข้าใช้งาน Simulator เพื่อบันทึกวงจร โค้ด และไฟล์กล่อง STL บน Cloud Firestore'
-                        : 'Sign in or create a free member account to enter the Simulator and save your circuits, firmware, and STL enclosures.'}
+                        ? 'ใช้งาน 3D Simulator, MCP AI และเชื่อมบอร์ดจริงได้ทันที หรือเข้าสู่ระบบเพื่อบันทึกโปรเจกต์ขึ้น Cloud Firestore'
+                        : 'Use the 3D Simulator, MCP AI, and Hardware Link right away — or sign in anytime to sync projects to Cloud Firestore.'}
                     </p>
                   </div>
                 )}
@@ -622,7 +620,7 @@ export default function LandingShowcase({
                     key={lab.id}
                     type="button"
                     data-testid={`starter-lab-card-${lab.id}`}
-                    onClick={() => handleRequestSimulatorEntry(lab.presetId, labTitle)}
+                    onClick={() => handleRequestSimulatorEntry(lab.presetId)}
                     className="text-left rounded-2xl border border-[#D6C6AF] bg-[#FAF3E6] hover:bg-[#FDF8EE] hover:border-[#EA580C] p-6 space-y-3 transition-colors cursor-pointer group flex flex-col justify-between"
                   >
                     <div className="space-y-2.5">
@@ -638,13 +636,7 @@ export default function LandingShowcase({
                     </div>
                     <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-900 pt-3">
                       <span>
-                        {user
-                          ? lang === 'th'
-                            ? 'เปิดใน Simulator'
-                            : 'Open in Simulator'
-                          : lang === 'th'
-                            ? 'เข้าสู่ระบบเพื่อเปิดแลปนี้'
-                            : 'Sign in to Open Lab'}
+                        {lang === 'th' ? 'เปิดใน Simulator' : 'Open in Simulator'}
                       </span>
                       <ArrowRight className="w-3.5 h-3.5 text-[#EA580C]" />
                     </div>
@@ -661,13 +653,13 @@ export default function LandingShowcase({
             <div className="space-y-2.5 max-w-xl">
               <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white [text-wrap:balance]">
                 {lang === 'th'
-                  ? 'พร้อมเริ่มต่อวงจร ESP32 และบันทึกงานบนคลาวด์แล้วหรือยัง?'
+                  ? 'พร้อมเริ่มต่อวงจร ESP32 และออกแบบกล่อง 3D แล้วหรือยัง?'
                   : 'Ready to wire, simulate, and print your next ESP32 project?'}
               </h2>
               <p className="text-sm text-stone-400">
                 {lang === 'th'
-                  ? 'สมัครสมาชิกฟรีด้วย Google หรืออีเมล เพื่อปลดล็อกหน้า Simulator ต่อวงจร 3D และเก็บงานแลปข้ามอุปกรณ์บน Cloud Firestore'
-                  : 'Create a free account with Google or Email to unlock the 3D Simulator and sync labs across devices.'}
+                  ? 'เปิด Simulator ใช้งานได้ทันที หรือสมัครสมาชิกฟรีด้วย Google / อีเมล เพื่อบันทึกและซิงก์งานแลปข้ามอุปกรณ์บน Cloud Firestore'
+                  : 'Launch the 3D Simulator immediately, or sign in with Google / Email to save and sync labs across devices on Cloud Firestore.'}
               </p>
             </div>
             <div className="flex items-center gap-3 flex-wrap shrink-0">

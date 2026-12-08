@@ -103,9 +103,13 @@ export function mapFirebaseAuthError(err: unknown, lang: Language = 'th'): strin
   }
 
   if (combined.includes('unauthorized-domain')) {
+    const host =
+      typeof window !== 'undefined' && window.location?.host
+        ? ` (${window.location.host})`
+        : '';
     return lang === 'th'
-      ? 'โดเมนนี้ยังไม่ได้เพิ่มใน Firebase Authorized Domains กรุณาเพิ่มโดเมนใน Firebase Authentication Settings'
-      : 'This domain is not allowlisted under Firebase Authorized Domains yet.';
+      ? `โดเมนนี้${host} ยังไม่ได้เพิ่มใน Firebase Authorized Domains ของโปรเจกต์ปัจจุบัน`
+      : `This domain${host} is not allowlisted under the current project's Firebase Authorized Domains yet.`;
   }
 
   if (combined.includes('popup-blocked')) {

@@ -6,6 +6,7 @@ export const TH_COPY: UiCopy = {
   navEnclosure: 'ออกแบบกล่อง 3D CAD',
   navPinout: 'ผังวงจร & Pinout',
   navTemplates: 'Template',
+  navWork: 'Work',
   templatesTitle: 'คลัง Template วงจรและโปรเจกต์ 3D',
   templatesSubtitle: 'เลือกว่าจะสร้าง Simulator ใหม่ตาม Template หรือเพิ่มชุดอุปกรณ์เข้าสู่หน้า Simulator หลักที่เปิดอยู่',
   createFromTemplate: 'สร้าง Simulator ตาม Template',

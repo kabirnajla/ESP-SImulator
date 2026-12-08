@@ -4,6 +4,7 @@ export interface UiCopy {
   navEnclosure: string;
   navPinout: string;
   navTemplates: string;
+  navWork: string;
   templatesTitle: string;
   templatesSubtitle: string;
   createFromTemplate: string;

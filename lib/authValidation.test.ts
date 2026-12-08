@@ -56,4 +56,7 @@ test('mapFirebaseAuthError returns helpful localized messages and ignores user-c
 
   const badCreds = mapFirebaseAuthError({ code: 'auth/invalid-credential' }, 'th');
   assert.ok(badCreds?.includes('ไม่ถูกต้อง'));
+
+  const unauthDomain = mapFirebaseAuthError({ code: 'auth/unauthorized-domain' }, 'th');
+  assert.ok(unauthDomain?.includes('Authorized Domains'));
 });

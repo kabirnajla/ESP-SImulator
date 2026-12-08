@@ -2,11 +2,9 @@
 
 import React, { useState } from 'react';
 import dynamic from 'next/dynamic';
-import type { User } from 'firebase/auth';
 import FirebaseErrorBoundary from '@/components/FirebaseErrorBoundary';
-import FirebaseProvider, { useFirebaseAuth } from '@/components/FirebaseProvider';
+import FirebaseProvider from '@/components/FirebaseProvider';
 import LandingShowcase from '@/components/LandingShowcase';
-import { auth } from '@/lib/firebase';
 import type { Language } from '@/lib/types';
 
 const Esp32StudioApp = dynamic(() => import('@/components/Esp32StudioApp'), {
@@ -25,37 +23,18 @@ function hasDirectEntryQuery(): boolean {
 }
 
 function StudioEntryContent() {
-  const { user, authReady } = useFirebaseAuth();
-  const [allowDirectBypass] = useState<boolean>(hasDirectEntryQuery);
   const [view, setView] = useState<'landing' | 'simulator'>(() =>
     hasDirectEntryQuery() ? 'simulator' : 'landing',
   );
   const [lang, setLang] = useState<Language>('th');
   const [launchPresetId, setLaunchPresetId] = useState<string | null>(null);
 
-  const activeUser = user ?? auth.currentUser;
-  const canAccessSimulator = Boolean(activeUser) || allowDirectBypass;
-  const effectiveView =
-    view === 'simulator' && authReady && !canAccessSimulator ? 'landing' : view;
-
-  if (effectiveView === 'simulator' && !authReady && !allowDirectBypass && !activeUser) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F2E8DA] text-stone-700 text-sm font-medium">
-        กำลังตรวจสอบสถานะสมาชิก...
-      </div>
-    );
-  }
-
-  if (effectiveView === 'landing') {
+  if (view === 'landing') {
     return (
       <LandingShowcase
         lang={lang}
         onChangeLang={setLang}
-        onEnterSimulator={(presetId?: string, authenticatedUser?: User | null) => {
-          const resolvedUser = authenticatedUser ?? user ?? auth.currentUser;
-          if (!resolvedUser && !allowDirectBypass) {
-            return;
-          }
+        onEnterSimulator={(presetId?: string) => {
           setLaunchPresetId(presetId ?? null);
           setView('simulator');
         }}

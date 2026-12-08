@@ -48,6 +48,8 @@ export interface CloudProjectRecord {
   enclosureConfig: EnclosureConfig;
   tags: string[];
   labNote: string;
+  remixedFromId?: string;
+  remixedFromTitle?: string;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -60,8 +62,12 @@ export interface CloudSnapshotRecord {
   note: string;
   status: SnapshotStatus;
   code: string;
+  boardPresent?: boolean;
+  boardPose?: BoardPose;
+  boardCodes?: Record<string, string>;
   components: PlacedComponent[];
   extraWires: WireConnection[];
+  enclosureConfig?: EnclosureConfig;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -123,6 +129,34 @@ export function sanitizeTags(rawTags: string[]): string[] {
   return out;
 }
 
+export function sanitizeBoardPose(pose?: BoardPose | null): BoardPose {
+  const safePose: BoardPose = {
+    xMm: Number.isFinite(pose?.xMm) ? Number(pose?.xMm) : 0,
+    zMm: Number.isFinite(pose?.zMm) ? Number(pose?.zMm) : 0,
+    rotationDeg: Number.isFinite(pose?.rotationDeg) ? Number(pose?.rotationDeg) : 0,
+  };
+  if (pose && Number.isFinite(pose.yMm)) safePose.yMm = Number(pose.yMm);
+  if (pose && Number.isFinite(pose.rotXDeg)) safePose.rotXDeg = Number(pose.rotXDeg);
+  if (pose && Number.isFinite(pose.rotZDeg)) safePose.rotZDeg = Number(pose.rotZDeg);
+  if (pose && typeof pose.standVertical === 'boolean') safePose.standVertical = pose.standVertical;
+  return safePose;
+}
+
+export function sanitizeBoardCodes(boardCodes?: Record<string, string>): Record<string, string> {
+  const safeBoardCodes: Record<string, string> = {};
+  if (boardCodes && typeof boardCodes === 'object') {
+    for (const [k, v] of Object.entries(boardCodes).slice(
+      0,
+      FIRESTORE_LIMITS.BOARD_CODES_MAX_KEYS,
+    )) {
+      if (typeof v === 'string') {
+        safeBoardCodes[k.slice(0, 64)] = v.slice(0, FIRESTORE_LIMITS.CODE_MAX_LEN);
+      }
+    }
+  }
+  return safeBoardCodes;
+}
+
 export interface SanitizedProjectInput {
   ownerId: string;
   ownerName: string;
@@ -139,6 +173,8 @@ export interface SanitizedProjectInput {
   enclosureConfig: EnclosureConfig;
   tags: string[];
   labNote: string;
+  remixedFromId?: string;
+  remixedFromTitle?: string;
 }
 
 export function sanitizeProjectPayload(input: {
@@ -157,6 +193,8 @@ export function sanitizeProjectPayload(input: {
   enclosureConfig: EnclosureConfig;
   tags?: string[];
   labNote?: string;
+  remixedFromId?: string;
+  remixedFromTitle?: string;
 }): SanitizedProjectInput {
   const ownerId = input.ownerId.trim();
   if (!isValidFirestoreId(ownerId)) {
@@ -178,27 +216,10 @@ export function sanitizeProjectPayload(input: {
   const visibility: CloudProjectVisibility =
     input.visibility === 'public' ? 'public' : 'private';
 
-  const safeBoardCodes: Record<string, string> = {};
-  if (input.boardCodes && typeof input.boardCodes === 'object') {
-    for (const [k, v] of Object.entries(input.boardCodes).slice(
-      0,
-      FIRESTORE_LIMITS.BOARD_CODES_MAX_KEYS,
-    )) {
-      if (typeof v === 'string') {
-        safeBoardCodes[k.slice(0, 64)] = v.slice(0, FIRESTORE_LIMITS.CODE_MAX_LEN);
-      }
-    }
-  }
+  const safeBoardCodes = sanitizeBoardCodes(input.boardCodes);
+  const safePose = sanitizeBoardPose(input.boardPose);
 
-  const safePose: BoardPose = {
-    xMm: Number.isFinite(input.boardPose?.xMm) ? Number(input.boardPose.xMm) : 0,
-    zMm: Number.isFinite(input.boardPose?.zMm) ? Number(input.boardPose.zMm) : 0,
-    rotationDeg: Number.isFinite(input.boardPose?.rotationDeg)
-      ? Number(input.boardPose.rotationDeg)
-      : 0,
-  };
-
-  return {
+  const out: SanitizedProjectInput = {
     ownerId,
     ownerName,
     title,
@@ -223,6 +244,17 @@ export function sanitizeProjectPayload(input: {
       .trim()
       .slice(0, FIRESTORE_LIMITS.LAB_NOTE_MAX_LEN),
   };
+
+  if (input.remixedFromId && isValidFirestoreId(input.remixedFromId.trim())) {
+    out.remixedFromId = input.remixedFromId.trim();
+  }
+  if (input.remixedFromTitle && input.remixedFromTitle.trim().length > 0) {
+    out.remixedFromTitle = input.remixedFromTitle
+      .trim()
+      .slice(0, FIRESTORE_LIMITS.TITLE_MAX_LEN);
+  }
+
+  return out;
 }
 
 export function sanitizeSnapshotPayload(input: {
@@ -232,8 +264,12 @@ export function sanitizeSnapshotPayload(input: {
   note?: string;
   status?: 'draft' | 'submitted';
   code: string;
+  boardPresent?: boolean;
+  boardPose?: BoardPose;
+  boardCodes?: Record<string, string>;
   components: PlacedComponent[];
   extraWires: WireConnection[];
+  enclosureConfig?: EnclosureConfig;
 }) {
   if (!isValidFirestoreId(input.projectId)) {
     throw new Error('Invalid projectId format');
@@ -244,7 +280,21 @@ export function sanitizeSnapshotPayload(input: {
   const cleanLabel = (input.label || 'Checkpoint')
     .trim()
     .slice(0, FIRESTORE_LIMITS.SNAPSHOT_LABEL_MAX_LEN);
-  return {
+
+  const out: {
+    projectId: string;
+    ownerId: string;
+    label: string;
+    note: string;
+    status: 'draft' | 'submitted';
+    code: string;
+    components: PlacedComponent[];
+    extraWires: WireConnection[];
+    boardPresent?: boolean;
+    boardPose?: BoardPose;
+    boardCodes?: Record<string, string>;
+    enclosureConfig?: EnclosureConfig;
+  } = {
     projectId: input.projectId,
     ownerId: input.ownerId,
     label: cleanLabel.length > 0 ? cleanLabel : 'Checkpoint',
@@ -260,4 +310,19 @@ export function sanitizeSnapshotPayload(input: {
       (input.extraWires ?? []).slice(0, FIRESTORE_LIMITS.EXTRA_WIRES_MAX_ITEMS),
     ),
   };
+
+  if (typeof input.boardPresent === 'boolean') {
+    out.boardPresent = input.boardPresent;
+  }
+  if (input.boardPose) {
+    out.boardPose = sanitizeBoardPose(input.boardPose);
+  }
+  if (input.boardCodes) {
+    out.boardCodes = sanitizeBoardCodes(input.boardCodes);
+  }
+  if (input.enclosureConfig) {
+    out.enclosureConfig = stripUndefinedDeep(input.enclosureConfig);
+  }
+
+  return out;
 }

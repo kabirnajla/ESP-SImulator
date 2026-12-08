@@ -102,6 +102,8 @@ interface CodeSimulatorPanelProps {
   onCursorChange?: (start: number, end: number) => void;
   codeFeedback?: string | null;
   spatialSensorInfo?: SpatialSensorReading;
+  focusedBoardTrigger?: { boardId: string; seq: number } | null;
+  linkedBoardIds?: string[];
 }
 
 export default function CodeSimulatorPanel({
@@ -137,11 +139,20 @@ export default function CodeSimulatorPanel({
   onCursorChange,
   codeFeedback = null,
   spatialSensorInfo,
+  focusedBoardTrigger = null,
+  linkedBoardIds = [],
 }: CodeSimulatorPanelProps) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [insertedId, setInsertedId] = useState<string | null>(null);
   const [activeEditorBoardId, setActiveEditorBoardId] = useState<string>('main');
   const [activeSerialBoardId, setActiveSerialBoardId] = useState<string>('main');
+  const [handledFocusSeq, setHandledFocusSeq] = useState<number>(0);
+
+  if (focusedBoardTrigger && focusedBoardTrigger.seq !== handledFocusSeq) {
+    setHandledFocusSeq(focusedBoardTrigger.seq);
+    setActiveEditorBoardId(focusedBoardTrigger.boardId);
+    setActiveSerialBoardId(focusedBoardTrigger.boardId);
+  }
   const [compileBoard, setCompileBoard] = useState<CompileBoardId>('esp32_devkit_v1');
   const [isCompiling, setIsCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
@@ -813,23 +824,33 @@ export default function CodeSimulatorPanel({
           </div>
         )}
         <div className="flex items-center justify-between px-3 py-1.5 bg-[#252526] border-b border-[#333333] text-xs text-stone-300 gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <span className="font-mono text-[11.5px] shrink-0">
               {effectiveEditorBoardId === 'main'
                 ? 'sketch_esp32.ino'
                 : `${effectiveEditorBoardId.slice(0, 14)}.ino`}
             </span>
+            {linkedBoardIds.includes(effectiveEditorBoardId) && (
+              <span
+                data-testid="editor-hw-linked-badge"
+                className="px-1.5 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/40 text-emerald-300 font-mono text-[10px] whitespace-nowrap shrink-0"
+              >
+                {lang === 'th' ? 'บอร์ดจริง' : 'USB Twin'}
+              </span>
+            )}
             {codeFeedback && (
               <span
                 data-testid="code-feedback-badge"
-                className="text-[10.5px] text-emerald-300 bg-emerald-950/80 border border-emerald-700/60 px-2 py-0.5 rounded truncate"
+                className="text-[10.5px] text-emerald-300 bg-emerald-950/80 border border-emerald-700/60 px-2 py-0.5 rounded truncate min-w-0"
               >
                 {codeFeedback}
               </span>
             )}
           </div>
           <div className="flex items-center gap-2.5 shrink-0">
-            <span className="text-[11px] text-stone-400 hidden sm:inline">ESP32 Arduino C++</span>
+            {!codeFeedback && (
+              <span className="text-[11px] text-stone-400 hidden sm:inline">ESP32 Arduino C++</span>
+            )}
             <button
               type="button"
               onClick={handleCopyCode}

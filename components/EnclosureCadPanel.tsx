@@ -46,6 +46,7 @@ interface EnclosureCadPanelProps {
   onChangeConfig: (patch: Partial<EnclosureConfig>) => void;
   onExportStl: (part: 'base' | 'lid' | 'mounts' | 'plate') => void;
   lastExportMessage: string | null;
+  onOpenBuildPack?: () => void;
 }
 
 const CASE_STYLES: Array<{ id: EnclosureStyle; labelTh: string; labelEn: string }> = [
@@ -128,6 +129,7 @@ export default function EnclosureCadPanel({
   onChangeConfig,
   onExportStl,
   lastExportMessage,
+  onOpenBuildPack,
 }: EnclosureCadPanelProps) {
   const [tab, setTab] = useState<'shell' | 'mounts' | 'cutouts'>('shell');
 
@@ -1010,6 +1012,20 @@ export default function EnclosureCadPanel({
                 <span>{t.exportMountsStl}</span>
               </button>
             </div>
+            {onOpenBuildPack && (
+              <button
+                type="button"
+                onClick={onOpenBuildPack}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#CDBEAA] bg-[#F2E8DA] hover:bg-[#EAE0D0] text-stone-800 text-[11px] font-semibold transition-colors cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5 text-[#EA580C]" />
+                <span>
+                  {lang === 'th'
+                    ? 'เปิด Build Pack (BOM น็อต M2/M3 + ผังสาย + STL)'
+                    : 'Open Build Pack (BOM + Wiring + STL)'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       )}

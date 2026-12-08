@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "rm -rf node_modules/.cache/next-dev && NODE_OPTIONS='--max-old-space-size=1536' next dev -p 3000 -H 0.0.0.0",
-    "build": "NODE_OPTIONS='--max-old-space-size=1536' NODE_ENV=production next build",
+    "dev": "NODE_OPTIONS='--max-old-space-size=1536' next dev -p 3000 -H 0.0.0.0",
+    "build": "NODE_OPTIONS='--max-old-space-size=3072' NODE_ENV=production next build --turbopack",
     "build:static": "node scripts/build-static.mjs",
     "start": "next start",
     "lint": "eslint .",

@@ -80,7 +80,7 @@ test('SimLiveStore delivers 100% of burst packets while WorkerSimClient throttle
         ...baseState,
         elapsedMs: i * 16,
         pins: {
-          2: { gpio: 2, mode: 'OUTPUT' as const, digital: i % 2, pwmDuty: 0, toneFreq: 0 },
+          2: { gpio: 2, mode: 'OUTPUT' as const, digital: (i % 2) as 0 | 1, pwmDuty: 0, toneFreq: 0 },
         },
       };
       const { packet } = encodeSimDeltaPacket(tickState, cursor, i === 1);

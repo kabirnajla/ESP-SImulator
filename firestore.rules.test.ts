@@ -78,13 +78,15 @@ test('defensive client payload sanitizers enforce volumetric caps and strip unde
     kind: 'lab',
     visibility: 'public',
     boardPresent: true,
-    boardPose: { xMm: 10, zMm: Number.NaN, rotationDeg: 90 },
+    boardPose: { xMm: 10, zMm: Number.NaN, rotationDeg: 90, yMm: 4.5, rotXDeg: 15, rotZDeg: -10, standVertical: false },
     code: 'void setup() {}',
     components: [],
     extraWires: [],
     enclosureConfig: { ...DEFAULT_ENCLOSURE_CONFIG },
     tags: Array.from({ length: 20 }, (_, i) => `tag_${i}_${'x'.repeat(40)}`),
     labNote: 'N'.repeat(2000),
+    remixedFromId: 'proj_orig123',
+    remixedFromTitle: 'Original Sensor Case',
   });
 
   assert.equal(sanitized.ownerName.length, FIRESTORE_LIMITS.DISPLAY_NAME_MAX_LEN);
@@ -92,8 +94,16 @@ test('defensive client payload sanitizers enforce volumetric caps and strip unde
   assert.equal(sanitized.description.length, FIRESTORE_LIMITS.DESCRIPTION_MAX_LEN);
   assert.equal(sanitized.labNote.length, FIRESTORE_LIMITS.LAB_NOTE_MAX_LEN);
   assert.equal(sanitized.boardPose.zMm, 0);
+  assert.equal(sanitized.boardPose.yMm, 4.5);
+  assert.equal(sanitized.boardPose.rotXDeg, 15);
+  assert.equal(sanitized.boardPose.standVertical, false);
+  assert.equal(sanitized.remixedFromId, 'proj_orig123');
+  assert.equal(sanitized.remixedFromTitle, 'Original Sensor Case');
   assert.equal(sanitized.tags.length, FIRESTORE_LIMITS.TAGS_MAX_ITEMS);
   assert.ok(sanitized.tags.every((t) => t.length <= FIRESTORE_LIMITS.TAG_MAX_LEN));
+  assert.match(rulesText, /function isValidBoardPose\(pose\)/);
+  assert.match(rulesText, /remixedFromId/);
+  assert.match(rulesText, /enclosureConfig/);
 
   const snap = sanitizeSnapshotPayload({
     projectId: 'proj_1',
@@ -101,10 +111,16 @@ test('defensive client payload sanitizers enforce volumetric caps and strip unde
     label: 'Lab 1 Submission',
     status: 'submitted',
     code: 'void loop(){}',
+    boardPresent: true,
+    boardPose: { xMm: 5, zMm: -5, rotationDeg: 45, rotXDeg: 90 },
+    boardCodes: { mcu1: 'void setup(){}' },
     components: [],
     extraWires: [],
+    enclosureConfig: { ...DEFAULT_ENCLOSURE_CONFIG },
   });
   assert.equal(snap.status, 'submitted');
   assert.equal(snap.projectId, 'proj_1');
+  assert.equal(snap.boardPose?.rotXDeg, 90);
+  assert.equal(snap.enclosureConfig?.style, DEFAULT_ENCLOSURE_CONFIG.style);
   assert.deepEqual(sanitizeTags(['ESP32', 'esp32', '  IoT  ']), ['ESP32', 'IoT']);
 });

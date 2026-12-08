@@ -15,7 +15,7 @@ import {
 } from 'firebase/auth';
 import { mapFirebaseAuthError } from '@/lib/authValidation';
 import { syncUserProfile } from '@/lib/cloudProjects';
-import { auth, googleProvider } from '@/lib/firebase';
+import { auth, googleProvider, testConnection } from '@/lib/firebase';
 import type { Language } from '@/lib/types';
 
 interface FirebaseAuthContextValue {
@@ -72,6 +72,7 @@ export default function FirebaseProvider({ children }: { children: React.ReactNo
   }, []);
 
   useEffect(() => {
+    void testConnection();
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);

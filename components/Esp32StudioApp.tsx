@@ -29,6 +29,10 @@ import {
   Gauge,
   Info,
   Cloud,
+  GitFork,
+  Package,
+  Usb,
+  Plug,
 } from 'lucide-react';
 import type {
   CameraPreset,
@@ -37,15 +41,35 @@ import type {
   WireOpacityMode,
   WorkbenchQualityMode,
 } from './Workbench3D';
+import BuildPackModal from './BuildPackModal';
 import CloudProjectsDrawer from './CloudProjectsDrawer';
+import HardwareLinkDrawer from './HardwareLinkDrawer';
+import McpStudioDrawer, {
+  type McpActionLogEntry,
+  type McpBridgeClientState,
+} from './McpStudioDrawer';
 import { useFirebaseAuth } from './FirebaseProvider';
 import CodeSimulatorPanel from './CodeSimulatorPanel';
 import ComponentBuilderPanel from './ComponentBuilderPanel';
 import EnclosureCadPanel from './EnclosureCadPanel';
+import {
+  applyTwinFrameToSimulationState,
+  encodeEnvToHardwareCommand,
+  type BoardLinkRecord,
+  type HardwareTwinFrame,
+} from '@/lib/hardwareLink';
+import type { LiveSerialSession } from '@/lib/webSerialLink';
+import {
+  executeStudioCommand,
+  type StudioCommandResult,
+  type StudioWorkspaceSnapshot,
+} from '@/lib/studioCommandBus';
 import PinoutPanel from './PinoutPanel';
 import TemplateLibraryView from './TemplateLibraryView';
+import WorkLibraryView from './WorkLibraryView';
 import { getCloudProjectById } from '@/lib/cloudProjects';
 import type { CloudProjectRecord, CloudSnapshotRecord } from '@/lib/firebaseSchemas';
+import { mergeWorkIntoWorkspace, type WorkItem } from '@/lib/workProjects';
 import { autoAssignComponentPinMap, COMPONENT_CATALOG } from '@/lib/esp32Pinout';
 import { getGlbAssetById } from '@/lib/glbCatalog';
 import {
@@ -120,7 +144,7 @@ const Workbench3D = dynamic(() => import('./Workbench3D'), {
   ),
 });
 
-type ActiveSection = 'simulator' | 'components' | 'enclosure' | 'pinout' | 'templates';
+type ActiveSection = 'simulator' | 'components' | 'enclosure' | 'pinout' | 'templates' | 'work';
 
 const STORAGE_KEY = 'esp32_studio_workspace_v3';
 const SD_PERSIST_KEY = 'esp32_studio_sd_persist_v1';
@@ -161,6 +185,17 @@ export default function Esp32StudioApp({
   const [boardInfoOpen, setBoardInfoOpen] = useState<boolean>(false);
   const [cloudDrawerOpen, setCloudDrawerOpen] = useState<boolean>(false);
   const [activeCloudProjectId, setActiveCloudProjectId] = useState<string | null>(null);
+  const [activeLocalWorkId, setActiveLocalWorkId] = useState<string | null>(null);
+  const [remixProvenance, setRemixProvenance] = useState<{
+    remixedFromId: string;
+    remixedFromTitle: string;
+  } | null>(null);
+  const [viewedPublicProject, setViewedPublicProject] = useState<{
+    id: string;
+    title: string;
+    ownerName: string;
+  } | null>(null);
+  const [studioBuildPackOpen, setStudioBuildPackOpen] = useState<boolean>(false);
   const { user: cloudUser } = useFirebaseAuth();
 
   const [enclosureConfig, setEnclosureConfig] = useState<EnclosureConfig>(() =>
@@ -270,6 +305,30 @@ export default function Esp32StudioApp({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editorCursorRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const feedbackTimerRef = useRef<number | null>(null);
+  const captureViewportRef = useRef<(() => string | null) | null>(null);
+
+  // Real Hardware Board Link (Web Serial + Strict Same-Model Guard + 3D Twin)
+  const [hardwareLinkOpen, setHardwareLinkOpen] = useState(false);
+  const [hardwareLinks, setHardwareLinks] = useState<BoardLinkRecord[]>([]);
+  const serialSessionsRef = useRef<Map<string, LiveSerialSession>>(new Map());
+  const [focusedBoardTrigger, setFocusedBoardTrigger] = useState<{
+    boardId: string;
+    seq: number;
+  } | null>(null);
+
+  // MCP AI Studio Bridge + Action Log + 1-Click Undo Checkpoints
+  const [mcpDrawerOpen, setMcpDrawerOpen] = useState(false);
+  const [mcpBridgeState, setMcpBridgeState] = useState<McpBridgeClientState>(() => ({
+    connected: false,
+    connecting: false,
+    sessionId: null,
+    sessionToken: null,
+    error: null,
+    staticModeOnly: process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true',
+  }));
+  const [mcpActionLogs, setMcpActionLogs] = useState<McpActionLogEntry[]>([]);
+  const [mcpUndoStack, setMcpUndoStack] = useState<StudioWorkspaceSnapshot[]>([]);
+  const mcpTokenRef = useRef<string | null>(null);
 
   const workspaceMode: WorkspaceMode =
     activeSection === 'enclosure' ? 'enclosure' : 'simulator';
@@ -1390,8 +1449,17 @@ export default function Esp32StudioApp({
     e.target.value = '';
   };
 
-  const handleLoadCloudProject = useCallback(
-    (proj: CloudProjectRecord) => {
+  const applyLoadedProjectData = useCallback(
+    (proj: {
+      title: string;
+      boardPresent: boolean;
+      boardPose: BoardPose;
+      code: string;
+      boardCodes?: Record<string, string>;
+      components: PlacedComponent[];
+      extraWires?: WireConnection[];
+      enclosureConfig?: Partial<EnclosureConfig>;
+    }) => {
       setIsRunning(false);
       piezoSynth.stop();
       workerClientRef.current?.stop();
@@ -1399,6 +1467,8 @@ export default function Esp32StudioApp({
         ...createInitialSimulationState(),
         sdFiles: sdPersistRef.current ? { ...persistedSdFiles } : {},
       });
+      setPendingWireFrom(null);
+      setLastExportMessage(null);
       setProjectName(proj.title);
       setBoardPresent(proj.boardPresent);
       setBoardPose(proj.boardPose);
@@ -1406,6 +1476,11 @@ export default function Esp32StudioApp({
       setBoardCodes(proj.boardCodes ?? {});
       setComponents(proj.components);
       setExtraWires(proj.extraWires ?? []);
+      setSelection(
+        proj.components[0]
+          ? { kind: 'comp', id: proj.components[0].id }
+          : { kind: 'esp32' },
+      );
       if (proj.enclosureConfig && typeof proj.enclosureConfig === 'object') {
         setEnclosureConfig((prev) =>
           clampEnclosureConfigToHardware(
@@ -1417,9 +1492,130 @@ export default function Esp32StudioApp({
         );
       }
       setActiveSection('simulator');
+      setCameraPresetTrigger((prev) => ({ preset: 'iso', seq: (prev?.seq ?? 0) + 1 }));
     },
     [persistedSdFiles],
   );
+
+  const handleLoadCloudProject = useCallback(
+    (proj: CloudProjectRecord) => {
+      const isMine = Boolean(cloudUser && proj.ownerId === cloudUser.uid);
+      setActiveLocalWorkId(null);
+      setActiveCloudProjectId(isMine ? proj.id : null);
+      setViewedPublicProject(
+        isMine ? null : { id: proj.id, title: proj.title, ownerName: proj.ownerName },
+      );
+      setRemixProvenance(
+        isMine && proj.remixedFromId && proj.remixedFromTitle
+          ? { remixedFromId: proj.remixedFromId, remixedFromTitle: proj.remixedFromTitle }
+          : null,
+      );
+      applyLoadedProjectData(proj);
+    },
+    [cloudUser, applyLoadedProjectData],
+  );
+
+  const handleOpenWork = useCallback(
+    (work: WorkItem) => {
+      if (work.source === 'local') {
+        setActiveCloudProjectId(null);
+        setActiveLocalWorkId(work.id);
+        setViewedPublicProject(null);
+        setRemixProvenance(
+          work.remixedFromId && work.remixedFromTitle
+            ? { remixedFromId: work.remixedFromId, remixedFromTitle: work.remixedFromTitle }
+            : null,
+        );
+        applyLoadedProjectData(work);
+      } else {
+        handleLoadCloudProject(work);
+      }
+    },
+    [applyLoadedProjectData, handleLoadCloudProject],
+  );
+
+  const handleRemixWork = useCallback(
+    (work: WorkItem) => {
+      const remixTitle = /\(Remix\)$/i.test(work.title.trim())
+        ? work.title.trim()
+        : `${work.title.trim()} (Remix)`;
+      setActiveCloudProjectId(null);
+      setActiveLocalWorkId(null);
+      setViewedPublicProject(null);
+      setRemixProvenance({ remixedFromId: work.id, remixedFromTitle: work.title });
+      applyLoadedProjectData({
+        ...work,
+        title: remixTitle,
+      });
+      showCodeFeedback(
+        lang === 'th'
+          ? `Remix จาก "${work.title}" เรียบร้อย — แก้ไขแล้วบันทึกเป็นงานของคุณได้ทันที`
+          : `Remixed "${work.title}" — customize and save to your Work`,
+      );
+    },
+    [applyLoadedProjectData, lang, showCodeFeedback],
+  );
+
+  const handleAddWorkToSimulator = useCallback(
+    (work: WorkItem) => {
+      setIsRunning(false);
+      piezoSynth.stop();
+      workerClientRef.current?.stop();
+      setSimState(createInitialSimulationState());
+      setPendingWireFrom(null);
+      setLastExportMessage(null);
+
+      const merged = mergeWorkIntoWorkspace({
+        work,
+        existingBoardPose: boardPose,
+        existingBoardPresent: boardPresent,
+        existingComponents: components,
+        existingExtraWires: extraWires,
+        existingCode: code,
+      });
+
+      setBoardPresent(true);
+      setComponents(merged.components);
+      setExtraWires(merged.extraWires);
+      setCode(merged.code);
+      setEnclosureConfig((prev) =>
+        clampEnclosureConfigToHardware(prev, boardPose, true, merged.components),
+      );
+      setActiveSection('simulator');
+
+      const focusId = merged.addedComponentIds[0];
+      if (focusId) {
+        const target: SelectionTarget = { kind: 'comp', id: focusId };
+        setSelection(target);
+        triggerFocus(target);
+      }
+      showCodeFeedback(
+        lang === 'th'
+          ? `รวมวงจรจาก "${work.title}" เข้า Simulator หลักแล้ว`
+          : `Merged "${work.title}" into main Simulator`,
+      );
+    },
+    [boardPose, boardPresent, components, extraWires, code, lang, triggerFocus, showCodeFeedback],
+  );
+
+  const handleRemixCurrentPublic = useCallback(() => {
+    if (!viewedPublicProject) return;
+    setProjectName((prev) =>
+      /\(Remix\)$/i.test(prev.trim()) ? prev.trim() : `${prev.trim()} (Remix)`,
+    );
+    setActiveCloudProjectId(null);
+    setActiveLocalWorkId(null);
+    setRemixProvenance({
+      remixedFromId: viewedPublicProject.id,
+      remixedFromTitle: viewedPublicProject.title,
+    });
+    setViewedPublicProject(null);
+    showCodeFeedback(
+      lang === 'th'
+        ? 'สร้างเป็น Remix ของคุณแล้ว กดบันทึกในหน้า Work ได้เลย'
+        : 'Converted to your Remix — save in Work tab when ready',
+    );
+  }, [viewedPublicProject, lang, showCodeFeedback]);
 
   const handleRestoreCloudSnapshot = useCallback(
     (snap: CloudSnapshotRecord) => {
@@ -1430,17 +1626,496 @@ export default function Esp32StudioApp({
         ...createInitialSimulationState(),
         sdFiles: sdPersistRef.current ? { ...persistedSdFiles } : {},
       });
+      const nextPresent = snap.boardPresent !== undefined ? snap.boardPresent : boardPresent;
+      const nextPose = snap.boardPose ?? boardPose;
+      setBoardPresent(nextPresent);
+      if (snap.boardPose) setBoardPose(snap.boardPose);
       setCode(snap.code);
+      if (snap.boardCodes && typeof snap.boardCodes === 'object') {
+        setBoardCodes(snap.boardCodes);
+      }
       setComponents(snap.components);
       setExtraWires(snap.extraWires ?? []);
+      if (snap.enclosureConfig && typeof snap.enclosureConfig === 'object') {
+        setEnclosureConfig((prev) =>
+          clampEnclosureConfigToHardware(
+            { ...prev, ...snap.enclosureConfig },
+            nextPose,
+            nextPresent,
+            snap.components,
+          ),
+        );
+      }
       setActiveSection('simulator');
     },
-    [persistedSdFiles],
+    [persistedSdFiles, boardPresent, boardPose],
   );
 
   const handleSendSerial = useCallback((text: string) => {
     workerClientRef.current?.sendSerial(text);
+    for (const session of serialSessionsRef.current.values()) {
+      void session.sendLine(text);
+    }
   }, []);
+
+  // Forward 3D virtual environment sensor changes to physically linked boards (throttled)
+  useEffect(() => {
+    if (hardwareLinks.length === 0) return;
+    const activeSensorTargets = hardwareLinks.filter((l) => l.sync3dSensorsToBoard);
+    if (activeSensorTargets.length === 0) return;
+    const timer = window.setTimeout(() => {
+      const cmd = encodeEnvToHardwareCommand(effectiveEnvInputs);
+      for (const link of activeSensorTargets) {
+        const session = serialSessionsRef.current.get(link.sceneBoardId);
+        if (session) {
+          void session.sendLine(cmd);
+        }
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [effectiveEnvInputs, hardwareLinks]);
+
+  // Clean up any open physical Web Serial ports on unmount
+  useEffect(() => {
+    const sessions = serialSessionsRef.current;
+    return () => {
+      for (const session of sessions.values()) {
+        void session.close();
+      }
+      sessions.clear();
+    };
+  }, []);
+
+  const handleLinkHardwareBoard = useCallback(
+    (link: BoardLinkRecord, serialSession: LiveSerialSession | null) => {
+      const prevSession = serialSessionsRef.current.get(link.sceneBoardId);
+      if (prevSession && prevSession !== serialSession) {
+        void prevSession.close();
+      }
+      if (serialSession) {
+        serialSessionsRef.current.set(link.sceneBoardId, serialSession);
+      }
+      setHardwareLinks((prev) => [
+        ...prev.filter((item) => item.sceneBoardId !== link.sceneBoardId),
+        link,
+      ]);
+      // Hardware Conflict Guard: stop software emulation on main board when physical twin takes over
+      if (link.sceneBoardId === 'main' && isRunning) {
+        setIsRunning(false);
+        workerClientRef.current?.stop();
+        piezoSynth.stop();
+      }
+      setFocusedBoardTrigger((prev) => ({
+        boardId: link.sceneBoardId,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      showCodeFeedback(
+        lang === 'th'
+          ? `เชื่อมบอร์ดจริง ${link.sceneBoardId} (${link.sceneModelId}) สำเร็จ`
+          : `Linked real board ${link.sceneBoardId} (${link.sceneModelId})`,
+      );
+    },
+    [isRunning, lang, showCodeFeedback],
+  );
+
+  const handleUnlinkHardwareBoard = useCallback(
+    (sceneBoardId: string) => {
+      const session = serialSessionsRef.current.get(sceneBoardId);
+      if (session) {
+        void session.close();
+        serialSessionsRef.current.delete(sceneBoardId);
+      }
+      setHardwareLinks((prev) => prev.filter((item) => item.sceneBoardId !== sceneBoardId));
+      showCodeFeedback(
+        lang === 'th' ? 'ยกเลิกการเชื่อมบอร์ดจริงแล้ว' : 'Unlinked physical hardware board',
+      );
+    },
+    [lang, showCodeFeedback],
+  );
+
+  const handleUpdateHardwareLinkSettings = useCallback(
+    (
+      sceneBoardId: string,
+      patch: Partial<Pick<BoardLinkRecord, 'syncBoardTo3d' | 'sync3dSensorsToBoard'>>,
+    ) => {
+      setHardwareLinks((prev) =>
+        prev.map((item) => (item.sceneBoardId === sceneBoardId ? { ...item, ...patch } : item)),
+      );
+    },
+    [],
+  );
+
+  const hardwareLinksRef = useRef<BoardLinkRecord[]>(hardwareLinks);
+  useEffect(() => {
+    hardwareLinksRef.current = hardwareLinks;
+  }, [hardwareLinks]);
+
+  const handleIncomingTwinFrame = useCallback(
+    (sceneBoardId: string, boardLabel: string, frame: HardwareTwinFrame) => {
+      const link = hardwareLinksRef.current.find((l) => l.sceneBoardId === sceneBoardId);
+      setHardwareLinks((prev) =>
+        prev.map((item) =>
+          item.sceneBoardId === sceneBoardId
+            ? { ...item, frameCount: item.frameCount + 1, lastFrameAt: Date.now() }
+            : item,
+        ),
+      );
+      if (link && !link.syncBoardTo3d) return;
+      setSimState((prev) => {
+        const next = applyTwinFrameToSimulationState(prev, frame, sceneBoardId, boardLabel);
+        simLiveStore.pushState(next, true);
+        return next;
+      });
+    },
+    [simLiveStore],
+  );
+
+  const handleFocusBoardCode = useCallback((sceneBoardId: string) => {
+    setActiveSection('simulator');
+    setFocusedBoardTrigger((prev) => ({
+      boardId: sceneBoardId,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, []);
+
+  const handleInsertTwinShim = useCallback(
+    (sceneBoardId: string, shimCode: string) => {
+      const mergeShim = (existing: string) => {
+        if (existing.includes('studioTwinBegin')) return existing;
+        return `${shimCode.trim()}\n\n${existing}`;
+      };
+      if (sceneBoardId === 'main') {
+        setCode((prev) => mergeShim(prev));
+      } else {
+        setBoardCodes((prev) => ({
+          ...prev,
+          [sceneBoardId]: mergeShim(prev[sceneBoardId] ?? ''),
+        }));
+      }
+      setActiveSection('simulator');
+      setFocusedBoardTrigger((prev) => ({
+        boardId: sceneBoardId,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      showCodeFeedback(
+        lang === 'th'
+          ? 'แทรกโค้ด 3D Digital Twin Shim ลงในบอร์ดที่เลือกแล้ว'
+          : 'Inserted 3D Digital Twin Shim into selected board sketch',
+      );
+    },
+    [lang, showCodeFeedback],
+  );
+
+  // Latest workspace snapshot ref so MCP tools & long-poll worker never read stale closures
+  const latestWorkspaceRef = useRef<StudioWorkspaceSnapshot>({
+    projectName,
+    boardPresent,
+    boardPose,
+    code,
+    boardCodes,
+    components,
+    extraWires,
+    enclosureConfig,
+    showEnclosureInSim,
+    enclosureMetrics,
+    engineMode,
+    envInputs: effectiveEnvInputs,
+    simState,
+    hardwareLinks,
+  });
+  useEffect(() => {
+    latestWorkspaceRef.current = {
+      projectName,
+      boardPresent,
+      boardPose,
+      code,
+      boardCodes,
+      components,
+      extraWires,
+      enclosureConfig,
+      showEnclosureInSim,
+      enclosureMetrics,
+      engineMode,
+      envInputs: effectiveEnvInputs,
+      simState,
+      hardwareLinks,
+    };
+  }, [
+    projectName,
+    boardPresent,
+    boardPose,
+    code,
+    boardCodes,
+    components,
+    extraWires,
+    enclosureConfig,
+    showEnclosureInSim,
+    enclosureMetrics,
+    engineMode,
+    effectiveEnvInputs,
+    simState,
+    hardwareLinks,
+  ]);
+
+  const applyStudioSnapshot = useCallback((snap: StudioWorkspaceSnapshot) => {
+    setProjectName(snap.projectName);
+    setBoardPresent(snap.boardPresent);
+    setBoardPose(snap.boardPose);
+    setCode(snap.code);
+    setBoardCodes(snap.boardCodes);
+    setComponents(snap.components);
+    setExtraWires(snap.extraWires);
+    setEnclosureConfig(snap.enclosureConfig);
+    setShowEnclosureInSim(snap.showEnclosureInSim);
+    setEngineMode(snap.engineMode);
+    setEnvInputs(snap.envInputs);
+    latestWorkspaceRef.current = snap;
+  }, []);
+
+  const triggerCamera = useCallback((preset: CameraPreset) => {
+    setCameraPresetTrigger((prev) => ({ preset, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const handleRunMcpTool = useCallback(
+    async (
+      toolName: string,
+      args: Record<string, unknown>,
+      source: 'external_mcp' | 'studio_bench' = 'studio_bench',
+    ): Promise<StudioCommandResult> => {
+      const beforeSnap = latestWorkspaceRef.current;
+      const result = await executeStudioCommand(beforeSnap, toolName, args, {
+        captureViewport: async (cameraPreset?: string) => {
+          if (
+            cameraPreset &&
+            ['iso', 'top', 'front', 'side', 'enclosure', 'print_bed'].includes(cameraPreset)
+          ) {
+            triggerCamera(cameraPreset as CameraPreset);
+            await new Promise((r) => window.setTimeout(r, 120));
+          }
+          return captureViewportRef.current?.() ?? null;
+        },
+        controlSimulation: (action) => {
+          if (action === 'start') {
+            void handleRunSimulation();
+          } else if (action === 'stop') {
+            handleStopSimulation();
+          } else if (action === 'reset') {
+            handleResetSimulation();
+          }
+        },
+      });
+
+      const hasUndoCheckpoint = Boolean(result.ok && result.mutated && result.nextSnapshot);
+      if (hasUndoCheckpoint && result.nextSnapshot) {
+        setMcpUndoStack((prev) => [...prev.slice(-14), beforeSnap]);
+        applyStudioSnapshot(result.nextSnapshot);
+      }
+
+      setMcpActionLogs((prev) => [
+        ...prev.slice(-49),
+        {
+          id: `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: Date.now(),
+          source,
+          toolName,
+          ok: result.ok,
+          mutated: result.mutated,
+          summary: result.summary,
+          hasUndoCheckpoint,
+        },
+      ]);
+
+      return result;
+    },
+    [
+      applyStudioSnapshot,
+      handleResetSimulation,
+      handleRunSimulation,
+      handleStopSimulation,
+      triggerCamera,
+    ],
+  );
+
+  const handleUndoLastAiStep = useCallback(() => {
+    setMcpUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const target = prev[prev.length - 1];
+      applyStudioSnapshot(target);
+      showCodeFeedback(
+        lang === 'th'
+          ? 'ย้อนกลับ Checkpoint ก่อนการเปลี่ยนแปลงของ AI แล้ว'
+          : 'Restored workspace checkpoint before last AI mutation',
+      );
+      return prev.slice(0, -1);
+    });
+  }, [applyStudioSnapshot, lang, showCodeFeedback]);
+
+  const handleStartMcpBridge = useCallback(async () => {
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true') {
+      setMcpBridgeState((prev) => ({
+        ...prev,
+        staticModeOnly: true,
+        connected: false,
+        connecting: false,
+      }));
+      return;
+    }
+    setMcpBridgeState((prev) => ({ ...prev, connecting: true, error: null }));
+    try {
+      const res = await fetch('/api/mcp/bridge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'start' }),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(
+          res.status === 404
+            ? 'MCP bridge API unavailable in static export build.'
+            : `Bridge start failed (${res.status}): ${text.slice(0, 120)}`,
+        );
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        sessionId?: string;
+        sessionToken?: string;
+        token?: string;
+        error?: string;
+      };
+      const issuedToken = data.sessionToken ?? data.token;
+      if (!data.ok || !issuedToken || !data.sessionId) {
+        throw new Error(data.error || 'Invalid MCP bridge response');
+      }
+      mcpTokenRef.current = issuedToken;
+      setMcpBridgeState({
+        connected: true,
+        connecting: false,
+        sessionId: data.sessionId,
+        sessionToken: issuedToken,
+        error: null,
+        staticModeOnly: false,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setMcpBridgeState((prev) => ({
+        ...prev,
+        connected: false,
+        connecting: false,
+        sessionId: null,
+        sessionToken: null,
+        error: msg,
+        staticModeOnly: msg.includes('404') || msg.includes('static'),
+      }));
+    }
+  }, []);
+
+  const handleStopMcpBridge = useCallback(async () => {
+    const token = mcpTokenRef.current;
+    mcpTokenRef.current = null;
+    setMcpBridgeState((prev) => ({
+      ...prev,
+      connected: false,
+      connecting: false,
+      sessionId: null,
+      sessionToken: null,
+      error: null,
+    }));
+    if (token) {
+      try {
+        await fetch('/api/mcp/bridge', {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Ignore network errors on close
+      }
+    }
+  }, []);
+
+  // Background long-poll worker receiving external MCP tool calls while bridge is active
+  const runMcpToolRef = useRef(handleRunMcpTool);
+  useEffect(() => {
+    runMcpToolRef.current = handleRunMcpTool;
+  }, [handleRunMcpTool]);
+
+  useEffect(() => {
+    if (!mcpBridgeState.connected || !mcpBridgeState.sessionToken) return;
+    const activeToken = mcpBridgeState.sessionToken;
+    const abortCtrl = new AbortController();
+    let cancelled = false;
+
+    const pollLoop = async () => {
+      while (!cancelled && mcpTokenRef.current === activeToken) {
+        try {
+          const res = await fetch('/api/mcp/bridge?waitMs=12000', {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${activeToken}` },
+            signal: abortCtrl.signal,
+          });
+          if (res.status === 401) {
+            if (!cancelled) {
+              mcpTokenRef.current = null;
+              setMcpBridgeState((prev) => ({
+                ...prev,
+                connected: false,
+                sessionId: null,
+                sessionToken: null,
+                error: 'MCP bridge session expired.',
+              }));
+            }
+            break;
+          }
+          if (!res.ok) {
+            await new Promise((r) => window.setTimeout(r, 1500));
+            continue;
+          }
+          const payload = (await res.json()) as {
+            command?: {
+              commandId: string;
+              toolName: string;
+              args: Record<string, unknown>;
+            } | null;
+          };
+          if (payload.command && !cancelled) {
+            const cmdResult = await runMcpToolRef.current(
+              payload.command.toolName,
+              payload.command.args ?? {},
+              'external_mcp',
+            );
+            await fetch('/api/mcp/bridge', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${activeToken}`,
+              },
+              body: JSON.stringify({
+                action: 'result',
+                commandId: payload.command.commandId,
+                result: {
+                  ok: cmdResult.ok,
+                  toolName: cmdResult.toolName,
+                  mutated: cmdResult.mutated,
+                  summary: cmdResult.summary,
+                  data: cmdResult.data,
+                  error: cmdResult.error,
+                },
+              }),
+              signal: abortCtrl.signal,
+            });
+          }
+        } catch (err) {
+          if (cancelled || (err instanceof Error && err.name === 'AbortError')) break;
+          await new Promise((r) => window.setTimeout(r, 1200));
+        }
+      }
+    };
+
+    void pollLoop();
+    return () => {
+      cancelled = true;
+      abortCtrl.abort();
+    };
+  }, [mcpBridgeState.connected, mcpBridgeState.sessionToken]);
 
   // Load shared public/owned cloud project when URL includes ?project=<id>
   useEffect(() => {
@@ -1453,9 +2128,6 @@ export default function Esp32StudioApp({
       .then((proj) => {
         if (active && proj) {
           handleLoadCloudProject(proj);
-          if (cloudUser && proj.ownerId === cloudUser.uid) {
-            setActiveCloudProjectId(proj.id);
-          }
         }
       })
       .catch(() => {
@@ -1464,11 +2136,7 @@ export default function Esp32StudioApp({
     return () => {
       active = false;
     };
-  }, [cloudUser, handleLoadCloudProject]);
-
-  const triggerCamera = (preset: CameraPreset) => {
-    setCameraPresetTrigger((prev) => ({ preset, seq: (prev?.seq ?? 0) + 1 }));
-  };
+  }, [handleLoadCloudProject]);
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-[#F2E8DA] text-[#1C1917] overflow-x-hidden">
@@ -1493,9 +2161,10 @@ export default function Esp32StudioApp({
         </a>
 
         {/* Zone 2: Single-line Workspace Tabs */}
-        <nav aria-label="Workspace Sections" className="hidden md:flex items-center gap-6">
+        <nav aria-label="Workspace Sections" className="hidden md:flex items-center gap-4 lg:gap-6">
           {(
             [
+              { id: 'work', label: t.navWork },
               { id: 'simulator', label: t.navSimulator },
               { id: 'components', label: t.navComponents },
               { id: 'enclosure', label: t.navEnclosure },
@@ -1508,6 +2177,7 @@ export default function Esp32StudioApp({
               <button
                 key={item.id}
                 type="button"
+                data-testid={`nav-tab-${item.id}`}
                 onClick={() => setActiveSection(item.id)}
                 className={`py-1 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
@@ -1544,6 +2214,7 @@ export default function Esp32StudioApp({
       <div className="flex md:hidden items-center gap-1 px-3 py-2 border-b border-[#D6C6AF] bg-[#EAE0D0] overflow-x-auto shrink-0">
         {(
           [
+            { id: 'work', label: t.navWork },
             { id: 'simulator', label: t.navSimulator },
             { id: 'components', label: t.navComponents },
             { id: 'enclosure', label: t.navEnclosure },
@@ -1554,6 +2225,7 @@ export default function Esp32StudioApp({
           <button
             key={item.id}
             type="button"
+            data-testid={`mobile-nav-tab-${item.id}`}
             onClick={() => setActiveSection(item.id)}
             className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
               activeSection === item.id
@@ -1566,7 +2238,7 @@ export default function Esp32StudioApp({
         ))}
       </div>
 
-      {/* Main Open Freeform Creative Workbench OR Dedicated Templates Gallery */}
+      {/* Main Open Freeform Creative Workbench OR Dedicated Templates / Work Gallery */}
       <main className="flex-1 flex flex-col lg:flex-row min-h-0">
         {activeSection === 'templates' ? (
           <TemplateLibraryView
@@ -1575,6 +2247,29 @@ export default function Esp32StudioApp({
             currentPartCount={components.length}
             onCreateFromTemplate={handleLoadPreset}
             onAddToSimulator={handleMergePreset}
+            onBackToSimulator={() => setActiveSection('simulator')}
+          />
+        ) : activeSection === 'work' ? (
+          <WorkLibraryView
+            lang={lang}
+            t={t}
+            projectName={projectName}
+            boardPresent={boardPresent}
+            boardPose={boardPose}
+            code={code}
+            boardCodes={boardCodes}
+            components={components}
+            extraWires={extraWires}
+            enclosureConfig={enclosureConfig}
+            activeCloudProjectId={activeCloudProjectId}
+            activeLocalWorkId={activeLocalWorkId}
+            remixProvenance={remixProvenance}
+            onChangeActiveCloudProjectId={setActiveCloudProjectId}
+            onChangeActiveLocalWorkId={setActiveLocalWorkId}
+            onOpenWork={handleOpenWork}
+            onRemixWork={handleRemixWork}
+            onAddWorkToSimulator={handleAddWorkToSimulator}
+            onRestoreSnapshot={handleRestoreCloudSnapshot}
             onBackToSimulator={() => setActiveSection('simulator')}
           />
         ) : (
@@ -1617,6 +2312,34 @@ export default function Esp32StudioApp({
                   </button>
                 )}
               </div>
+
+              {viewedPublicProject && (
+                <div
+                  data-testid="studio-public-attribution"
+                  className="mt-1.5 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6]/95 text-[11px] text-stone-700"
+                >
+                  <span>
+                    {lang === 'th'
+                      ? `ผลงานสาธารณะโดย ${viewedPublicProject.ownerName}`
+                      : `Public work by ${viewedPublicProject.ownerName}`}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="studio-remix-public-btn"
+                    onClick={handleRemixCurrentPublic}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EA580C] hover:bg-[#C2410C] text-white text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <GitFork className="w-3 h-3" />
+                    <span>{lang === 'th' ? 'Remix เป็นงานฉัน' : 'Remix to My Work'}</span>
+                  </button>
+                </div>
+              )}
+
+              {!viewedPublicProject && remixProvenance && (
+                <div className="mt-1 text-[11px] font-medium text-[#C2410C]">
+                  Remixed from {remixProvenance.remixedFromTitle}
+                </div>
+              )}
 
               {boardInfoOpen && boardPresent && (
                 <div
@@ -1669,6 +2392,65 @@ export default function Esp32StudioApp({
             <div className="pointer-events-auto flex items-center gap-1.5">
               <button
                 type="button"
+                data-testid="hardware-link-btn"
+                onClick={() => setHardwareLinkOpen(true)}
+                aria-label={lang === 'th' ? 'เชื่อมบอร์ดจริงผ่าน USB' : 'Link Physical USB Board'}
+                title={
+                  lang === 'th'
+                    ? 'เชื่อมบอร์ดจริงผ่าน Web Serial + ล็อกรุ่นให้ตรงกัน 100% + ซิงก์ 3D Digital Twin'
+                    : 'Link Real USB Board via Web Serial with Strict Same-Model Guard & 3D Twin'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  hardwareLinks.length > 0
+                    ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
+                    : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
+                }`}
+              >
+                <Usb className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                <span className="hidden lg:inline">
+                  {hardwareLinks.length > 0
+                    ? lang === 'th'
+                      ? `บอร์ดจริง (${hardwareLinks.length})`
+                      : `HW (${hardwareLinks.length})`
+                    : lang === 'th'
+                      ? 'เชื่อมบอร์ดจริง'
+                      : 'Link Board'}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="mcp-studio-btn"
+                onClick={() => setMcpDrawerOpen(true)}
+                aria-label={lang === 'th' ? 'เชื่อมต่อ AI ผ่าน MCP' : 'MCP AI Bridge'}
+                title={
+                  lang === 'th'
+                    ? 'เชื่อมต่อ AI ภายนอก (Cursor / Claude / Gemini) ผ่าน MCP เพื่อออกแบบ 3D, เขียนโค้ด, ทดสอบ และทำกล่อง'
+                    : 'Connect External AI Clients via MCP to Design 3D Circuits, Firmware, Tests & Enclosures'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  mcpBridgeState.connected
+                    ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
+                    : 'border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-stone-800'
+                }`}
+              >
+                <Plug className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                <span className="hidden lg:inline">
+                  {mcpBridgeState.connected ? 'MCP Live' : 'MCP AI'}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="studio-buildpack-btn"
+                onClick={() => setStudioBuildPackOpen(true)}
+                aria-label="Build Pack (BOM & Wiring & STL)"
+                title={lang === 'th' ? 'ดู BOM น็อต ตารางต่อสาย และพิมพ์กล่อง STL' : 'Open Build Pack (BOM, Wiring, STL)'}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-semibold text-stone-800 cursor-pointer whitespace-nowrap"
+              >
+                <Package className="w-3.5 h-3.5 text-[#EA580C]" />
+                <span className="hidden xl:inline">Build Pack</span>
+              </button>
+              <button
+                type="button"
                 data-testid="cloud-projects-btn"
                 onClick={() => setCloudDrawerOpen(true)}
                 aria-label={lang === 'th' ? 'บัญชีสมาชิกและคลังโปรเจกต์ Cloud' : 'Cloud Account & Projects'}
@@ -1693,20 +2475,20 @@ export default function Esp32StudioApp({
                 onClick={handleSaveJson}
                 aria-label={t.saveJson}
                 title={t.saveJson}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-medium text-stone-800 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-medium text-stone-800 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Save className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">{t.saveJson}</span>
+                <Save className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden 2xl:inline">{t.saveJson}</span>
               </button>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 aria-label={t.loadJson}
                 title={t.loadJson}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-medium text-stone-800 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#CDBEAA] bg-[#FAF3E6] hover:bg-[#EAE0D0] text-xs font-medium text-stone-800 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">{t.loadJson}</span>
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden 2xl:inline">{t.loadJson}</span>
               </button>
               <input
                 ref={fileInputRef}
@@ -1802,6 +2584,7 @@ export default function Esp32StudioApp({
             onCursorInsertCode={handleCursorInsertCode}
             onDeleteTarget={handleDeleteTarget}
             onEnclosureBuilt={handleEnclosureBuilt}
+            captureViewportRef={captureViewportRef}
           />
 
           {/* Bottom-Center Viewport Control Dock (Collapsible via button or H key) */}
@@ -2131,6 +2914,8 @@ export default function Esp32StudioApp({
                   }}
                   codeFeedback={codeFeedback}
                   spatialSensorInfo={spatialSensorInfo}
+                  focusedBoardTrigger={focusedBoardTrigger}
+                  linkedBoardIds={hardwareLinks.map((l) => l.sceneBoardId)}
                 />
               )}
 
@@ -2179,6 +2964,7 @@ export default function Esp32StudioApp({
                   onChangeConfig={handleUpdateEnclosureConfig}
                   onExportStl={handleExportStl}
                   lastExportMessage={lastExportMessage}
+                  onOpenBuildPack={() => setStudioBuildPackOpen(true)}
                 />
               )}
 
@@ -2218,6 +3004,60 @@ export default function Esp32StudioApp({
         enclosureConfig={enclosureConfig}
         onLoadProject={handleLoadCloudProject}
         onRestoreSnapshot={handleRestoreCloudSnapshot}
+        onOpenWorkHub={() => setActiveSection('work')}
+      />
+
+      <HardwareLinkDrawer
+        open={hardwareLinkOpen}
+        onClose={() => setHardwareLinkOpen(false)}
+        lang={lang}
+        boardPresent={boardPresent}
+        components={components}
+        extraWires={extraWires}
+        code={code}
+        boardCodes={boardCodes}
+        simState={simState}
+        hardwareLinks={hardwareLinks}
+        onLinkBoard={handleLinkHardwareBoard}
+        onUnlinkBoard={handleUnlinkHardwareBoard}
+        onUpdateLinkSettings={handleUpdateHardwareLinkSettings}
+        onIncomingTwinFrame={handleIncomingTwinFrame}
+        onFocusBoardCode={handleFocusBoardCode}
+        onInsertTwinShim={handleInsertTwinShim}
+      />
+
+      <McpStudioDrawer
+        open={mcpDrawerOpen}
+        onClose={() => setMcpDrawerOpen(false)}
+        lang={lang}
+        bridgeState={mcpBridgeState}
+        onStartBridge={handleStartMcpBridge}
+        onStopBridge={handleStopMcpBridge}
+        onRunTool={handleRunMcpTool}
+        actionLogs={mcpActionLogs}
+        canUndo={mcpUndoStack.length > 0}
+        undoCount={mcpUndoStack.length}
+        onUndoLastAiStep={handleUndoLastAiStep}
+      />
+
+      <BuildPackModal
+        open={studioBuildPackOpen}
+        onClose={() => setStudioBuildPackOpen(false)}
+        lang={lang}
+        subject={{
+          title: projectName,
+          authorName:
+            viewedPublicProject?.ownerName ??
+            cloudUser?.displayName ??
+            'Local Maker',
+          boardPresent,
+          boardPose,
+          code,
+          boardCodes,
+          components,
+          extraWires,
+          enclosureConfig,
+        }}
       />
     </div>
   );

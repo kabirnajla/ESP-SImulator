@@ -40,8 +40,21 @@ function toMillis(val: unknown): number {
   return Date.now();
 }
 
+function mapBoardPose(raw: unknown): BoardPose {
+  const pose = (raw && typeof raw === 'object' ? raw : {}) as Partial<BoardPose>;
+  const out: BoardPose = {
+    xMm: Number(pose.xMm ?? 0),
+    zMm: Number(pose.zMm ?? 0),
+    rotationDeg: Number(pose.rotationDeg ?? 0),
+  };
+  if (typeof pose.yMm === 'number' && Number.isFinite(pose.yMm)) out.yMm = pose.yMm;
+  if (typeof pose.rotXDeg === 'number' && Number.isFinite(pose.rotXDeg)) out.rotXDeg = pose.rotXDeg;
+  if (typeof pose.rotZDeg === 'number' && Number.isFinite(pose.rotZDeg)) out.rotZDeg = pose.rotZDeg;
+  if (typeof pose.standVertical === 'boolean') out.standVertical = pose.standVertical;
+  return out;
+}
+
 function mapProjectDoc(id: string, data: Record<string, unknown>): CloudProjectRecord {
-  const pose = (data.boardPose ?? { xMm: 0, zMm: 0, rotationDeg: 0 }) as BoardPose;
   return {
     id,
     ownerId: String(data.ownerId ?? ''),
@@ -52,11 +65,7 @@ function mapProjectDoc(id: string, data: Record<string, unknown>): CloudProjectR
       data.kind === 'lab' || data.kind === 'template' ? data.kind : 'project',
     visibility: data.visibility === 'public' ? 'public' : 'private',
     boardPresent: data.boardPresent !== false,
-    boardPose: {
-      xMm: Number(pose.xMm ?? 0),
-      zMm: Number(pose.zMm ?? 0),
-      rotationDeg: Number(pose.rotationDeg ?? 0),
-    },
+    boardPose: mapBoardPose(data.boardPose),
     code: String(data.code ?? ''),
     boardCodes:
       data.boardCodes && typeof data.boardCodes === 'object'
@@ -71,6 +80,14 @@ function mapProjectDoc(id: string, data: Record<string, unknown>): CloudProjectR
     enclosureConfig: (data.enclosureConfig ?? {}) as EnclosureConfig,
     tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
     labNote: String(data.labNote ?? ''),
+    remixedFromId:
+      typeof data.remixedFromId === 'string' && data.remixedFromId.length > 0
+        ? data.remixedFromId
+        : undefined,
+    remixedFromTitle:
+      typeof data.remixedFromTitle === 'string' && data.remixedFromTitle.length > 0
+        ? data.remixedFromTitle
+        : undefined,
     createdAtMs: toMillis(data.createdAt),
     updatedAtMs: toMillis(data.updatedAt),
   };
@@ -178,6 +195,8 @@ export async function saveCloudProject(params: {
   enclosureConfig: EnclosureConfig;
   tags?: string[];
   labNote?: string;
+  remixedFromId?: string;
+  remixedFromTitle?: string;
 }): Promise<CloudProjectRecord> {
   const ownerName =
     params.user.displayName || params.user.email?.split('@')[0] || 'Maker';
@@ -198,6 +217,8 @@ export async function saveCloudProject(params: {
     enclosureConfig: params.enclosureConfig,
     tags: params.tags,
     labNote: params.labNote,
+    remixedFromId: params.remixedFromId,
+    remixedFromTitle: params.remixedFromTitle,
   });
 
   const isUpdate =
@@ -272,8 +293,12 @@ export async function createLabSnapshot(params: {
   note?: string;
   status?: 'draft' | 'submitted';
   code: string;
+  boardPresent?: boolean;
+  boardPose?: BoardPose;
+  boardCodes?: Record<string, string>;
   components: PlacedComponent[];
   extraWires: WireConnection[];
+  enclosureConfig?: EnclosureConfig;
 }): Promise<CloudSnapshotRecord> {
   const sanitized = sanitizeSnapshotPayload({
     projectId: params.projectId,
@@ -282,8 +307,12 @@ export async function createLabSnapshot(params: {
     note: params.note,
     status: params.status,
     code: params.code,
+    boardPresent: params.boardPresent,
+    boardPose: params.boardPose,
+    boardCodes: params.boardCodes,
     components: params.components,
     extraWires: params.extraWires,
+    enclosureConfig: params.enclosureConfig,
   });
   const snapId = generateSafeFirestoreId('snap');
   const path = `projects/${params.projectId}/snapshots/${snapId}`;
@@ -331,12 +360,22 @@ export async function listProjectSnapshots(
               ? data.status
               : 'draft',
           code: String(data.code ?? ''),
+          boardPresent: typeof data.boardPresent === 'boolean' ? data.boardPresent : undefined,
+          boardPose: data.boardPose ? mapBoardPose(data.boardPose) : undefined,
+          boardCodes:
+            data.boardCodes && typeof data.boardCodes === 'object'
+              ? (data.boardCodes as Record<string, string>)
+              : undefined,
           components: Array.isArray(data.components)
             ? (data.components as PlacedComponent[])
             : [],
           extraWires: Array.isArray(data.extraWires)
             ? (data.extraWires as WireConnection[])
             : [],
+          enclosureConfig:
+            data.enclosureConfig && typeof data.enclosureConfig === 'object'
+              ? (data.enclosureConfig as EnclosureConfig)
+              : undefined,
           createdAtMs: toMillis(data.createdAt),
           updatedAtMs: toMillis(data.updatedAt),
         } satisfies CloudSnapshotRecord;
