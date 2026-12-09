@@ -7,7 +7,7 @@ import {
   findPinByLabel,
   getComponentPinDefs,
 } from './esp32Pinout';
-import { validateSpatialRealism } from './spatialRealism';
+import { computeYawToFaceTarget, validateSpatialRealism } from './spatialRealism';
 import {
   auditCircuitWiring,
   buildCircuitNetlist,
@@ -135,7 +135,8 @@ export const MCP_ACTION_CATALOG: McpToolSchema[] = [
       properties: {
         items: {
           type: 'array',
-          description: 'Array of { id?, type, label?, xMm?, zMm?, yMm?, rotationDeg?, color?, autoWire? }',
+          description:
+            'Array of { id?, type, label?, xMm?, zMm?, yMm?, rotationDeg?, rotXDeg?, rotZDeg?, standVertical?, faceTarget?: string | { xMm, zMm }, color?, autoWire? }',
         },
         replaceAll: {
           type: 'boolean',
@@ -431,7 +432,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
     name: 'studio_execute',
     category: 'gateway',
     description:
-      'Batch-execute one or more ESP32 Studio actions sequentially in one turn with a single Undo checkpoint. Spatial design rules: inspect catalog metadata (role, frontAxis, pinSide, mountingZone, interactionZone, keepOutMm) first; keep ui_display (OLED/LCD) upright (rotationDeg near 0), orient sensing_directional (hcsr04/pir/radar) with standVertical: true so frontAxis faces target_prop unobstructed, keep microsd/USB ports facing outer edges, keep external_stage props (prop_car/prop_box/prop_water_tank) outside enclosures within actuator reach, and finish wiring with organize_wires (strategy:"perimeter_bus") to route neatly around keepOutMm without occluding displays or sensors. Each item in actions requires "action" plus its parameters: set_main_board ({present: boolean, pose?: {xMm?, zMm?, rotationDeg?}}), upsert_components ({items, replaceAll?}), remove_components ({ids}), set_wiring ({connect?: [{from: {kind:"esp32", pinLabel:"D2"} | {kind:"comp", compId, pinKey}, to: {kind:"esp32", pinLabel} | {kind:"comp", compId, pinKey}, color?, route?}], disconnectExtraWireIds?, disconnectComponentPins?, wireRoutes?, wireClips?, removeClipIds?}), organize_wires ({strategy, wireIds?, preserveCustom?, bundleBy?, addClips?, verbose?}), inspect_wire_clearance ({verbose?}), update_firmware ({boardId?, code, engineMode?}), compile_firmware ({board?, boardId?}), control_simulation ({command: "start"|"stop"|"reset"}), set_environment_inputs ({temperatureC?, humidityPct?, distanceCm?, lightLux?, motionDetected?, gasPpm?, soilMoisturePct?, potValues?, buttonStates?}), run_test_scenario ({durationMs?, envOverrides?, assertions?}), design_enclosure ({patch?, autoFit?, showInSimulator?, addCutout?}), capture_3d_viewport ({cameraPreset?}), validate_circuit_and_layout ({}), read_debug_telemetry ({}), link_hardware_board ({sceneBoardId?, probeHandshakeBanner?, includeTwinShim?}).',
+      'Batch-execute one or more ESP32 Studio actions sequentially in one turn with a single Undo checkpoint. Spatial design rules: inspect catalog metadata (role, frontAxis, pinSide, mountingZone, interactionZone, keepOutMm) first; keep ui_display (OLED/LCD) upright (rotationDeg near 0 so text reads right-side-up from iso camera), orient sensing_directional (hcsr04/pir/radar) with standVertical: true or pass faceTarget: "<targetCompId>" | {xMm, zMm} in upsert_components to auto-compute rotationDeg and standVertical so frontAxis faces the target unobstructed, keep microsd/USB ports facing outer edges, keep external_stage props (prop_car/prop_box/prop_water_tank) outside enclosures within actuator reach, and finish wiring with organize_wires (strategy:"perimeter_bus") to route neatly around keepOutMm without occluding displays or sensors. Each item in actions requires "action" plus its parameters: set_main_board ({present: boolean, pose?: {xMm?, zMm?, rotationDeg?}}), upsert_components ({items: [{id?, type, label?, xMm?, zMm?, yMm?, rotationDeg?, rotXDeg?, rotZDeg?, standVertical?, faceTarget?: string | {xMm, zMm}, color?, autoWire?}], replaceAll?}), remove_components ({ids}), set_wiring ({connect?: [{from: {kind:"esp32", pinLabel:"D2"} | {kind:"comp", compId, pinKey}, to: {kind:"esp32", pinLabel} | {kind:"comp", compId, pinKey}, color?, route?}], disconnectExtraWireIds?, disconnectComponentPins?, wireRoutes?, wireClips?, removeClipIds?}), organize_wires ({strategy, wireIds?, preserveCustom?, bundleBy?, addClips?, verbose?}), inspect_wire_clearance ({verbose?}), update_firmware ({boardId?, code, engineMode?}), compile_firmware ({board?, boardId?}), control_simulation ({command: "start"|"stop"|"reset"}), set_environment_inputs ({temperatureC?, humidityPct?, distanceCm?, lightLux?, motionDetected?, gasPpm?, soilMoisturePct?, potValues?, buttonStates?}), run_test_scenario ({durationMs?, envOverrides?, assertions?}), design_enclosure ({patch?, autoFit?, showInSimulator?, addCutout?}), capture_3d_viewport ({cameraPreset?}), validate_circuit_and_layout ({}), read_debug_telemetry ({}), link_hardware_board ({sceneBoardId?, probeHandshakeBanner?, includeTwinShim?}).',
     mutatesWorkspace: true,
     inputSchema: {
       type: 'object',
@@ -497,7 +498,12 @@ export interface StudioWorkspaceSnapshot {
 
 export interface StudioCommandHooks {
   captureViewport?: (cameraPreset?: string) => Promise<string | null> | string | null;
-  controlSimulation?: (action: 'start' | 'stop' | 'reset') => void;
+  controlSimulation?: (
+    action: 'start' | 'stop' | 'reset',
+    snapshot?: StudioWorkspaceSnapshot,
+  ) => void | Promise<SimulationState | void>;
+  syncWorkspaceSnapshot?: (snapshot: StudioWorkspaceSnapshot) => void | Promise<void>;
+  readLiveSimState?: () => SimulationState | null;
 }
 
 export interface StudioCommandResult {
@@ -936,12 +942,49 @@ export async function executeStudioCommand(
               return copy;
             })();
 
+      if (actionName === 'capture_3d_viewport' && didMutate && hooks.syncWorkspaceSnapshot) {
+        await hooks.syncWorkspaceSnapshot(workingSnap);
+        await new Promise((r) => setTimeout(r, 45));
+      }
+
       const res = await executeSingleStudioCommand(workingSnap, actionName, rawActionArgs, hooks);
       if (res.mutated && res.nextSnapshot) {
         workingSnap = res.nextSnapshot;
         didMutate = true;
       } else if (res.mutated) {
         didMutate = true;
+      }
+
+      if (actionName === 'control_simulation' && res.ok) {
+        const simCmd =
+          rawActionArgs.command ??
+          rawActionArgs.simAction ??
+          rawActionArgs.mode ??
+          rawActionArgs.state ??
+          rawActionArgs.action;
+        const hasMoreSteps = i < Math.min(rawList.length, 30) - 1;
+        const hasLiveHooks = Boolean(
+          hooks.controlSimulation || hooks.readLiveSimState || hooks.captureViewport,
+        );
+        if (hasMoreSteps && hasLiveHooks) {
+          if (simCmd === 'start' || simCmd === 'reset') {
+            await new Promise((r) => setTimeout(r, 180));
+          } else {
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          const liveSim = hooks.readLiveSimState?.();
+          if (liveSim) {
+            workingSnap = {
+              ...workingSnap,
+              simState:
+                simCmd === 'start'
+                  ? { ...liveSim, running: true }
+                  : simCmd === 'stop' || simCmd === 'reset'
+                    ? { ...liveSim, running: false }
+                    : liveSim,
+            };
+          }
+        }
       }
 
       let sanitizedStepData = res.data;
@@ -1385,6 +1428,63 @@ async function executeSingleStudioCommand(
       let nextBoardPresent = snapshot.boardPresent;
       let nextBoardPose = { ...snapshot.boardPose };
       const upsertedIds: string[] = [];
+      const pendingFaceTargets: Array<{ compId: string; faceTarget: unknown }> = [];
+
+      const resolve3DPose = (
+        obj: Record<string, unknown>,
+        spec: (typeof COMPONENT_CATALOG)[ComponentType] | undefined,
+        cur?: PlacedComponent,
+      ): {
+        rotXDeg: number;
+        rotZDeg: number;
+        standVertical: boolean;
+        yMm: number;
+      } => {
+        const hasRotX = typeof obj.rotXDeg === 'number' && Number.isFinite(obj.rotXDeg);
+        const hasRotZ = typeof obj.rotZDeg === 'number' && Number.isFinite(obj.rotZDeg);
+        const hasStand = typeof obj.standVertical === 'boolean';
+        const hasY = typeof obj.yMm === 'number' && Number.isFinite(obj.yMm);
+        const hasFaceTarget = obj.faceTarget !== undefined && obj.faceTarget !== null;
+
+        // Components whose physical front faces local +Y (e.g. HC-SR04, PIR, Radar, OLED, LCD, Camera, Fan)
+        // pitch 90° around X to stand upright facing world +Z; floor-mounted components already face +Z/+X.
+        const frontAxis = spec?.frontAxis;
+        const uprightPitchDeg = frontAxis === '+Y' ? 90 : 0;
+        const autoStandForFaceTarget =
+          hasFaceTarget &&
+          !hasRotX &&
+          !hasStand &&
+          (spec?.role === 'sensing_directional' || spec?.type === 'esp32_cam');
+
+        let rotXDeg: number;
+        if (hasRotX) {
+          rotXDeg = obj.rotXDeg as number;
+        } else if (hasStand) {
+          rotXDeg = obj.standVertical ? uprightPitchDeg : 0;
+        } else if (autoStandForFaceTarget) {
+          rotXDeg = uprightPitchDeg;
+        } else if (cur) {
+          rotXDeg = cur.rotXDeg ?? (cur.standVertical ? uprightPitchDeg : 0);
+        } else {
+          rotXDeg = 0;
+        }
+
+        const normPitch = ((rotXDeg % 360) + 360) % 360;
+        const inferredVertical =
+          Math.abs(normPitch - 90) <= 15 || Math.abs(normPitch - 270) <= 15;
+        const standVertical = hasStand
+          ? (obj.standVertical as boolean)
+          : autoStandForFaceTarget
+            ? true
+            : hasRotX
+              ? inferredVertical
+              : (cur?.standVertical ?? false);
+
+        const rotZDeg = hasRotZ ? (obj.rotZDeg as number) : (cur?.rotZDeg ?? 0);
+        const yMm = hasY ? Math.max(0, obj.yMm as number) : (cur?.yMm ?? 0);
+
+        return { rotXDeg, rotZDeg, standVertical, yMm };
+      };
 
       for (let i = 0; i < Math.min(rawItems.length, 40); i++) {
         const raw = rawItems[i];
@@ -1392,10 +1492,29 @@ async function executeSingleStudioCommand(
         const obj = raw as Record<string, unknown>;
         if (String(obj.type ?? '') === 'esp32_devkit_v1' || obj.id === 'main' || obj.id === 'esp32') {
           nextBoardPresent = true;
+          const boardRotX =
+            typeof obj.rotXDeg === 'number' && Number.isFinite(obj.rotXDeg)
+              ? obj.rotXDeg
+              : obj.standVertical === true
+                ? 90
+                : obj.standVertical === false
+                  ? 0
+                  : nextBoardPose.rotXDeg;
+          const boardRotZ =
+            typeof obj.rotZDeg === 'number' && Number.isFinite(obj.rotZDeg)
+              ? obj.rotZDeg
+              : nextBoardPose.rotZDeg;
+          const boardYMm =
+            typeof obj.yMm === 'number' && Number.isFinite(obj.yMm)
+              ? Math.max(0, obj.yMm)
+              : nextBoardPose.yMm;
           nextBoardPose = {
             xMm: typeof obj.xMm === 'number' ? obj.xMm : nextBoardPose.xMm,
             zMm: typeof obj.zMm === 'number' ? obj.zMm : nextBoardPose.zMm,
             rotationDeg: typeof obj.rotationDeg === 'number' ? obj.rotationDeg : nextBoardPose.rotationDeg,
+            ...(boardYMm !== undefined ? { yMm: boardYMm } : {}),
+            ...(boardRotX !== undefined ? { rotXDeg: boardRotX } : {}),
+            ...(boardRotZ !== undefined ? { rotZDeg: boardRotZ } : {}),
           };
           upsertedIds.push('main');
           continue;
@@ -1405,10 +1524,20 @@ async function executeSingleStudioCommand(
 
         if (existingIdx >= 0) {
           const cur = nextComps[existingIdx];
+          const curSpec = COMPONENT_CATALOG[cur.type];
           const targetX = typeof obj.xMm === 'number' ? obj.xMm : cur.xMm;
           const targetZ = typeof obj.zMm === 'number' ? obj.zMm : cur.zMm;
           const nextRot = typeof obj.rotationDeg === 'number' ? obj.rotationDeg : cur.rotationDeg;
-          const fp = getComponentFootprint({ ...cur, rotationDeg: nextRot });
+          const pose3d = resolve3DPose(obj, curSpec, cur);
+          const candidate: PlacedComponent = {
+            ...cur,
+            rotationDeg: nextRot,
+            rotXDeg: pose3d.rotXDeg,
+            rotZDeg: pose3d.rotZDeg,
+            standVertical: pose3d.standVertical,
+            yMm: pose3d.yMm,
+          };
+          const fp = getComponentFootprint(candidate);
           const resolved = resolveNonOverlappingPose({
             movingId: cur.id,
             targetX,
@@ -1423,14 +1552,15 @@ async function executeSingleStudioCommand(
             enclosureConfig: snapshot.showEnclosureInSim ? snapshot.enclosureConfig : null,
           });
           nextComps[existingIdx] = {
-            ...cur,
+            ...candidate,
             label: typeof obj.label === 'string' ? obj.label.slice(0, 64) : cur.label,
             xMm: resolved.xMm,
             zMm: resolved.zMm,
-            yMm: typeof obj.yMm === 'number' ? obj.yMm : cur.yMm,
-            rotationDeg: nextRot,
             color: typeof obj.color === 'string' ? obj.color : cur.color,
           };
+          if (obj.faceTarget !== undefined && obj.faceTarget !== null) {
+            pendingFaceTargets.push({ compId: cur.id, faceTarget: obj.faceTarget });
+          }
           upsertedIds.push(cur.id);
         } else {
           const type = String(obj.type ?? '') as ComponentType;
@@ -1452,6 +1582,7 @@ async function executeSingleStudioCommand(
           const pinMap = autoWire
             ? autoAssignComponentPinMap(type, nextComps, nextExtraWires)
             : {};
+          const pose3d = resolve3DPose(obj, spec);
           const newComp: PlacedComponent = {
             id,
             type,
@@ -1461,10 +1592,11 @@ async function executeSingleStudioCommand(
                 : `${spec.nameEn.split(' ')[0]} ${nextComps.filter((c) => c.type === type).length + 1}`,
             xMm: typeof obj.xMm === 'number' ? obj.xMm : spawn.xMm,
             zMm: typeof obj.zMm === 'number' ? obj.zMm : spawn.zMm,
-            yMm: typeof obj.yMm === 'number' ? obj.yMm : 0,
+            yMm: pose3d.yMm,
             rotationDeg: typeof obj.rotationDeg === 'number' ? obj.rotationDeg : 0,
-            rotXDeg: 0,
-            rotZDeg: 0,
+            rotXDeg: pose3d.rotXDeg,
+            rotZDeg: pose3d.rotZDeg,
+            standVertical: pose3d.standVertical,
             pinMap,
             color: typeof obj.color === 'string' ? obj.color : type === 'led' ? '#EF4444' : undefined,
           };
@@ -1490,8 +1622,53 @@ async function executeSingleStudioCommand(
           }
 
           nextComps = [...nextComps, newComp];
+          if (obj.faceTarget !== undefined && obj.faceTarget !== null) {
+            pendingFaceTargets.push({ compId: newComp.id, faceTarget: obj.faceTarget });
+          }
           upsertedIds.push(newComp.id);
         }
+      }
+
+      // Pass 2: Resolve semantic `faceTarget` orientation after all items in this upsert batch exist
+      for (const req of pendingFaceTargets) {
+        const idx = nextComps.findIndex((c) => c.id === req.compId);
+        if (idx < 0) continue;
+        const comp = nextComps[idx];
+        let targetPos: { xMm: number; zMm: number } | null = null;
+        if (typeof req.faceTarget === 'string' && req.faceTarget.trim()) {
+          const targetId = req.faceTarget.trim();
+          if (targetId === 'main' || targetId === 'esp32' || targetId === 'esp32_devkit_v1') {
+            targetPos = { xMm: nextBoardPose.xMm, zMm: nextBoardPose.zMm };
+          } else {
+            const found = nextComps.find((c) => c.id === targetId);
+            if (found) targetPos = { xMm: found.xMm, zMm: found.zMm };
+          }
+        } else if (req.faceTarget && typeof req.faceTarget === 'object') {
+          const tObj = req.faceTarget as Record<string, unknown>;
+          const tx = typeof tObj.xMm === 'number' && Number.isFinite(tObj.xMm) ? tObj.xMm : null;
+          const tz = typeof tObj.zMm === 'number' && Number.isFinite(tObj.zMm) ? tObj.zMm : null;
+          if (tx !== null && tz !== null) {
+            targetPos = { xMm: tx, zMm: tz };
+          }
+        }
+        if (!targetPos) continue;
+        const nextYaw = computeYawToFaceTarget(comp, targetPos);
+        const oriented: PlacedComponent = { ...comp, rotationDeg: nextYaw };
+        const fp = getComponentFootprint(oriented);
+        const resolved = resolveNonOverlappingPose({
+          movingId: oriented.id,
+          targetX: oriented.xMm,
+          targetZ: oriented.zMm,
+          prevX: oriented.xMm,
+          prevZ: oriented.zMm,
+          halfW: fp.halfW,
+          halfL: fp.halfL,
+          boardPose: nextBoardPose,
+          boardPresent: nextBoardPresent,
+          components: nextComps,
+          enclosureConfig: snapshot.showEnclosureInSim ? snapshot.enclosureConfig : null,
+        });
+        nextComps[idx] = { ...oriented, xMm: resolved.xMm, zMm: resolved.zMm };
       }
 
       const nextWireRoutes =
@@ -2054,13 +2231,45 @@ async function executeSingleStudioCommand(
           error: 'command (or simAction/mode/state) must be "start" | "stop" | "reset"',
         };
       }
-      hooks.controlSimulation?.(action);
+      const hookSim = await hooks.controlSimulation?.(action, snapshot);
+      let nextSimState: SimulationState;
+      if (hookSim) {
+        nextSimState = {
+          ...hookSim,
+          running: action === 'start' ? true : action === 'stop' || action === 'reset' ? false : hookSim.running,
+        };
+      } else if (action === 'reset') {
+        nextSimState = {
+          ...createInitialSimulationState(),
+          engineMode: snapshot.engineMode,
+          running: false,
+        };
+      } else if (action === 'start') {
+        nextSimState = {
+          ...snapshot.simState,
+          running: true,
+        };
+      } else {
+        nextSimState = {
+          ...snapshot.simState,
+          running: false,
+        };
+      }
       return {
         ok: true,
         toolName,
         mutated: true,
-        summary: `Simulation command executed: ${action}`,
-        data: { command: action, action },
+        summary: `Simulation command executed: ${action} (running=${nextSimState.running})`,
+        data: {
+          command: action,
+          action,
+          running: nextSimState.running,
+          elapsedMs: nextSimState.elapsedMs,
+        },
+        nextSnapshot: {
+          ...snapshot,
+          simState: nextSimState,
+        },
       };
     }
 

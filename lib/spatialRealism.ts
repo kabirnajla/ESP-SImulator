@@ -111,7 +111,7 @@ export function transformLocalVectorToWorld(
 
 export function getComponentWorldFrontVector(comp: PlacedComponent): Vec3Plain {
   const meta = CATALOG_SPATIAL_METADATA[comp.type];
-  const localAxis = getLocalAxisVector(meta?.frontAxis ?? '+y');
+  const localAxis = getLocalAxisVector(meta?.frontAxis ?? '+Y');
   return transformLocalVectorToWorld(
     localAxis,
     getEffectiveRotXDeg(comp),
@@ -124,6 +124,38 @@ function normalizeSignedDeg(deg: number): number {
   let d = ((deg + 180) % 360 + 360) % 360 - 180;
   if (d === -180) d = 180;
   return d;
+}
+
+/**
+ * Computes the yaw rotation (`rotationDeg`) that aims a component's physical `frontAxis`
+ * (or its viewer-facing `+Z` edge when `frontAxis` is purely vertical, such as a flat OLED/LCD)
+ * directly toward a target XZ point `(target.xMm, target.zMm)`.
+ */
+export function computeYawToFaceTarget(
+  comp: Pick<PlacedComponent, 'type' | 'xMm' | 'zMm' | 'rotXDeg' | 'rotZDeg' | 'standVertical'>,
+  target: { xMm: number; zMm: number },
+): number {
+  const dx = target.xMm - comp.xMm;
+  const dz = target.zMm - comp.zMm;
+  if (Math.hypot(dx, dz) < 0.5) return 0;
+
+  const meta = CATALOG_SPATIAL_METADATA[comp.type];
+  const localAxis = getLocalAxisVector(meta?.frontAxis ?? '+Y');
+  const baseVec = transformLocalVectorToWorld(
+    localAxis,
+    getEffectiveRotXDeg(comp),
+    0,
+    getEffectiveRotZDeg(comp),
+  );
+  const horizLen = Math.hypot(baseVec.x, baseVec.z);
+  const refX = horizLen >= 0.2 ? baseVec.x : 0;
+  const refZ = horizLen >= 0.2 ? baseVec.z : 1;
+
+  const targetAngleDeg = (Math.atan2(dx, dz) * 180) / Math.PI;
+  const baseAngleDeg = (Math.atan2(refX, refZ) * 180) / Math.PI;
+  const raw = normalizeSignedDeg(targetAngleDeg - baseAngleDeg);
+  const nearestInt = Math.round(raw);
+  return Math.abs(raw - nearestInt) < 0.15 ? nearestInt : Number(raw.toFixed(1));
 }
 
 interface BoxMetricsEntry {

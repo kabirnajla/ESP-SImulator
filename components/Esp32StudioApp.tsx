@@ -328,7 +328,7 @@ export default function Esp32StudioApp({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editorCursorRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const feedbackTimerRef = useRef<number | null>(null);
-  const captureViewportRef = useRef<(() => string | null) | null>(null);
+  const captureViewportRef = useRef<((cameraPreset?: string) => string | null) | null>(null);
 
   // Real Hardware Board Link (Web Serial + Strict Same-Model Guard + 3D Twin)
   const [hardwareLinkOpen, setHardwareLinkOpen] = useState(false);
@@ -2250,6 +2250,10 @@ export default function Esp32StudioApp({
     ): Promise<StudioCommandResult> => {
       const beforeSnap = latestWorkspaceRef.current;
       const result = await executeStudioCommand(beforeSnap, toolName, args, {
+        syncWorkspaceSnapshot: async (snap) => {
+          applyStudioSnapshot(snap);
+          await new Promise((r) => window.setTimeout(r, 35));
+        },
         captureViewport: async (cameraPreset?: string) => {
           if (!captureViewportRef.current) {
             setActiveSection('simulator');
@@ -2258,26 +2262,66 @@ export default function Esp32StudioApp({
               if (captureViewportRef.current) break;
             }
           }
-          if (
+          const validPreset =
             cameraPreset &&
             ['iso', 'top', 'front', 'side', 'enclosure', 'print_bed'].includes(cameraPreset)
-          ) {
-            triggerCamera(cameraPreset as CameraPreset);
-            await new Promise((r) => window.setTimeout(r, 180));
-          } else {
-            await new Promise((r) => window.setTimeout(r, 120));
-          }
-          return captureViewportRef.current?.() ?? null;
+              ? (cameraPreset as CameraPreset)
+              : undefined;
+          await new Promise((r) => window.setTimeout(r, 40));
+          return captureViewportRef.current?.(validPreset) ?? null;
         },
-        controlSimulation: (action) => {
+        controlSimulation: async (action, snap) => {
           if (action === 'start') {
-            void handleRunSimulation();
-          } else if (action === 'stop') {
-            handleStopSimulation();
-          } else if (action === 'reset') {
-            handleResetSimulation();
+            if (snap) {
+              applyStudioSnapshot(snap);
+              const client = workerClientRef.current;
+              if (client && snap.engineMode !== 'cpp_gcc_hal') {
+                setIsRunning(true);
+                const optimisticRunning: SimulationState = {
+                  ...simLiveStore.getState(),
+                  engineMode: snap.engineMode,
+                  running: true,
+                  error: null,
+                };
+                simLiveStore.pushState(optimisticRunning, true);
+                setSimState(optimisticRunning);
+                client.start({
+                  mode: snap.engineMode,
+                  code: snap.code,
+                  components: snap.components,
+                  extraWires: snap.extraWires,
+                  envInputs: snap.envInputs,
+                  boardPresent: snap.boardPresent,
+                  boardPose: snap.boardPose,
+                  initialSdFiles: sdPersist ? persistedSdFiles : {},
+                  boardCodes: snap.boardCodes,
+                });
+                return simLiveStore.getState();
+              }
+            }
+            await handleRunSimulation();
+            const curLive = simLiveStore.getState();
+            return { ...curLive, running: true };
           }
+          if (action === 'stop') {
+            handleStopSimulation();
+            const stopped: SimulationState = { ...simLiveStore.getState(), running: false };
+            simLiveStore.pushState(stopped, true);
+            setSimState(stopped);
+            return stopped;
+          }
+          handleResetSimulation();
+          const resetState: SimulationState = {
+            ...createInitialSimulationState(),
+            engineMode: snap?.engineMode ?? engineMode,
+            running: false,
+            sdFiles: sdPersist ? { ...persistedSdFiles } : {},
+          };
+          simLiveStore.pushState(resetState, true);
+          setSimState(resetState);
+          return resetState;
         },
+        readLiveSimState: () => simLiveStore.getState(),
       });
 
       const hasUndoCheckpoint = Boolean(result.mutated && result.nextSnapshot);
@@ -2304,10 +2348,13 @@ export default function Esp32StudioApp({
     },
     [
       applyStudioSnapshot,
+      engineMode,
       handleResetSimulation,
       handleRunSimulation,
       handleStopSimulation,
-      triggerCamera,
+      persistedSdFiles,
+      sdPersist,
+      simLiveStore,
     ],
   );
 

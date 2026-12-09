@@ -20,6 +20,7 @@ import {
   isPointInsideInnerProfile,
   isPropComponent,
 } from './layoutPhysics';
+import { getComponentWorldFrontVector } from './spatialRealism';
 import {
   BoardPose,
   EnclosureConfig,
@@ -846,6 +847,57 @@ export function computeKeepoutZones(
       isDisplayOrMcu: isSensitiveZone,
       occlusionType: isDisplay ? 'display' : isMcu ? 'mcu' : 'sensor',
     });
+
+    // Respect directional sensor/camera keepOutMm.front so organized wires never cross in front of lenses/eyes
+    const frontKeepOut = meta?.keepOutMm?.front ?? 0;
+    if (
+      frontKeepOut > 0 &&
+      (meta?.role === 'sensing_directional' || c.type === 'esp32_cam')
+    ) {
+      const front = getComponentWorldFrontVector(c);
+      const horizLen = Math.hypot(front.x, front.z);
+      if (horizLen > 0.45) {
+        const fx = front.x / horizLen;
+        const fz = front.z / horizLen;
+        const depthMm = Math.min(18, Math.max(8, frontKeepOut));
+        // Leave 7.5mm past the PCB face so bottom-edge DuPont boots can bend cleanly away before the sensing FOV cone
+        const startGap = 7.5;
+        const fovMinY = cy + Math.max(4.5, m.totalHeightMm * 0.25);
+        const spanHalfW = Math.max(4, Math.min(m.halfW, m.halfL) * 0.82);
+        // Project a clean axis-aligned front keep-out box along the dominant horizontal front axis
+        if (Math.abs(fz) >= Math.abs(fx)) {
+          const zStart = fz > 0 ? c.zMm + m.halfL + startGap : c.zMm - m.halfL - startGap - depthMm;
+          const zEnd = fz > 0 ? c.zMm + m.halfL + startGap + depthMm : c.zMm - m.halfL - startGap;
+          zones.push({
+            id: `${c.id}__front_keepout`,
+            label: `${c.label || c.type} Front FOV`,
+            minX: c.xMm - Math.max(spanHalfW, m.halfW * 0.82),
+            maxX: c.xMm + Math.max(spanHalfW, m.halfW * 0.82),
+            minY: fovMinY,
+            maxY: cy + m.totalHeightMm + 4,
+            minZ: Math.min(zStart, zEnd),
+            maxZ: Math.max(zStart, zEnd),
+            isDisplayOrMcu: true,
+            occlusionType: 'sensor',
+          });
+        } else {
+          const xStart = fx > 0 ? c.xMm + m.halfW + startGap : c.xMm - m.halfW - startGap - depthMm;
+          const xEnd = fx > 0 ? c.xMm + m.halfW + startGap + depthMm : c.xMm - m.halfW - startGap;
+          zones.push({
+            id: `${c.id}__front_keepout`,
+            label: `${c.label || c.type} Front FOV`,
+            minX: Math.min(xStart, xEnd),
+            maxX: Math.max(xStart, xEnd),
+            minY: fovMinY,
+            maxY: cy + m.totalHeightMm + 4,
+            minZ: c.zMm - Math.max(spanHalfW, m.halfL * 0.82),
+            maxZ: c.zMm + Math.max(spanHalfW, m.halfL * 0.82),
+            isDisplayOrMcu: true,
+            occlusionType: 'sensor',
+          });
+        }
+      }
+    }
   }
   return zones;
 }
@@ -878,15 +930,19 @@ function detectWireOcclusions(
       for (let i = 3; i < pts.length - 3; i++) {
         const pt = pts[i];
         // Ignore points directly above own plug root / vertical DuPont boot on the owning board
-        const owns = z.id === ownerA || z.id === ownerB;
+        const baseZoneId = z.id.endsWith('__front_keepout')
+          ? z.id.slice(0, -'__front_keepout'.length)
+          : z.id;
+        const owns = baseZoneId === ownerA || baseZoneId === ownerB;
         if (owns) {
+          const stemLimit = z.id.endsWith('__front_keepout') ? 13.0 : 9.5;
           const nearStartStem =
-            z.id === ownerA &&
-            (pt.distanceTo(w.portStartPos) < 9.5 ||
+            baseZoneId === ownerA &&
+            (pt.distanceTo(w.portStartPos) < stemLimit ||
               Math.hypot(pt.x - w.portStartPos.x, pt.z - w.portStartPos.z) < 3.6);
           const nearEndStem =
-            z.id === ownerB &&
-            (pt.distanceTo(w.portEndPos) < 9.5 ||
+            baseZoneId === ownerB &&
+            (pt.distanceTo(w.portEndPos) < stemLimit ||
               Math.hypot(pt.x - w.portEndPos.x, pt.z - w.portEndPos.z) < 3.6);
           if (nearStartStem || nearEndStem) continue;
         }
@@ -1449,20 +1505,25 @@ function scorePerimeterCandidate(
         continue;
       }
 
-      const inset = isOwner ? 1.8 : 0.6;
+      const baseZoneId = z.id.endsWith('__front_keepout')
+        ? z.id.slice(0, -'__front_keepout'.length)
+        : z.id;
+      const isZoneOwner = baseZoneId === ownerA || baseZoneId === ownerB;
+      const inset = isZoneOwner ? 1.8 : 0.6;
       const zMinX = z.minX + inset;
       const zMaxX = z.maxX - inset;
       const zMinZ = z.minZ + inset;
       const zMaxZ = z.maxZ - inset;
       if (zMinX >= zMaxX || zMinZ >= zMaxZ) continue;
-      // Trim only the immediate pin-exit zone (~3.2mm) for owned boards so crossing the full board body IS penalized!
-      const trimFrac = Math.min(0.22, 3.2 / Math.max(segLen, 1));
-      const ax = isFirst && z.id === ownerA ? a.x + (b.x - a.x) * trimFrac : a.x;
-      const az = isFirst && z.id === ownerA ? a.z + (b.z - a.z) * trimFrac : a.z;
-      const bx = isLast && z.id === ownerB ? b.x - (b.x - a.x) * trimFrac : b.x;
-      const bz = isLast && z.id === ownerB ? b.z - (b.z - a.z) * trimFrac : b.z;
+      // Trim only the immediate pin-exit zone (~3.2mm, or ~10mm for owned front keepout) so crossing the full body IS penalized!
+      const trimDist = isZoneOwner && z.id.endsWith('__front_keepout') ? 10.0 : 3.2;
+      const trimFrac = Math.min(isZoneOwner && z.id.endsWith('__front_keepout') ? 0.5 : 0.22, trimDist / Math.max(segLen, 1));
+      const ax = isFirst && baseZoneId === ownerA ? a.x + (b.x - a.x) * trimFrac : a.x;
+      const az = isFirst && baseZoneId === ownerA ? a.z + (b.z - a.z) * trimFrac : a.z;
+      const bx = isLast && baseZoneId === ownerB ? b.x - (b.x - a.x) * trimFrac : b.x;
+      const bz = isLast && baseZoneId === ownerB ? b.z - (b.z - a.z) * trimFrac : b.z;
       if (segmentIntersectsRect2D(ax, az, bx, bz, zMinX, zMaxX, zMinZ, zMaxZ)) {
-        score += isOwner ? (z.occlusionType === 'mcu' ? 185 : 140) : z.occlusionType === 'mcu' ? 340 : 210;
+        score += isZoneOwner ? (z.occlusionType === 'mcu' ? 185 : 140) : z.occlusionType === 'mcu' ? 340 : 210;
       }
     }
   }
@@ -1470,6 +1531,93 @@ function scorePerimeterCandidate(
     if (p.clamped) score += 28;
   }
   return score;
+}
+
+function computeLocalCorridorHull(
+  p0: THREE.Vector3,
+  p3: THREE.Vector3,
+  zones: KeepoutZone[],
+  obstacles: WireObstacleBox[],
+  ownerA: string,
+  ownerB: string,
+): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  let minX = Math.min(p0.x, p3.x);
+  let maxX = Math.max(p0.x, p3.x);
+  let minZ = Math.min(p0.z, p3.z);
+  let maxZ = Math.max(p0.z, p3.z);
+
+  // Always include the wire's two endpoint owner boards/components so the gutter clears their edges cleanly
+  for (const z of zones) {
+    if (
+      z.id === ownerA ||
+      z.id === ownerB ||
+      z.id === `${ownerA}__front_keepout` ||
+      z.id === `${ownerB}__front_keepout`
+    ) {
+      if (z.minX < minX) minX = z.minX;
+      if (z.maxX > maxX) maxX = z.maxX;
+      if (z.minZ < minZ) minZ = z.minZ;
+      if (z.maxZ > maxZ) maxZ = z.maxZ;
+    }
+  }
+
+  // Iteratively pull in only nearby obstacles/zones that actually encroach on this wire's corridor
+  // so wires thread naturally through open gaps between boards instead of detouring around distant modules.
+  const corridorMargin = 5.5;
+  for (let pass = 0; pass < 3; pass++) {
+    let changed = false;
+    for (const z of zones) {
+      const overlaps =
+        z.maxX >= minX - corridorMargin &&
+        z.minX <= maxX + corridorMargin &&
+        z.maxZ >= minZ - corridorMargin &&
+        z.minZ <= maxZ + corridorMargin;
+      if (!overlaps) continue;
+      if (z.minX < minX) {
+        minX = z.minX;
+        changed = true;
+      }
+      if (z.maxX > maxX) {
+        maxX = z.maxX;
+        changed = true;
+      }
+      if (z.minZ < minZ) {
+        minZ = z.minZ;
+        changed = true;
+      }
+      if (z.maxZ > maxZ) {
+        maxZ = z.maxZ;
+        changed = true;
+      }
+    }
+    for (const ob of obstacles) {
+      const overlaps =
+        ob.maxX >= minX - corridorMargin &&
+        ob.minX <= maxX + corridorMargin &&
+        ob.maxZ >= minZ - corridorMargin &&
+        ob.minZ <= maxZ + corridorMargin;
+      if (!overlaps) continue;
+      if (ob.minX < minX) {
+        minX = ob.minX;
+        changed = true;
+      }
+      if (ob.maxX > maxX) {
+        maxX = ob.maxX;
+        changed = true;
+      }
+      if (ob.minZ < minZ) {
+        minZ = ob.minZ;
+        changed = true;
+      }
+      if (ob.maxZ > maxZ) {
+        maxZ = ob.maxZ;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  return { minX, maxX, minZ, maxZ };
 }
 
 function chooseBestPerimeterSide(
@@ -1480,16 +1628,11 @@ function chooseBestPerimeterSide(
   ownerB: string,
   enclosureConfig?: EnclosureConfig | null,
 ): PerimeterSideKey {
-  let envMinX = Math.min(p0.x, p3.x);
-  let envMaxX = Math.max(p0.x, p3.x);
-  let envMinZ = Math.min(p0.z, p3.z);
-  let envMaxZ = Math.max(p0.z, p3.z);
-  for (const z of zones) {
-    if (z.minX < envMinX) envMinX = z.minX;
-    if (z.maxX > envMaxX) envMaxX = z.maxX;
-    if (z.minZ < envMinZ) envMinZ = z.minZ;
-    if (z.maxZ > envMaxZ) envMaxZ = z.maxZ;
-  }
+  const hull = computeLocalCorridorHull(p0, p3, zones, [], ownerA, ownerB);
+  const envMinX = hull.minX;
+  const envMaxX = hull.maxX;
+  const envMinZ = hull.minZ;
+  const envMaxZ = hull.maxZ;
 
   const probePad = 4.6;
   const northZ = envMinZ - probePad;
@@ -1701,138 +1844,169 @@ function buildPerimeterDetourWaypoints(
   preferredSide: PerimeterSideKey | null,
   enclosureConfig?: EnclosureConfig | null,
 ): WireWaypoint[] {
-  // Compute tight outer keepout hull across all hardware so wires hug boards neatly & save space
-  let envMinX = Math.min(p0.x, p3.x);
-  let envMaxX = Math.max(p0.x, p3.x);
-  let envMinZ = Math.min(p0.z, p3.z);
-  let envMaxZ = Math.max(p0.z, p3.z);
-  for (const z of zones) {
-    if (z.minX < envMinX) envMinX = z.minX;
-    if (z.maxX > envMaxX) envMaxX = z.maxX;
-    if (z.minZ < envMinZ) envMinZ = z.minZ;
-    if (z.maxZ > envMaxZ) envMaxZ = z.maxZ;
-  }
-  for (const ob of obstacles) {
-    if (ob.minX < envMinX) envMinX = ob.minX;
-    if (ob.maxX > envMaxX) envMaxX = ob.maxX;
-    if (ob.minZ < envMinZ) envMinZ = ob.minZ;
-    if (ob.maxZ > envMaxZ) envMaxZ = ob.maxZ;
-  }
+  // Compute tight local corridor hull around the wire's actual hardware neighborhood so wires
+  // stay compact instead of detouring 300+ mm around unrelated distant modules; fall back to
+  // global workbench hull only if all local corridor candidates still cross an obstacle zone.
+  const localHull = computeLocalCorridorHull(p0, p3, zones, obstacles, ownerA, ownerB);
 
-  // Tight space-saving 2D ribbon pitch: 3.6mm base offset from board edges + 2.35mm per parallel lane
-  const outerPadNS = 3.6 + colNS * 2.35;
-  const outerPadEW = 3.6 + colEW * 2.35;
-  const northZ = envMinZ - outerPadNS;
-  const southZ = envMaxZ + outerPadNS;
-  const westX = envMinX - outerPadEW;
-  const eastX = envMaxX + outerPadEW;
-
-  const allCandidates: Array<{
+  const buildCandidatesForHull = (hull: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }): Array<{
     side: PerimeterSideKey;
     pts: Array<{ xMm: number; zMm: number; clamped: boolean }>;
-  }> = [
-    {
-      side: 'N',
-      pts: [
-        clampPointInsideBounds(p0.x, northZ, enclosureConfig),
-        clampPointInsideBounds(p3.x, northZ, enclosureConfig),
-      ],
-    },
-    {
-      side: 'S',
-      pts: [
-        clampPointInsideBounds(p0.x, southZ, enclosureConfig),
-        clampPointInsideBounds(p3.x, southZ, enclosureConfig),
-      ],
-    },
-    {
-      side: 'W',
-      pts: [
-        clampPointInsideBounds(westX, p0.z, enclosureConfig),
-        clampPointInsideBounds(westX, p3.z, enclosureConfig),
-      ],
-    },
-    {
-      side: 'E',
-      pts: [
-        clampPointInsideBounds(eastX, p0.z, enclosureConfig),
-        clampPointInsideBounds(eastX, p3.z, enclosureConfig),
-      ],
-    },
-    {
-      side: 'NW',
-      pts: [
-        clampPointInsideBounds(p0.x, northZ, enclosureConfig),
-        clampPointInsideBounds(westX, northZ, enclosureConfig),
-        clampPointInsideBounds(westX, p3.z, enclosureConfig),
-      ],
-    },
-    {
-      side: 'NW',
-      pts: [
-        clampPointInsideBounds(westX, p0.z, enclosureConfig),
-        clampPointInsideBounds(westX, northZ, enclosureConfig),
-        clampPointInsideBounds(p3.x, northZ, enclosureConfig),
-      ],
-    },
-    {
-      side: 'NE',
-      pts: [
-        clampPointInsideBounds(p0.x, northZ, enclosureConfig),
-        clampPointInsideBounds(eastX, northZ, enclosureConfig),
-        clampPointInsideBounds(eastX, p3.z, enclosureConfig),
-      ],
-    },
-    {
-      side: 'NE',
-      pts: [
-        clampPointInsideBounds(eastX, p0.z, enclosureConfig),
-        clampPointInsideBounds(eastX, northZ, enclosureConfig),
-        clampPointInsideBounds(p3.x, northZ, enclosureConfig),
-      ],
-    },
-    {
-      side: 'SW',
-      pts: [
-        clampPointInsideBounds(p0.x, southZ, enclosureConfig),
-        clampPointInsideBounds(westX, southZ, enclosureConfig),
-        clampPointInsideBounds(westX, p3.z, enclosureConfig),
-      ],
-    },
-    {
-      side: 'SW',
-      pts: [
-        clampPointInsideBounds(westX, p0.z, enclosureConfig),
-        clampPointInsideBounds(westX, southZ, enclosureConfig),
-        clampPointInsideBounds(p3.x, southZ, enclosureConfig),
-      ],
-    },
-    {
-      side: 'SE',
-      pts: [
-        clampPointInsideBounds(p0.x, southZ, enclosureConfig),
-        clampPointInsideBounds(eastX, southZ, enclosureConfig),
-        clampPointInsideBounds(eastX, p3.z, enclosureConfig),
-      ],
-    },
-    {
-      side: 'SE',
-      pts: [
-        clampPointInsideBounds(eastX, p0.z, enclosureConfig),
-        clampPointInsideBounds(eastX, southZ, enclosureConfig),
-        clampPointInsideBounds(p3.x, southZ, enclosureConfig),
-      ],
-    },
-  ];
+  }> => {
+    // Tight space-saving 2D ribbon pitch: 3.6mm base offset from board edges + 2.55mm per parallel lane
+    const outerPadNS = 3.6 + colNS * 2.55;
+    const outerPadEW = 3.6 + colEW * 2.55;
+    const northZ = hull.minZ - outerPadNS;
+    const southZ = hull.maxZ + outerPadNS;
+    const westX = hull.minX - outerPadEW;
+    const eastX = hull.maxX + outerPadEW;
 
+    return [
+      {
+        side: 'N',
+        pts: [
+          clampPointInsideBounds(p0.x, northZ, enclosureConfig),
+          clampPointInsideBounds(p3.x, northZ, enclosureConfig),
+        ],
+      },
+      {
+        side: 'S',
+        pts: [
+          clampPointInsideBounds(p0.x, southZ, enclosureConfig),
+          clampPointInsideBounds(p3.x, southZ, enclosureConfig),
+        ],
+      },
+      {
+        side: 'W',
+        pts: [
+          clampPointInsideBounds(westX, p0.z, enclosureConfig),
+          clampPointInsideBounds(westX, p3.z, enclosureConfig),
+        ],
+      },
+      {
+        side: 'E',
+        pts: [
+          clampPointInsideBounds(eastX, p0.z, enclosureConfig),
+          clampPointInsideBounds(eastX, p3.z, enclosureConfig),
+        ],
+      },
+      {
+        side: 'NW',
+        pts: [
+          clampPointInsideBounds(p0.x, northZ, enclosureConfig),
+          clampPointInsideBounds(westX, northZ, enclosureConfig),
+          clampPointInsideBounds(westX, p3.z, enclosureConfig),
+        ],
+      },
+      {
+        side: 'NW',
+        pts: [
+          clampPointInsideBounds(westX, p0.z, enclosureConfig),
+          clampPointInsideBounds(westX, northZ, enclosureConfig),
+          clampPointInsideBounds(p3.x, northZ, enclosureConfig),
+        ],
+      },
+      {
+        side: 'NE',
+        pts: [
+          clampPointInsideBounds(p0.x, northZ, enclosureConfig),
+          clampPointInsideBounds(eastX, northZ, enclosureConfig),
+          clampPointInsideBounds(eastX, p3.z, enclosureConfig),
+        ],
+      },
+      {
+        side: 'NE',
+        pts: [
+          clampPointInsideBounds(eastX, p0.z, enclosureConfig),
+          clampPointInsideBounds(eastX, northZ, enclosureConfig),
+          clampPointInsideBounds(p3.x, northZ, enclosureConfig),
+        ],
+      },
+      {
+        side: 'SW',
+        pts: [
+          clampPointInsideBounds(p0.x, southZ, enclosureConfig),
+          clampPointInsideBounds(westX, southZ, enclosureConfig),
+          clampPointInsideBounds(westX, p3.z, enclosureConfig),
+        ],
+      },
+      {
+        side: 'SW',
+        pts: [
+          clampPointInsideBounds(westX, p0.z, enclosureConfig),
+          clampPointInsideBounds(westX, southZ, enclosureConfig),
+          clampPointInsideBounds(p3.x, southZ, enclosureConfig),
+        ],
+      },
+      {
+        side: 'SE',
+        pts: [
+          clampPointInsideBounds(p0.x, southZ, enclosureConfig),
+          clampPointInsideBounds(eastX, southZ, enclosureConfig),
+          clampPointInsideBounds(eastX, p3.z, enclosureConfig),
+        ],
+      },
+      {
+        side: 'SE',
+        pts: [
+          clampPointInsideBounds(eastX, p0.z, enclosureConfig),
+          clampPointInsideBounds(eastX, southZ, enclosureConfig),
+          clampPointInsideBounds(p3.x, southZ, enclosureConfig),
+        ],
+      },
+    ];
+  };
+
+  const localCandidates = buildCandidatesForHull(localHull);
   const pool = preferredSide
-    ? allCandidates.filter((c) => c.side === preferredSide)
-    : allCandidates;
+    ? localCandidates.filter((c) => c.side === preferredSide)
+    : localCandidates;
   const scored = pool.map((c) => ({
     score: scorePerimeterCandidate(p0, p3, c.pts, zones, ownerA, ownerB),
     pts: c.pts,
   }));
   scored.sort((a, b) => a.score - b.score);
+
+  // Fallback to full local/global pool if preferredSide local path hits a keepout zone
+  if (scored[0] && scored[0].score >= 165) {
+    let globalMinX = localHull.minX;
+    let globalMaxX = localHull.maxX;
+    let globalMinZ = localHull.minZ;
+    let globalMaxZ = localHull.maxZ;
+    for (const z of zones) {
+      if (z.minX < globalMinX) globalMinX = z.minX;
+      if (z.maxX > globalMaxX) globalMaxX = z.maxX;
+      if (z.minZ < globalMinZ) globalMinZ = z.minZ;
+      if (z.maxZ > globalMaxZ) globalMaxZ = z.maxZ;
+    }
+    for (const ob of obstacles) {
+      if (ob.minX < globalMinX) globalMinX = ob.minX;
+      if (ob.maxX > globalMaxX) globalMaxX = ob.maxX;
+      if (ob.minZ < globalMinZ) globalMinZ = ob.minZ;
+      if (ob.maxZ > globalMaxZ) globalMaxZ = ob.maxZ;
+    }
+    const fallbackPool = [
+      ...localCandidates,
+      ...buildCandidatesForHull({
+        minX: globalMinX,
+        maxX: globalMaxX,
+        minZ: globalMinZ,
+        maxZ: globalMaxZ,
+      }),
+    ];
+    for (const c of fallbackPool) {
+      scored.push({
+        score: scorePerimeterCandidate(p0, p3, c.pts, zones, ownerA, ownerB),
+        pts: c.pts,
+      });
+    }
+    scored.sort((a, b) => a.score - b.score);
+  }
 
   const encBounds = computeWireEnclosureBounds(enclosureConfig);
   const safeY =

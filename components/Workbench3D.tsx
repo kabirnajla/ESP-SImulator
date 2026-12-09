@@ -170,7 +170,7 @@ export interface Workbench3DProps {
   onCursorInsertCode?: (snippet: string, summary: string) => void;
   onDeleteTarget?: (target: SelectionTarget) => void;
   onEnclosureBuilt?: (built: BuiltEnclosureGeometries, metrics: EnclosureMetrics) => void;
-  captureViewportRef?: React.MutableRefObject<(() => string | null) | null>;
+  captureViewportRef?: React.MutableRefObject<((cameraPreset?: string) => string | null) | null>;
   wireRoutes?: Record<string, WireRouteSpec>;
   wireClips?: WireClipAnchor[];
   wireFitReport?: WireClearanceReport | null;
@@ -491,6 +491,7 @@ export default function Workbench3D({
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
     });
     const pixelRatio = computePixelRatio();
     let lastQualityPixelRatio = pixelRatio;
@@ -532,16 +533,7 @@ export default function Workbench3D({
     controls.maxDistance = 310;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
 
-    if (captureViewportRefHolder.current) {
-      captureViewportRefHolder.current.current = () => {
-        try {
-          renderer.render(scene, camera);
-          return renderer.domElement.toDataURL('image/png');
-        } catch {
-          return null;
-        }
-      };
-    }
+    // captureViewportRefHolder.current is wired below once applyTransforms & renderViewport are ready.
 
     const hemi = new THREE.HemisphereLight(0xf1f5f9, 0xd6d0c4, 0.85);
     scene.add(hemi);
@@ -1594,11 +1586,16 @@ export default function Workbench3D({
           liftAnimating = true;
         }
 
-        // Tactile pushbuttons and locally pressed controls animate even when simulation is paused
+        // Tactile pushbuttons and locally pressed controls animate even when simulation is paused;
+        // selected directional sensors also gently pulse their radar/sonar wave arcs.
         const buttonAnimating =
           comp.type === 'button' &&
           (Boolean(st.envInputs.buttonStates[id]) || Boolean(localPressedButtons.get(id)) || buttonReleaseAnimating.has(id));
-        if ((simRunning || buttonAnimating) && handle.tickVisual) {
+        const sensorWaveAnimating =
+          (comp.type === 'hcsr04' || comp.type === 'pir' || comp.type === 'radar') &&
+          st.selectionTarget?.kind === 'comp' &&
+          st.selectionTarget.id === id;
+        if ((simRunning || buttonAnimating || sensorWaveAnimating) && handle.tickVisual) {
           handle.tickVisual(dt, elapsedSec);
           if (buttonAnimating) {
             if (!localPressedButtons.get(id) && !st.envInputs.buttonStates[id]) {
@@ -1606,6 +1603,8 @@ export default function Workbench3D({
               if (rem <= 0) buttonReleaseAnimating.delete(id);
               else buttonReleaseAnimating.set(id, rem);
             }
+            liftAnimating = true;
+          } else if (sensorWaveAnimating && !isSoftwareGl) {
             liftAnimating = true;
           }
         }
@@ -2306,6 +2305,102 @@ export default function Workbench3D({
         outlinePass.render(scene, camera);
       }
     };
+
+    if (captureViewportRefHolder.current) {
+      captureViewportRefHolder.current.current = (cameraPreset?: string) => {
+        try {
+          const cw = container.clientWidth || renderer.domElement.width || 900;
+          const ch = container.clientHeight || renderer.domElement.height || 640;
+          if (
+            renderer.domElement.width === 0 ||
+            renderer.domElement.height === 0 ||
+            (container.clientWidth > 0 &&
+              container.clientHeight > 0 &&
+              (Math.abs(renderer.domElement.clientWidth - container.clientWidth) > 2 ||
+                Math.abs(renderer.domElement.clientHeight - container.clientHeight) > 2))
+          ) {
+            const pr = computePixelRatio();
+            camera.aspect = cw / Math.max(1, ch);
+            camera.updateProjectionMatrix();
+            renderer.setPixelRatio(pr);
+            renderer.setSize(cw, ch);
+            outlinePass.setSize(cw, ch, pr);
+          }
+
+          if (cameraPreset && cameraPreset in CAMERA_PRESETS) {
+            const preset = CAMERA_PRESETS[cameraPreset as CameraPreset];
+            camTransition = null;
+            followTarget = null;
+            lastFollowPos = null;
+            camera.position.set(...preset.pos);
+            controls.target.set(...preset.target);
+          }
+
+          applyTransforms(0.016);
+          controls.update();
+          camera.updateMatrixWorld(true);
+          scene.updateMatrixWorld(true);
+          renderViewport();
+          renderer.getContext()?.finish?.();
+
+          const srcCanvas = renderer.domElement;
+          const srcW = srcCanvas.width || cw;
+          const srcH = srcCanvas.height || ch;
+          const maxCaptureWidth = 960;
+          const scale = srcW > maxCaptureWidth ? maxCaptureWidth / srcW : 1;
+          const outW = Math.max(1, Math.round(srcW * scale));
+          const outH = Math.max(1, Math.round(srcH * scale));
+
+          const offscreen = document.createElement('canvas');
+          offscreen.width = outW;
+          offscreen.height = outH;
+          const ctx2d = offscreen.getContext('2d');
+          if (!ctx2d) {
+            return srcCanvas.toDataURL('image/png');
+          }
+
+          const checkNonBlank = (): boolean => {
+            try {
+              const sw = 24;
+              const sh = 16;
+              const probe = document.createElement('canvas');
+              probe.width = sw;
+              probe.height = sh;
+              const pctx = probe.getContext('2d');
+              if (!pctx) return true;
+              pctx.drawImage(offscreen, 0, 0, sw, sh);
+              const px = pctx.getImageData(0, 0, sw, sh).data;
+              const r0 = px[0];
+              const g0 = px[1];
+              const b0 = px[2];
+              let diffCount = 0;
+              for (let i = 0; i < px.length; i += 4) {
+                const delta =
+                  Math.abs(px[i] - r0) + Math.abs(px[i + 1] - g0) + Math.abs(px[i + 2] - b0);
+                if (delta > 18) diffCount++;
+              }
+              return diffCount >= 4;
+            } catch {
+              return true;
+            }
+          };
+
+          ctx2d.drawImage(srcCanvas, 0, 0, outW, outH);
+          // Guard against blank framebuffer (e.g. background tab or outlinePass FBO stall)
+          if (!checkNonBlank()) {
+            renderer.setRenderTarget(null);
+            renderer.render(scene, camera);
+            renderer.getContext()?.finish?.();
+            ctx2d.clearRect(0, 0, outW, outH);
+            ctx2d.drawImage(srcCanvas, 0, 0, outW, outH);
+          }
+
+          return offscreen.toDataURL('image/png');
+        } catch {
+          return null;
+        }
+      };
+    }
 
     function requestRender() {
       if (disposed || renderBusy) {

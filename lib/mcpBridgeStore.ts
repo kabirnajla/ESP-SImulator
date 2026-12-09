@@ -1143,36 +1143,41 @@ function finalizeToolResultContent(
   publicOrigin?: string | null,
 ): Array<Record<string, unknown>> {
   let responseData = result.data;
-  let inlinePngBase64: string | null = null;
+  let inlineImageBase64: string | null = null;
+  let inlineMimeType: 'image/png' | 'image/jpeg' = 'image/png';
 
-  if (
-    typeof result.data.imageDataUrl === 'string' &&
-    result.data.imageDataUrl.startsWith('data:image/png;base64,')
-  ) {
-    inlinePngBase64 = result.data.imageDataUrl.replace('data:image/png;base64,', '');
-    const savedCapture = saveCapturedViewportPng(result.data.imageDataUrl);
-    const cleanOrigin = publicOrigin?.replace(/\/+$/, '') || '';
-    const imageUrl =
-      savedCapture && cleanOrigin
-        ? `${cleanOrigin}/api/mcp/captures/${savedCapture.captureId}.png`
-        : null;
-    const restData = { ...result.data };
-    delete restData.imageDataUrl;
-    responseData = {
-      ...restData,
-      ...(savedCapture
-        ? {
-            captureId: savedCapture.captureId,
-            imageBytes: savedCapture.byteLength,
-          }
-        : {}),
-      ...(imageUrl
-        ? {
-            imageUrl,
-            markdownImage: `![ESP32 Studio 3D Viewport](${imageUrl})`,
-          }
-        : {}),
-    };
+  if (typeof result.data.imageDataUrl === 'string') {
+    const isPng = result.data.imageDataUrl.startsWith('data:image/png;base64,');
+    const isJpeg = result.data.imageDataUrl.startsWith('data:image/jpeg;base64,');
+    if (isPng || isJpeg) {
+      inlineMimeType = isJpeg ? 'image/jpeg' : 'image/png';
+      inlineImageBase64 = result.data.imageDataUrl.slice(
+        result.data.imageDataUrl.indexOf(',') + 1,
+      );
+      const savedCapture = isPng ? saveCapturedViewportPng(result.data.imageDataUrl) : null;
+      const cleanOrigin = publicOrigin?.replace(/\/+$/, '') || '';
+      const imageUrl =
+        savedCapture && cleanOrigin
+          ? `${cleanOrigin}/api/mcp/captures/${savedCapture.captureId}.png`
+          : null;
+      const restData = { ...result.data };
+      delete restData.imageDataUrl;
+      responseData = {
+        ...restData,
+        ...(savedCapture
+          ? {
+              captureId: savedCapture.captureId,
+              imageBytes: savedCapture.byteLength,
+            }
+          : {}),
+        ...(imageUrl
+          ? {
+              imageUrl,
+              markdownImage: `![ESP32 Studio 3D Viewport](${imageUrl})`,
+            }
+          : {}),
+      };
+    }
   }
 
   const content: Array<Record<string, unknown>> = [
@@ -1190,11 +1195,11 @@ function finalizeToolResultContent(
       ),
     },
   ];
-  if (inlinePngBase64) {
+  if (inlineImageBase64) {
     content.push({
       type: 'image',
-      mimeType: 'image/png',
-      data: inlinePngBase64,
+      mimeType: inlineMimeType,
+      data: inlineImageBase64,
     });
   }
   return content;

@@ -319,3 +319,338 @@ test('organizeCircuitWires groups power, ground, I2C/SPI comm_bus, and signal_bu
   assert.ok(groups.has('comm_bus'), 'Expected comm_bus bundle for I2C SDA/SCL');
   assert.ok(groups.has('signal_bus'), 'Expected signal_bus bundle for GPIO signal');
 });
+
+test('upsert_components persists standVertical, rotXDeg, rotZDeg, and yMm on create and update', async () => {
+  const snap0 = makeSnapshot();
+
+  // Create HC-SR04 with standVertical: true (should infer rotXDeg = 90 for +Y frontAxis) and explicit yMm
+  const resCreate = await executeStudioCommand(snap0, 'upsert_components', {
+    items: [
+      {
+        id: 'us_stand',
+        type: 'hcsr04',
+        xMm: 0,
+        zMm: 52,
+        standVertical: true,
+        yMm: 4,
+        rotZDeg: 5,
+      },
+      {
+        id: 'pir_pitch',
+        type: 'pir',
+        xMm: 48,
+        zMm: 42,
+        rotXDeg: 90,
+      },
+    ],
+  });
+  assert.equal(resCreate.ok, true);
+  assert.ok(resCreate.nextSnapshot);
+  const us = resCreate.nextSnapshot.components.find((c) => c.id === 'us_stand');
+  const pir = resCreate.nextSnapshot.components.find((c) => c.id === 'pir_pitch');
+  assert.ok(us && pir);
+  assert.equal(us.standVertical, true);
+  assert.equal(us.rotXDeg, 90);
+  assert.equal(us.rotZDeg, 5);
+  assert.equal(us.yMm, 4);
+  assert.equal(pir.rotXDeg, 90);
+  assert.equal(pir.standVertical, true);
+
+  // Update existing component without re-specifying rotXDeg: must NOT reset back to 0!
+  const resMove = await executeStudioCommand(resCreate.nextSnapshot, 'upsert_components', {
+    items: [{ id: 'us_stand', xMm: 6, zMm: 56 }],
+  });
+  assert.equal(resMove.ok, true);
+  assert.ok(resMove.nextSnapshot);
+  const usMoved = resMove.nextSnapshot.components.find((c) => c.id === 'us_stand');
+  assert.ok(usMoved);
+  assert.equal(usMoved.standVertical, true);
+  assert.equal(usMoved.rotXDeg, 90);
+  assert.equal(usMoved.rotZDeg, 5);
+  assert.equal(usMoved.yMm, 4);
+
+  // Explicitly lay flat with standVertical: false -> rotXDeg resets cleanly to 0
+  const resFlat = await executeStudioCommand(resMove.nextSnapshot, 'upsert_components', {
+    items: [{ id: 'us_stand', standVertical: false, yMm: 0 }],
+  });
+  assert.equal(resFlat.ok, true);
+  const usFlat = resFlat.nextSnapshot?.components.find((c) => c.id === 'us_stand');
+  assert.ok(usFlat);
+  assert.equal(usFlat.standVertical, false);
+  assert.equal(usFlat.rotXDeg, 0);
+  assert.equal(usFlat.yMm, 0);
+});
+
+test('studio_execute flushes control_simulation(start) before read_debug_telemetry in the same batch', async () => {
+  const snap0 = makeSnapshot();
+  let liveRunning = false;
+
+  const res = await executeStudioCommand(
+    snap0,
+    'studio_execute',
+    {
+      actions: [
+        { action: 'control_simulation', command: 'start' },
+        { action: 'read_debug_telemetry' },
+      ],
+    },
+    {
+      controlSimulation: async (cmd) => {
+        liveRunning = cmd === 'start';
+        return {
+          ...createInitialSimulationState(),
+          running: liveRunning,
+          elapsedMs: liveRunning ? 120 : 0,
+        };
+      },
+      readLiveSimState: () => ({
+        ...createInitialSimulationState(),
+        running: liveRunning,
+        elapsedMs: liveRunning ? 180 : 0,
+      }),
+    },
+  );
+
+  assert.equal(res.ok, true);
+  const steps = res.data.steps as Array<{ action: string; data: Record<string, unknown> }>;
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].action, 'control_simulation');
+  assert.equal(steps[0].data.running, true);
+  assert.equal(steps[1].action, 'read_debug_telemetry');
+  assert.equal(steps[1].data.running, true);
+  assert.ok(Number(steps[1].data.elapsedMs) >= 120);
+});
+
+test('organizeCircuitWires keeps wire routes compact with distant modules and avoids upright sensor front keep-out', () => {
+  const components: PlacedComponent[] = [
+    {
+      id: 'us1',
+      type: 'hcsr04',
+      label: 'HC-SR04',
+      xMm: 0,
+      zMm: 50,
+      yMm: 0,
+      rotationDeg: 0,
+      rotXDeg: 90,
+      standVertical: true,
+      pinMap: { vcc: '5V', trig: 'D5', echo: 'D18', gnd: 'GND' },
+    },
+    {
+      id: 'led1',
+      type: 'led',
+      label: 'LED',
+      xMm: 36,
+      zMm: 0,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: { anode: 'D2', cathode: 'GND' },
+    },
+    // Distant unrelated modules far away on the table must NOT inflate nearby wire lengths to 300+ mm
+    {
+      id: 'far_panel',
+      type: 'solar_panel',
+      label: 'Far Solar',
+      xMm: -170,
+      zMm: -120,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    },
+    {
+      id: 'far_bat',
+      type: 'battery18650',
+      label: 'Far Battery',
+      xMm: 175,
+      zMm: -115,
+      yMm: 0,
+      rotationDeg: 0,
+      pinMap: {},
+    },
+  ];
+
+  const organized = organizeCircuitWires({
+    strategy: 'perimeter_bus',
+    bundleBy: 'power_signal',
+    boardPose: DEFAULT_BOARD_POSE,
+    boardPresent: true,
+    components,
+    extraWires: [],
+  });
+
+  assert.equal(organized.report.occludedItems.length, 0, 'Organized wires must have 0 occlusions');
+  for (const w of organized.report.perWireStats) {
+    assert.ok(
+      w.lengthMm < 190,
+      `Wire ${w.wireId} detoured excessively (${w.lengthMm.toFixed(1)}mm) around distant unrelated modules`,
+    );
+  }
+});
+
+test('upsert_components supports semantic faceTarget by compId (even later in batch) and by { xMm, zMm }', async () => {
+  const snap0 = makeSnapshot();
+
+  // Place hcsr04 BEFORE test_car in the same items[] array; hcsr04 should auto-stand upright and aim directly at test_car
+  const res = await executeStudioCommand(snap0, 'upsert_components', {
+    items: [
+      {
+        id: 'us_front',
+        type: 'hcsr04',
+        xMm: -10,
+        zMm: 48,
+        faceTarget: 'test_car',
+      },
+      {
+        id: 'pir_left',
+        type: 'pir',
+        xMm: -52,
+        zMm: 10,
+        faceTarget: { xMm: -120, zMm: 45 },
+      },
+      {
+        id: 'cam_side',
+        type: 'esp32_cam',
+        xMm: 52,
+        zMm: -12,
+        faceTarget: 'main',
+      },
+      {
+        id: 'test_car',
+        type: 'prop_car',
+        xMm: 58,
+        zMm: 112,
+      },
+    ],
+  });
+
+  assert.equal(res.ok, true);
+  assert.ok(res.nextSnapshot);
+
+  const us = res.nextSnapshot.components.find((c) => c.id === 'us_front');
+  const car = res.nextSnapshot.components.find((c) => c.id === 'test_car');
+  const pir = res.nextSnapshot.components.find((c) => c.id === 'pir_left');
+  const cam = res.nextSnapshot.components.find((c) => c.id === 'cam_side');
+  assert.ok(us && car && pir && cam);
+
+  // Directional sensors & camera automatically stand upright when faceTarget is used without explicit standVertical/rotXDeg
+  assert.equal(us.standVertical, true);
+  assert.equal(us.rotXDeg, 90);
+  assert.equal(pir.standVertical, true);
+  assert.equal(pir.rotXDeg, 90);
+  assert.equal(cam.standVertical, true);
+  assert.equal(cam.rotXDeg, 90);
+
+  // Verify HC-SR04 front vector aligns closely (dot > 0.99) with vector from us -> car
+  const usFront = getComponentWorldFrontVector(us);
+  const dxCar = car.xMm - us.xMm;
+  const dzCar = car.zMm - us.zMm;
+  const lenCar = Math.hypot(dxCar, dzCar);
+  const dotCar = (usFront.x * dxCar + usFront.z * dzCar) / lenCar;
+  assert.ok(dotCar > 0.99, `Expected HC-SR04 front aligned to test_car (dot > 0.99), got ${dotCar.toFixed(4)}`);
+
+  // Verify PIR front vector aligns closely (dot > 0.99) with target { xMm: -120, zMm: 45 }
+  const pirFront = getComponentWorldFrontVector(pir);
+  const dxPir = -120 - pir.xMm;
+  const dzPir = 45 - pir.zMm;
+  const lenPir = Math.hypot(dxPir, dzPir);
+  const dotPir = (pirFront.x * dxPir + pirFront.z * dzPir) / lenPir;
+  assert.ok(dotPir > 0.99, `Expected PIR front aligned to target coords (dot > 0.99), got ${dotPir.toFixed(4)}`);
+
+  // Verify ESP32-CAM faces main ESP32 board at (0, 0)
+  const camFront = getComponentWorldFrontVector(cam);
+  const dxMain = 0 - cam.xMm;
+  const dzMain = 0 - cam.zMm;
+  const lenMain = Math.hypot(dxMain, dzMain);
+  const dotMain = (camFront.x * dxMain + camFront.z * dzMain) / lenMain;
+  assert.ok(dotMain > 0.99, `Expected ESP32-CAM front aligned to main board (dot > 0.99), got ${dotMain.toFixed(4)}`);
+
+  // Spatial realism audit should report 0 errors & 0 warnings for the sensor aimed at test_car
+  const audit = validateSpatialRealism({
+    boardPose: DEFAULT_BOARD_POSE,
+    boardPresent: true,
+    components: [us, car],
+    enclosureConfig: DEFAULT_ENCLOSURE_CONFIG,
+    showEnclosureInSim: false,
+  });
+  assert.equal(audit.errorCount, 0, `Unexpected spatial errors: ${JSON.stringify(audit.issues)}`);
+  assert.equal(audit.warningCount, 0, `Unexpected spatial warnings: ${JSON.stringify(audit.issues)}`);
+});
+
+test('studio_execute waits and syncs live simState across control_simulation(reset) + telemetry and control_simulation(start) + capture', async () => {
+  const pngDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  let liveRunning = true;
+  let captureSawRunning = false;
+
+  const snapRunning = makeSnapshot({
+    simState: { ...createInitialSimulationState(), running: true, elapsedMs: 500 },
+  });
+
+  // 1) Reset followed by telemetry must settle and report running=false
+  const t0 = Date.now();
+  const resReset = await executeStudioCommand(
+    snapRunning,
+    'studio_execute',
+    {
+      actions: [
+        { action: 'control_simulation', command: 'reset' },
+        { action: 'read_debug_telemetry' },
+      ],
+    },
+    {
+      controlSimulation: async (cmd) => {
+        liveRunning = cmd === 'start';
+        return {
+          ...createInitialSimulationState(),
+          running: liveRunning,
+          elapsedMs: 0,
+        };
+      },
+      readLiveSimState: () => ({
+        ...createInitialSimulationState(),
+        running: liveRunning,
+        elapsedMs: 0,
+      }),
+    },
+  );
+  const elapsedResetMs = Date.now() - t0;
+  assert.equal(resReset.ok, true);
+  assert.ok(elapsedResetMs >= 150, `Expected >=150ms settle wait after reset, got ${elapsedResetMs}ms`);
+  const resetSteps = resReset.data.steps as Array<{ action: string; data: Record<string, unknown> }>;
+  assert.equal(resetSteps[1].data.running, false);
+
+  // 2) Start followed by capture_3d_viewport must wait, sync live sim, and capture PNG
+  const resStartCap = await executeStudioCommand(
+    makeSnapshot(),
+    'studio_execute',
+    {
+      actions: [
+        { action: 'control_simulation', command: 'start' },
+        { action: 'capture_3d_viewport', cameraPreset: 'iso' },
+      ],
+    },
+    {
+      controlSimulation: async (cmd) => {
+        liveRunning = cmd === 'start';
+        return {
+          ...createInitialSimulationState(),
+          running: liveRunning,
+          elapsedMs: 60,
+        };
+      },
+      readLiveSimState: () => ({
+        ...createInitialSimulationState(),
+        running: liveRunning,
+        elapsedMs: 180,
+      }),
+      captureViewport: async () => {
+        captureSawRunning = liveRunning;
+        return pngDataUrl;
+      },
+    },
+  );
+  assert.equal(resStartCap.ok, true);
+  assert.equal(captureSawRunning, true);
+  assert.equal(resStartCap.data.imageDataUrl, pngDataUrl);
+});
+
+

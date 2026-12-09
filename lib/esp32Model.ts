@@ -1237,6 +1237,93 @@ export interface ComponentVisualHandle {
   dispose: () => void;
 }
 
+interface PulsingSignalWavesHandle {
+  group: THREE.Group;
+  setState: (visible: boolean, active: boolean) => void;
+  tick: (dt: number) => void;
+  disposables: Array<{ dispose: () => void }>;
+}
+
+function createPulsingSignalWaves(opts: {
+  colorIdle: string;
+  colorActive: string;
+  startY: number;
+  travelMm: number;
+  minRadius: number;
+  maxRadius: number;
+  offsetX?: number;
+  offsetZ?: number;
+  waveCount?: number;
+}): PulsingSignalWavesHandle {
+  const count = opts.waveCount ?? 3;
+  const waveGroup = new THREE.Group();
+  waveGroup.visible = false;
+  const ox = opts.offsetX ?? 0;
+  const oz = opts.offsetZ ?? 0;
+
+  // Shared thin torus ring on layer 1 (zero CAD ink outline, zero per-frame allocations; crisp Wi-Fi/radar ripple from any 3D angle)
+  const ringGeo = new THREE.TorusGeometry(1.0, 0.036, 8, 36);
+  const rings: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phaseOffset: number }> = [];
+  const disposables: Array<{ dispose: () => void }> = [ringGeo];
+
+  for (let i = 0; i < count; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: opts.colorIdle,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(ringGeo, mat);
+    mesh.layers.set(1);
+    mesh.rotation.x = Math.PI / 2;
+    mesh.renderOrder = 5;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    waveGroup.add(mesh);
+    rings.push({ mesh, mat, phaseOffset: i / count });
+    disposables.push(mat);
+  }
+
+  let phase = 0.12;
+  let isActive = false;
+
+  const applyPositions = () => {
+    const peakOpacity = isActive ? 0.72 : 0.48;
+    const colorHex = isActive ? opts.colorActive : opts.colorIdle;
+    for (let i = 0; i < rings.length; i++) {
+      const rObj = rings[i];
+      const t = (phase + rObj.phaseOffset) % 1;
+      const y = opts.startY + t * opts.travelMm;
+      const radius = opts.minRadius + (opts.maxRadius - opts.minRadius) * Math.pow(t, 0.85);
+      const thicknessScale = Math.min(1.5, 0.55 + radius * 0.045);
+      rObj.mesh.position.set(ox, y, oz);
+      rObj.mesh.scale.set(radius, radius, thicknessScale);
+      rObj.mat.color.set(colorHex);
+      rObj.mat.opacity = Math.sin(t * Math.PI) * peakOpacity;
+    }
+  };
+
+  applyPositions();
+
+  return {
+    group: waveGroup,
+    setState: (visible: boolean, active: boolean) => {
+      waveGroup.visible = visible;
+      isActive = active;
+      if (visible) {
+        applyPositions();
+      }
+    },
+    tick: (dt: number) => {
+      if (!waveGroup.visible) return;
+      const speed = isActive ? 1.05 : 0.62;
+      phase = (phase + Math.max(0.001, dt) * speed) % 1;
+      applyPositions();
+    },
+    disposables,
+  };
+}
+
 function drawSocketHoleGraphic(ctx: CanvasRenderingContext2D, cx: number, cy: number, pxPerMm: number) {
   ctx.fillStyle = '#e1d7c4';
   ctx.fillRect(cx - 0.72 * pxPerMm, cy - 0.72 * pxPerMm, 1.44 * pxPerMm, 1.44 * pxPerMm);
@@ -2255,39 +2342,22 @@ export function buildComponentVisual(
     const xtal = makeBox(6.2, 2.8, 2.5, aluMat, 0, 1.6, -5.8);
     const ic1 = makeBox(5.2, 1.1, 4.0, smdPkgMat, 0, 1.6, 2.2);
     const ic2 = makeBox(4.2, 1.1, 3.6, smdPkgMat, -4.5, 1.6, -1.8);
-    // Translucent 3D ultrasonic FOV beam cone (aligned along local +Y frontAxis)
-    const fovConeGeo = new THREE.CylinderGeometry(16.5, 4.2, 54, 24, 1, true);
-    const fovConeMat = new THREE.MeshBasicMaterial({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.13,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+    // Animated ultrasonic sonar wave pulses (replaces static glass cone; radiates along local +Y frontAxis)
+    const sonarWaves = createPulsingSignalWaves({
+      colorIdle: '#38bdf8',
+      colorActive: '#22c55e',
+      startY: 14.5,
+      travelMm: 46,
+      minRadius: 5.0,
+      maxRadius: 17.0,
+      waveCount: 3,
     });
-    const fovRimGeo = new THREE.RingGeometry(15.6, 16.7, 24);
-    const fovRimMat = new THREE.MeshBasicMaterial({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.34,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const fovGroup = new THREE.Group();
-    fovGroup.visible = false;
-    const fovCone = new THREE.Mesh(fovConeGeo, fovConeMat);
-    fovCone.position.set(0, 14 + 27, 0);
-    fovCone.renderOrder = 4;
-    const fovRim = new THREE.Mesh(fovRimGeo, fovRimMat);
-    fovRim.rotation.x = -Math.PI / 2;
-    fovRim.position.set(0, 14 + 54, 0);
-    fovRim.renderOrder = 4;
-    fovGroup.add(fovCone, fovRim);
 
-    group.add(pcb, xtal, ic1, ic2, fovGroup);
+    group.add(pcb, xtal, ic1, ic2, sonarWaves.group);
     disposables.push(
       tex, meshTex, pcbSide, pcbTop, pcbGeo, aluMat, innerMat, barrelGeo, rimGeo,
       meshGeo, coneGeo, xtal.geometry, ic1.geometry, ic2.geometry,
-      fovConeGeo, fovConeMat, fovRimGeo, fovRimMat,
+      ...sonarWaves.disposables,
     );
 
     addSmd0603(4.5, 1.6, -1.8, 0, true);
@@ -2299,14 +2369,11 @@ export function buildComponentVisual(
     addPinHeader('gnd', new THREE.Vector3(3.81, 1.6, 8.6));
 
     updateVisual = ({ showInteractionZone, distanceCm }) => {
-      fovGroup.visible = Boolean(showInteractionZone);
-      if (fovGroup.visible) {
-        const hit = distanceCm !== undefined && distanceCm < 110;
-        fovConeMat.color.set(hit ? '#22c55e' : '#38bdf8');
-        fovConeMat.opacity = hit ? 0.22 : 0.12;
-        fovRimMat.color.set(hit ? '#22c55e' : '#38bdf8');
-        fovRimMat.opacity = hit ? 0.52 : 0.30;
-      }
+      const hit = distanceCm !== undefined && distanceCm < 110;
+      sonarWaves.setState(Boolean(showInteractionZone), hit);
+    };
+    tickVisual = (dt) => {
+      sonarWaves.tick(dt);
     };
   } else if (comp.type === 'servo') {
     const bodyMat = new THREE.MeshStandardMaterial({
@@ -3162,26 +3229,24 @@ export function buildComponentVisual(
     const indGeo = new THREE.SphereGeometry(1.5, 10, 10);
     const ind = new THREE.Mesh(indGeo, indMat);
     ind.position.set(0, 4.8, -0.5);
-    // Translucent wide-angle PIR Fresnel detection cone (along local +Y frontAxis)
-    const pirFovGeo = new THREE.CylinderGeometry(28, 8.5, 44, 24, 1, true);
-    const pirFovMat = new THREE.MeshBasicMaterial({
-      color: '#f59e0b',
-      transparent: true,
-      opacity: 0.11,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+    // Animated wide-angle PIR infrared detection wave pulses along local +Y frontAxis
+    const pirWaves = createPulsingSignalWaves({
+      colorIdle: '#f59e0b',
+      colorActive: '#ef4444',
+      startY: 16.0,
+      travelMm: 40,
+      minRadius: 8.0,
+      maxRadius: 23.0,
+      offsetZ: -0.5,
+      waveCount: 3,
     });
-    const pirFovMesh = new THREE.Mesh(pirFovGeo, pirFovMat);
-    pirFovMesh.position.set(0, 15.5 + 22, -0.5);
-    pirFovMesh.visible = false;
-    pirFovMesh.renderOrder = 4;
 
-    group.add(pcb, rim, dome, fresnelRing1, fresnelRing2, trim1, trim2, jumper, ind, pirFovMesh);
+    group.add(pcb, rim, dome, fresnelRing1, fresnelRing2, trim1, trim2, jumper, ind, pirWaves.group);
     disposables.push(
       pcbTex, pcbSide, pcbTop, pcbGeo, domeMat, collarMat, rim.geometry, domeGeo,
       fresnelRing1Geo, fresnelRing2Geo,
       trimMat, trim1.geometry, trim2.geometry, jumperMat, jumper.geometry, indMat, indGeo,
-      pirFovGeo, pirFovMat,
+      ...pirWaves.disposables,
     );
 
     addCatalogMountingHoles(1.6);
@@ -3192,11 +3257,10 @@ export function buildComponentVisual(
     updateVisual = ({ motionDetected, digitalVal, showInteractionZone }) => {
       const triggered = Boolean(motionDetected || digitalVal);
       indMat.emissiveIntensity = triggered ? 2.4 : 0.05;
-      pirFovMesh.visible = Boolean(showInteractionZone || triggered);
-      if (pirFovMesh.visible) {
-        pirFovMat.color.set(triggered ? '#ef4444' : '#f59e0b');
-        pirFovMat.opacity = triggered ? 0.22 : 0.11;
-      }
+      pirWaves.setState(Boolean(showInteractionZone || triggered), triggered);
+    };
+    tickVisual = (dt) => {
+      pirWaves.tick(dt);
     };
   } else if (comp.type === 'microsd') {
     const pcbTex = createCanvasTex(384, 672, (ctx, w, h) => {
@@ -3414,40 +3478,26 @@ export function buildComponentVisual(
     const radarHalo = createHaloSprite('#f59e0b', 16, 0);
     radarHalo.position.set(1.4, 4.2, 2.8);
 
-    // Subtle concentric detection wave arc (visible when target detected)
-    const waveMat = new THREE.MeshBasicMaterial({
-      color: '#f59e0b',
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+    // Animated 24GHz mmWave radar wave pulses radiating along local +Y frontAxis
+    const radarWaves = createPulsingSignalWaves({
+      colorIdle: '#38bdf8',
+      colorActive: '#f59e0b',
+      startY: 3.2,
+      travelMm: 48,
+      minRadius: 5.5,
+      maxRadius: 21.5,
+      offsetX: -4.0,
+      waveCount: 3,
     });
-    const waveRing = new THREE.Mesh(new THREE.RingGeometry(8.5, 10.2, 28), waveMat);
-    waveRing.rotation.x = -Math.PI / 2;
-    waveRing.position.set(-4.0, 3.2, 0);
-
-    // Translucent 24GHz mmWave radar beam cone along local +Y frontAxis
-    const radarConeGeo = new THREE.CylinderGeometry(26, 6.2, 54, 24, 1, true);
-    const radarConeMat = new THREE.MeshBasicMaterial({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.12,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const radarCone = new THREE.Mesh(radarConeGeo, radarConeMat);
-    radarCone.position.set(-4.0, 2.5 + 27, 0);
-    radarCone.visible = false;
-    radarCone.renderOrder = 4;
 
     addSmd0603(2.8, 1.6, -0.4, 0, true);
     addSmd0603(2.8, 1.6, 4.4, Math.PI / 2, false);
 
-    group.add(pcb, shieldCan, ic, holeL, holeR, statusLed, radarHalo, waveRing, radarCone);
+    group.add(pcb, shieldCan, ic, holeL, holeR, statusLed, radarHalo, radarWaves.group);
     disposables.push(
-      radarTex, pcbMat, pcbEdgeMat, shieldMat, chipMat, trimMat, statusLedMat, waveMat,
+      radarTex, pcbMat, pcbEdgeMat, shieldMat, chipMat, trimMat, statusLedMat,
       pcb.geometry, shieldCan.geometry, ic.geometry, holeL.geometry, statusLed.geometry,
-      radarHalo.material, waveRing.geometry, radarConeGeo, radarConeMat,
+      radarHalo.material, ...radarWaves.disposables,
     );
 
     addPinHeader('vcc', new THREE.Vector3(3.2, 1.6, 7.2));
@@ -3458,12 +3508,10 @@ export function buildComponentVisual(
       const active = Boolean(radarDetected);
       statusLedMat.emissiveIntensity = active ? 2.4 : 0.12;
       radarHalo.material.opacity = active ? 0.65 : 0;
-      waveMat.opacity = active ? 0.42 : 0;
-      radarCone.visible = Boolean(showInteractionZone || active);
-      if (radarCone.visible) {
-        radarConeMat.color.set(active ? '#f59e0b' : '#38bdf8');
-        radarConeMat.opacity = active ? 0.24 : 0.12;
-      }
+      radarWaves.setState(Boolean(showInteractionZone || active), active);
+    };
+    tickVisual = (dt) => {
+      radarWaves.tick(dt);
     };
   } else if (comp.type === 'water_pump') {
     // Realistic 5V Centrifugal/Submersible Water Pump with Clear Impeller Chamber, Suction Strainer, Dynamic Hose & Parabolic Water Jet
