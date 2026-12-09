@@ -67,6 +67,60 @@ export interface ComponentPinDef {
   busGroup?: string;
 }
 
+export type ComponentSpatialRole =
+  | 'controller'
+  | 'sensing_directional'
+  | 'sensing_ambient'
+  | 'sensing_contact'
+  | 'actuator_motion'
+  | 'actuator_fluid'
+  | 'actuator_airflow'
+  | 'actuator_switch'
+  | 'ui_display'
+  | 'ui_input'
+  | 'ui_indicator'
+  | 'power_source'
+  | 'power_stage'
+  | 'interconnect'
+  | 'target_prop';
+
+export type SpatialLocalAxis = '+Z' | '-Z' | '+X' | '-X' | '+Y';
+
+export type SpatialPinSide = '+Z' | '-Z' | '+X' | '-X' | 'left_right' | 'bottom';
+
+export type SpatialMountingZone =
+  | 'center_core'
+  | 'front_panel'
+  | 'edge_facing_target'
+  | 'power_rail_side'
+  | 'external_stage';
+
+export interface SpatialInteractionZone {
+  kind:
+    | 'fov_cone'
+    | 'swing_arc'
+    | 'fluid_pipe'
+    | 'airflow'
+    | 'probe_tip'
+    | 'camera_fov'
+    | 'display_view'
+    | 'usb_port'
+    | 'sd_slot';
+  direction: SpatialLocalAxis;
+  rangeMm: number;
+  coneHalfAngleDeg?: number;
+  sweepDeg?: number;
+  radiusMm?: number;
+}
+
+export interface SpatialKeepOutMm {
+  front?: number;
+  back?: number;
+  left?: number;
+  right?: number;
+  top?: number;
+}
+
 export interface ComponentCatalogItem {
   type: ComponentType;
   nameTh: string;
@@ -86,6 +140,18 @@ export interface ComponentCatalogItem {
     | 'prop';
   footprintMm: { width: number; length: number; height: number };
   pins: ComponentPinDef[];
+  /** Universal spatial & physical engineering metadata shared by Renderer, Auto-Layout, Enclosure & MCP */
+  role: ComponentSpatialRole;
+  /** True physical front face in local coordinates (screen, lens, sensor eyes, USB port, or user-facing side) */
+  frontAxis: SpatialLocalAxis;
+  /** Local side where pins/wires exit so wire routing avoids crossing the front face */
+  pinSide: SpatialPinSide;
+  /** Semantic workbench placement zone */
+  mountingZone: SpatialMountingZone;
+  /** Directional field-of-view, sweep arc, airflow, fluid pipe, probe tip, display view, or port access envelope */
+  interactionZone?: SpatialInteractionZone;
+  /** Clearance keep-out margins (mm) around local faces so obstacles and wires do not occlude or collide */
+  keepOutMm: SpatialKeepOutMm;
   cutoutHint?: {
     shape: 'circle' | 'rect' | 'dual_circle';
     widthMm: number;

@@ -1,6 +1,8 @@
 import { COMPONENT_CATALOG, extractGpioNumber, getComponentPinDefs } from './esp32Pinout';
 import { extractBoardPinGpio, getPrimaryStandaloneMcu } from './circuitNetlist';
+import { resolveAllDirectMatedConnections } from './pinMatingPhysics';
 import {
+  BoardPose,
   ComponentElectricalState,
   ElectricalTelemetry,
   EnvironmentInputs,
@@ -179,6 +181,7 @@ interface VoltageSource {
 
 export interface SolveCircuitInput {
   boardPresent?: boolean;
+  boardPose?: BoardPose;
   components: PlacedComponent[];
   extraWires: WireConnection[];
   pins: Record<number, PinRuntimeState>;
@@ -209,6 +212,7 @@ export function getComponentI2cAddress(comp: PlacedComponent): number | null {
 export function solveCircuitMna(input: SolveCircuitInput): ElectricalTelemetry {
   const {
     boardPresent = true,
+    boardPose,
     components,
     extraWires,
     pins,
@@ -289,6 +293,13 @@ export function solveCircuitMna(input: SolveCircuitInput): ElectricalTelemetry {
     uf.union(endpointToNodeKey(w.from), endpointToNodeKey(w.to));
   }
 
+  // 2b. Physically seated direct pin-to-socket matings (male pins inserted >= 2.8mm into female sockets)
+  const directMating = resolveAllDirectMatedConnections(boardPose, boardPresent, components);
+  for (const conn of directMating.connections) {
+    if (!boardPresent && (conn.from.kind === 'esp32' || conn.to.kind === 'esp32')) continue;
+    uf.union(endpointToNodeKey(conn.from), endpointToNodeKey(conn.to));
+  }
+
   const gndNet = uf.find('ESP:GND');
   const v33Net = uf.find('ESP:3V3');
   const v5Net = uf.find('ESP:VIN');
@@ -338,6 +349,22 @@ export function solveCircuitMna(input: SolveCircuitInput): ElectricalTelemetry {
       if (n !== null) candidateGpios.add(n);
     } else if (primaryStandaloneMcu && w.to.compId === primaryStandaloneMcu.id) {
       const n = extractBoardPinGpio(primaryStandaloneMcu.type, w.to.pinKey);
+      if (n !== null) candidateGpios.add(n);
+    }
+  }
+  for (const conn of directMating.connections) {
+    if (conn.from.kind === 'esp32') {
+      const n = extractGpioNumber(conn.from.pinLabel);
+      if (n !== null) candidateGpios.add(n);
+    } else if (primaryStandaloneMcu && conn.from.compId === primaryStandaloneMcu.id) {
+      const n = extractBoardPinGpio(primaryStandaloneMcu.type, conn.from.pinKey);
+      if (n !== null) candidateGpios.add(n);
+    }
+    if (conn.to.kind === 'esp32') {
+      const n = extractGpioNumber(conn.to.pinLabel);
+      if (n !== null) candidateGpios.add(n);
+    } else if (primaryStandaloneMcu && conn.to.compId === primaryStandaloneMcu.id) {
+      const n = extractBoardPinGpio(primaryStandaloneMcu.type, conn.to.pinKey);
       if (n !== null) candidateGpios.add(n);
     }
   }
@@ -470,7 +497,12 @@ export function solveCircuitMna(input: SolveCircuitInput): ElectricalTelemetry {
     const netAnode = uf.find(`COMP:${c.id}:${anodeKey}`);
     const netCathode = uf.find(`COMP:${c.id}:${cathodeKey}`);
     const hasGnd = netCathode === gndNet || Boolean(c.pinMap[cathodeKey]);
-    const seriesResist = typeof c.resistanceOhm === 'number' ? c.resistanceOhm : 0;
+    const seriesResist =
+      typeof c.resistanceOhm === 'number'
+        ? c.resistanceOhm
+        : c.type === 'led'
+          ? 220
+          : 0;
     ledInfos.push({ comp: c, netAnode, netCathode, hasGnd, seriesResist });
   }
 

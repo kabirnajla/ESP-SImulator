@@ -31,6 +31,8 @@ import {
 } from '@/lib/esp32Model';
 import {
   buildClipGuidedWaypoints,
+  buildOccupiedPinStemObstacles,
+  comparePendingWireOrder,
   computeWireEnclosureBounds,
   makeExtraWireId,
   makePinMapWireId,
@@ -57,9 +59,10 @@ import {
 import {
   checkComponentPower,
   createNetlistCache,
-  ESP32_INPUT_ONLY_GPIOS,
   evaluateRelaySwitchedPower,
+  getBoardGpioProfile,
   getConnectedEsp32Gpio,
+  getPrimaryStandaloneMcu,
   isButtonSubpart,
   shouldHoverLiftComponent,
 } from '@/lib/circuitNetlist';
@@ -75,6 +78,13 @@ import {
   isPropComponent,
   resolveNonOverlappingPose,
 } from '@/lib/layoutPhysics';
+import {
+  buildHardwareItemPoseFromBoard,
+  buildHardwareItemPoseFromComponent,
+  evaluatePinMatingForItem,
+  snapHorizontalDragToTargetSockets,
+  type PinMatingReport,
+} from '@/lib/pinMatingPhysics';
 import {
   BoardPose,
   EnclosureConfig,
@@ -767,6 +777,21 @@ export default function Workbench3D({
     hoverCompRing.layers.set(1);
     circuitRoot.add(hoverCompRing);
 
+    // Pooled 3D pin-mating status ring (emerald=seated, amber=partial/obstructed, red=short-circuit risk)
+    const matingRingGeo = new THREE.RingGeometry(0.982, 1.0, 64);
+    const matingRingMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.75,
+    });
+    const matingRing = new THREE.Mesh(matingRingGeo, matingRingMat);
+    matingRing.rotation.x = -Math.PI / 2;
+    matingRing.position.y = 8.32;
+    matingRing.visible = false;
+    matingRing.layers.set(1);
+    circuitRoot.add(matingRing);
+
     // UI-to-3D highlight beacons (lit when user hovers a Pinout row or Code Snippet chip)
     const uiBeaconPinGeo = new THREE.TorusGeometry(2.15, 0.44, 12, 28);
     const uiBeaconPinMat = new THREE.MeshBasicMaterial({ color: 0xea580c });
@@ -1352,16 +1377,27 @@ export default function Workbench3D({
       if (isPrintBed) {
         selRing.visible = false;
         wireMarker.visible = false;
+        matingRing.visible = false;
         return;
       }
 
       const activeBp = getEffectiveBoardPose();
+      const activeCompsForSel = getEffectiveComponents();
+      let activeMatingReport: PinMatingReport | null = null;
+      let activeMatingCenter: { x: number; z: number; r: number } | null = null;
+
       if (st.selection?.kind === 'esp32' && st.boardPresent) {
         const { halfW, halfL } = getEsp32Footprint(activeBp);
         const r = Math.hypot(halfW, halfL) + 3.5;
         selRing.visible = true;
         selRing.scale.set(r, r, 1);
         selRing.position.set(activeBp.xMm, 0.25, activeBp.zMm);
+        const otherPoses = activeCompsForSel.map((c) => buildHardwareItemPoseFromComponent(c));
+        activeMatingReport = evaluatePinMatingForItem(
+          buildHardwareItemPoseFromBoard(activeBp),
+          otherPoses,
+        );
+        activeMatingCenter = { x: activeBp.xMm, z: activeBp.zMm, r: Math.max(halfW, halfL) + 1.8 };
       } else if (st.selection?.kind === 'comp') {
         const entry = compHandlesMap.get(st.selection.id);
         if (entry) {
@@ -1370,6 +1406,21 @@ export default function Workbench3D({
           selRing.visible = true;
           selRing.scale.set(r, r, 1);
           selRing.position.set(entry.comp.xMm, 0.25, entry.comp.zMm);
+          const otherPoses = [
+            ...(st.boardPresent ? [buildHardwareItemPoseFromBoard(activeBp)] : []),
+            ...activeCompsForSel
+              .filter((c) => c.id !== entry.comp.id)
+              .map((c) => buildHardwareItemPoseFromComponent(c)),
+          ];
+          activeMatingReport = evaluatePinMatingForItem(
+            buildHardwareItemPoseFromComponent(entry.comp),
+            otherPoses,
+          );
+          activeMatingCenter = {
+            x: entry.comp.xMm,
+            z: entry.comp.zMm,
+            r: Math.max(6, Math.max(halfW, halfL) + 1.6),
+          };
         } else {
           selRing.visible = false;
         }
@@ -1381,6 +1432,27 @@ export default function Workbench3D({
         selRing.position.set(b.centerXMm, 0.25 - circuitRoot.position.y, b.centerZMm);
       } else {
         selRing.visible = false;
+      }
+
+      if (
+        activeMatingReport &&
+        activeMatingCenter &&
+        (activeMatingReport.status === 'seated' ||
+          activeMatingReport.status === 'partial_obstructed' ||
+          activeMatingReport.status === 'short_circuit_risk')
+      ) {
+        matingRingMat.color.setHex(
+          activeMatingReport.status === 'seated'
+            ? 0x10b981
+            : activeMatingReport.status === 'short_circuit_risk'
+              ? 0xef4444
+              : 0xf59e0b,
+        );
+        matingRing.visible = true;
+        matingRing.scale.set(activeMatingCenter.r, activeMatingCenter.r, 1);
+        matingRing.position.set(activeMatingCenter.x, 8.5, activeMatingCenter.z);
+      } else {
+        matingRing.visible = false;
       }
 
       if (st.pendingWireFrom) {
@@ -1877,6 +1949,37 @@ export default function Workbench3D({
     let pendingRotateMove: { clientX: number; clientY: number; shiftKey: boolean } | null = null;
     let lastHoverRayTime = 0;
 
+    function formatPinMatingHud(report: PinMatingReport, lang: Language): string | null {
+      if (report.status === 'seated') {
+        return lang === 'th'
+          ? `✓ เสียบแน่น ${report.matchedPinCount} ขา · ลึก ${report.insertionDepthMm.toFixed(1)} มม.`
+          : `✓ Seated ${report.matchedPinCount} pins · ${report.insertionDepthMm.toFixed(1)} mm`;
+      }
+      if (report.status === 'short_circuit_risk') {
+        return lang === 'th'
+          ? '⚠ เสี่ยงลัดวงจรบนแถวเดียวกัน (ไม่นำไฟฟ้า)'
+          : '⚠ Same-strip short risk (not seated)';
+      }
+      if (report.status === 'partial_obstructed') {
+        const blocker =
+          lang === 'th'
+            ? report.blockingPartLabelTh || 'ตัวบอร์ด'
+            : report.blockingPartLabelEn || 'housing';
+        return lang === 'th'
+          ? `⚠ ติด${blocker} · ลึกได้ ${report.maxAchievableDepthMm.toFixed(1)}/${report.minRequiredDepthMm.toFixed(1)} มม.`
+          : `⚠ Blocked by ${blocker} · max ${report.maxAchievableDepthMm.toFixed(1)}/${report.minRequiredDepthMm.toFixed(1)} mm`;
+      }
+      if (report.status === 'overhead_clear') {
+        return lang === 'th'
+          ? `↑ ลอยเคลียร์เหนือ ${report.targetLabel ?? 'บอร์ด'} (ลด Height Y เพื่อเสียบ)`
+          : `↑ Clear over ${report.targetLabel ?? 'target'} (lower Y to seat)`;
+      }
+      if (report.status === 'incompatible_gender') {
+        return lang === 'th' ? '✕ ขั้วไม่ตรงกัน (ผู้/เมีย)' : '✕ Incompatible pin gender';
+      }
+      return null;
+    }
+
     function processPendingDragOrRotate() {
       const st = liveStateRef.current;
       const vm = viewportMetricsRef.current;
@@ -1887,12 +1990,14 @@ export default function Workbench3D({
         pointer.x = ((pt.clientX - vm.left) / vm.w) * 2 - 1;
         pointer.y = -((pt.clientY - vm.top) / vm.h) * 2 + 1;
         raycaster.setFromCamera(pointer, camera);
-        dragPlane.constant = -circuitRoot.position.y;
+        dragPlane.constant = -dragSession.planeY;
         if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
           const rawX = intersectPt.x + dragSession.offsetX;
           const rawZ = intersectPt.z + dragSession.offsetZ;
           const activeEnclosure =
             st.mode === 'enclosure' || st.showEnclosureInSim ? st.enclosureConfig : null;
+          const relX = pt.clientX - vm.left;
+          const relY = pt.clientY - vm.top;
 
           if (dragSession.kind === 'board' && esp32Handles) {
             const wp = dragSession.workingPose;
@@ -1905,15 +2010,34 @@ export default function Workbench3D({
               prevZ: wp.zMm,
               halfW,
               halfL,
+              movingYMm: wp.yMm ?? 0,
               boardPose: wp,
               boardPresent: st.boardPresent,
               components: st.components,
               enclosureConfig: activeEnclosure,
               smooth: true,
             });
-            if (Math.abs(resolved.xMm - wp.xMm) > 0.04 || Math.abs(resolved.zMm - wp.zMm) > 0.04) {
-              wp.xMm = resolved.xMm;
-              wp.zMm = resolved.zMm;
+            let finalX = resolved.xMm;
+            let finalZ = resolved.zMm;
+            const otherPoses = st.components.map((c) => buildHardwareItemPoseFromComponent(c));
+            const snapRes = snapHorizontalDragToTargetSockets(
+              buildHardwareItemPoseFromBoard({ ...wp, xMm: finalX, zMm: finalZ }),
+              otherPoses,
+            );
+            if (snapRes.snapped) {
+              finalX = snapRes.xMm;
+              finalZ = snapRes.zMm;
+            }
+            const matingHud = formatPinMatingHud(snapRes.report, st.lang);
+            if (matingHud) {
+              setHoverUi({ text: matingHud, x: relX, y: relY }, 'grabbing');
+            } else {
+              setHoverUi(null, 'grabbing');
+            }
+
+            if (Math.abs(finalX - wp.xMm) > 0.04 || Math.abs(finalZ - wp.zMm) > 0.04) {
+              wp.xMm = finalX;
+              wp.zMm = finalZ;
               activeDragBoardPose = wp;
               applyBoardTransform(esp32Handles.group, wp);
               esp32Handles.group.updateMatrix();
@@ -1933,15 +2057,42 @@ export default function Workbench3D({
                 prevZ: wc.zMm,
                 halfW,
                 halfL,
+                movingYMm: wc.yMm ?? 0,
+                movingComp: wc,
                 boardPose: st.boardPose,
                 boardPresent: st.boardPresent,
                 components: st.components,
                 enclosureConfig: isPropComponent(wc.type) ? null : activeEnclosure,
                 smooth: true,
               });
-              if (Math.abs(resolved.xMm - wc.xMm) > 0.04 || Math.abs(resolved.zMm - wc.zMm) > 0.04) {
-                wc.xMm = resolved.xMm;
-                wc.zMm = resolved.zMm;
+              let finalX = resolved.xMm;
+              let finalZ = resolved.zMm;
+              if (!isPropComponent(wc.type)) {
+                const otherPoses = [
+                  ...(st.boardPresent ? [buildHardwareItemPoseFromBoard(st.boardPose)] : []),
+                  ...st.components
+                    .filter((c) => c.id !== wc.id)
+                    .map((c) => buildHardwareItemPoseFromComponent(c)),
+                ];
+                const snapRes = snapHorizontalDragToTargetSockets(
+                  buildHardwareItemPoseFromComponent({ ...wc, xMm: finalX, zMm: finalZ }),
+                  otherPoses,
+                );
+                if (snapRes.snapped) {
+                  finalX = snapRes.xMm;
+                  finalZ = snapRes.zMm;
+                }
+                const matingHud = formatPinMatingHud(snapRes.report, st.lang);
+                if (matingHud) {
+                  setHoverUi({ text: matingHud, x: relX, y: relY }, 'grabbing');
+                } else {
+                  setHoverUi(null, 'grabbing');
+                }
+              }
+
+              if (Math.abs(finalX - wc.xMm) > 0.04 || Math.abs(finalZ - wc.zMm) > 0.04) {
+                wc.xMm = finalX;
+                wc.zMm = finalZ;
                 activeDragComp = wc;
                 entry.comp = wc;
                 applyCompTransform(entry.handle.group, wc, 0);
@@ -1987,8 +2138,8 @@ export default function Workbench3D({
           nextRotZ = wrap180(snap(rotateSession.initRotZ - dx * 0.9));
           hudText = `Roll Z: ${nextRotZ}°`;
         } else if (rotateSession.axis === 'lift') {
-          nextY = Math.max(0, Math.min(80, Math.round(rotateSession.initY - dy * 0.35)));
-          hudText = `Height Y: +${nextY} mm`;
+          nextY = Math.max(0, Math.min(80, Math.round((rotateSession.initY - dy * 0.35) * 2) / 2));
+          hudText = `Height Y: +${nextY.toFixed(1)} mm`;
         } else {
           nextRotY = wrap360(snap(rotateSession.initRotY + dx * 0.85));
           nextRotX = wrap180(snap(rotateSession.initRotX + dy * 0.85));
@@ -2006,6 +2157,23 @@ export default function Workbench3D({
           wp.rotZDeg = nextRotZ;
           wp.yMm = nextY;
           wp.standVertical = nextStandVertical;
+          const otherPoses = st.components.map((c) => buildHardwareItemPoseFromComponent(c));
+          const mating = evaluatePinMatingForItem(buildHardwareItemPoseFromBoard(wp), otherPoses);
+          if (wp.yMm < mating.minAllowedYMm) {
+            wp.yMm = Number(mating.minAllowedYMm.toFixed(2));
+          }
+          const finalMating =
+            wp.yMm !== nextY
+              ? evaluatePinMatingForItem(buildHardwareItemPoseFromBoard(wp), otherPoses)
+              : mating;
+          const matingHud = formatPinMatingHud(finalMating, st.lang);
+          if (rotateSession.axis === 'lift') {
+            hudText = matingHud
+              ? `Height Y: +${wp.yMm.toFixed(1)} mm · ${matingHud}`
+              : `Height Y: +${wp.yMm.toFixed(1)} mm`;
+          } else if (matingHud) {
+            hudText = `${hudText} · ${matingHud}`;
+          }
           const { halfW, halfL } = getEsp32Footprint(wp);
           const resolved = resolveNonOverlappingPose({
             movingId: '__esp32__',
@@ -2015,6 +2183,7 @@ export default function Workbench3D({
             prevZ: wp.zMm,
             halfW,
             halfL,
+            movingYMm: wp.yMm ?? 0,
             boardPose: wp,
             boardPresent: st.boardPresent,
             components: st.components,
@@ -2038,6 +2207,33 @@ export default function Workbench3D({
             wc.rotZDeg = nextRotZ;
             wc.yMm = nextY;
             wc.standVertical = nextStandVertical;
+            if (!isPropComponent(wc.type)) {
+              const otherPoses = [
+                ...(st.boardPresent ? [buildHardwareItemPoseFromBoard(st.boardPose)] : []),
+                ...st.components
+                  .filter((c) => c.id !== wc.id)
+                  .map((c) => buildHardwareItemPoseFromComponent(c)),
+              ];
+              const mating = evaluatePinMatingForItem(
+                buildHardwareItemPoseFromComponent(wc),
+                otherPoses,
+              );
+              if (wc.yMm < mating.minAllowedYMm) {
+                wc.yMm = Number(mating.minAllowedYMm.toFixed(2));
+              }
+              const finalMating =
+                wc.yMm !== nextY
+                  ? evaluatePinMatingForItem(buildHardwareItemPoseFromComponent(wc), otherPoses)
+                  : mating;
+              const matingHud = formatPinMatingHud(finalMating, st.lang);
+              if (rotateSession.axis === 'lift') {
+                hudText = matingHud
+                  ? `Height Y: +${wc.yMm.toFixed(1)} mm · ${matingHud}`
+                  : `Height Y: +${wc.yMm.toFixed(1)} mm`;
+              } else if (matingHud) {
+                hudText = `${hudText} · ${matingHud}`;
+              }
+            }
             const { halfW, halfL } = getComponentFootprint(wc);
             const resolved = resolveNonOverlappingPose({
               movingId: wc.id,
@@ -2047,6 +2243,8 @@ export default function Workbench3D({
               prevZ: wc.zMm,
               halfW,
               halfL,
+              movingYMm: wc.yMm ?? 0,
+              movingComp: wc,
               boardPose: st.boardPose,
               boardPresent: st.boardPresent,
               components: st.components,
@@ -2319,10 +2517,32 @@ export default function Workbench3D({
         splitterHandles.push(spHandle);
       }
 
-      // Preserve wire order consistent with resolveCircuitWirePaths for deterministic lane layering
+      // Preserve exact canonical wire order shared with resolveCircuitWirePaths for deterministic lane layering
       const routedOrder = pendingWires
         .map((pw, idx) => ({ pw, idx, len: pw.fromPose.pos.distanceToSquared(pw.toPose.pos) }))
-        .sort((a, b) => a.len - b.len);
+        .sort((a, b) => comparePendingWireOrder(a.len, a.pw.wireId, b.len, b.pw.wireId));
+
+      // Pre-build rigid plug/stem boxes for ALL occupied wire endpoints before routing any wire
+      const allPinStemBoxes = buildOccupiedPinStemObstacles(
+        routedOrder.flatMap(({ pw }) => {
+          const sp = resolved.get(`${pw.slotId}:from`);
+          const ep = resolved.get(`${pw.slotId}:to`);
+          return [
+            {
+              slotKey: `${pw.slotId}:from`,
+              portPos: sp?.portPos ?? pw.fromPose.pos,
+              portNormal: sp?.portNormal ?? pw.fromPose.normal,
+              tailMm: getPlugTailLength(sp?.effectivePinKind ?? pw.fromKind),
+            },
+            {
+              slotKey: `${pw.slotId}:to`,
+              portPos: ep?.portPos ?? pw.toPose.pos,
+              portNormal: ep?.portNormal ?? pw.toPose.normal,
+              tailMm: getPlugTailLength(ep?.effectivePinKind ?? pw.toKind),
+            },
+          ];
+        }),
+      );
 
       const routedPolys: WirePolylineSample[] = [];
       for (let layerIdx = 0; layerIdx < routedOrder.length; layerIdx++) {
@@ -2358,11 +2578,17 @@ export default function Workbench3D({
                 : 1.0
               : 1.4;
 
+        const ownFromStemId = `__pin_stem__:${pw.slotId}:from`;
+        const ownToStemId = `__pin_stem__:${pw.slotId}:to`;
+        const otherPinStems = allPinStemBoxes.filter(
+          (b) => b.id !== ownFromStemId && b.id !== ownToStemId,
+        );
         const routeOptions: WireRouteBuildOptions = {
           routeMode: pw.routeSpec.mode,
           customWaypoints: effWps.length > 0 ? effWps : undefined,
           targetMaxY: pw.routeSpec.maxHeightMm,
           minYFloorMm,
+          pinStemObstacles: otherPinStems,
           enclosureBounds: showEnc ? computeWireEnclosureBounds(st.enclosureConfig) : undefined,
         };
 
@@ -2685,9 +2911,16 @@ export default function Workbench3D({
       const liveWaterPct = sim.waterLevelPct ?? env.waterLevelPct ?? 25;
       const fedTankIds = syncPumpTankTargets(liveWaterPct);
       const netlist = netlistCache.get(bpPresent, comps, ew);
+      const primaryStandaloneMcu = getPrimaryStandaloneMcu(bpPresent, comps);
+      const boardProfile = getBoardGpioProfile(primaryStandaloneMcu?.type ?? 'esp32_devkit_v1');
+      const expectedSda = sim.electrical?.wireSdaPin ?? boardProfile.defaultSda;
+      const expectedScl = sim.electrical?.wireSclPin ?? boardProfile.defaultScl;
+      const sel = liveStateRef.current.selection;
 
       for (const [id, { handle, comp }] of compHandlesMap.entries()) {
         const isPowered = checkComponentPower(netlist, comp.id).powered;
+        const isCompSelected = sel?.kind === 'comp' && sel.id === comp.id;
+        const showInteractionZone = Boolean(sim.running || isCompSelected);
         if (comp.type === 'led') {
           const relayPwr = evaluateRelaySwitchedPower(netlist, sim.pins, comp.id, 'anode');
           if (relayPwr.switchedByRelay) {
@@ -2697,40 +2930,46 @@ export default function Workbench3D({
             });
           } else {
             const g = getConnectedEsp32Gpio(netlist, comp.id, 'anode');
-            const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
+            const validDrive = isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g);
             const p = validDrive && g !== null ? sim.pins[g] : undefined;
             handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
           }
         } else if (comp.type === 'relay') {
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'in');
-          const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
+          const validDrive = isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g);
           const p = validDrive && g !== null ? sim.pins[g] : undefined;
           handle.updateVisual({ digitalVal: p?.digital ?? 0 });
+        } else if (comp.type === 'hcsr04') {
+          handle.updateVisual({
+            showInteractionZone,
+            distanceCm: isPowered ? env.distanceCm : undefined,
+          });
         } else if (comp.type === 'pir') {
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'out');
           const p = isPowered && g !== null ? sim.pins[g] : undefined;
           handle.updateVisual({
             motionDetected: isPowered && env.motionDetected,
             digitalVal: p?.digital ?? 0,
+            showInteractionZone,
           });
         } else if (comp.type === 'servo') {
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'sig');
-          const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
+          const validDrive = isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g);
           const angle = validDrive && g !== null ? (sim.servoAngles[g] ?? 90) : 90;
-          handle.updateVisual({ servoAngle: angle });
+          handle.updateVisual({ servoAngle: angle, showInteractionZone });
         } else if (comp.type === 'oled') {
           const sda = getConnectedEsp32Gpio(netlist, comp.id, 'sda');
           const scl = getConnectedEsp32Gpio(netlist, comp.id, 'scl');
-          const i2cWired = isPowered && sda === 21 && scl === 22;
+          const i2cWired = isPowered && sda === expectedSda && scl === expectedScl;
           handle.updateVisual({ oledCommands: i2cWired ? sim.oledCommands : [] });
         } else if (comp.type === 'lcd1602') {
           const sda = getConnectedEsp32Gpio(netlist, comp.id, 'sda');
           const scl = getConnectedEsp32Gpio(netlist, comp.id, 'scl');
-          const i2cWired = isPowered && sda === 21 && scl === 22;
+          const i2cWired = isPowered && sda === expectedSda && scl === expectedScl;
           handle.updateVisual({ lcdLines: i2cWired ? sim.lcdLines : ['', ''] });
         } else if (comp.type === 'buzzer') {
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'sig');
-          const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
+          const validDrive = isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g);
           const p = validDrive && g !== null ? sim.pins[g] : undefined;
           handle.updateVisual({
             toneFreq: p?.toneFreq ?? 0,
@@ -2741,7 +2980,7 @@ export default function Workbench3D({
           handle.updateVisual({ sdActive: isPowered && cs !== null && Boolean(sim.sdActive) });
         } else if (comp.type === 'neopixel') {
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'din');
-          const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
+          const validDrive = isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g);
           const cols = validDrive && g !== null ? sim.neopixelColors[g] : undefined;
           handle.updateVisual({ neopixelColors: cols });
         } else if (comp.type === 'potentiometer') {
@@ -2754,6 +2993,7 @@ export default function Workbench3D({
           handle.updateVisual({
             radarDetected: isPowered && Boolean(env.radarDetected),
             digitalVal: p?.digital ?? 0,
+            showInteractionZone,
           });
         } else if (comp.type === 'water_pump') {
           const relayPwr = evaluateRelaySwitchedPower(netlist, sim.pins, comp.id, 'vcc');
@@ -2764,13 +3004,13 @@ export default function Workbench3D({
             } else if (g === null) {
               handle.updateVisual({ pumpFlow: 1, digitalVal: 1, pwmDuty: 255 });
             } else {
-              const validDrive = !ESP32_INPUT_ONLY_GPIOS.has(g);
+              const validDrive = !boardProfile.inputOnlyGpios.has(g);
               const p = validDrive ? sim.pins[g] : undefined;
               const pumpFlow = p ? (p.mode === 'PWM' ? p.pwmDuty / 255 : p.digital ? 1 : 0) : 0;
               handle.updateVisual({ pumpFlow, digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
             }
           } else {
-            const validDrive = isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g);
+            const validDrive = isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g);
             const p = validDrive && g !== null ? sim.pins[g] : undefined;
             const pumpFlow = p
               ? p.mode === 'PWM'
@@ -2789,24 +3029,24 @@ export default function Workbench3D({
           const gBase = getConnectedEsp32Gpio(netlist, comp.id, 'base');
           const gGrip = getConnectedEsp32Gpio(netlist, comp.id, 'grip');
           const pBase =
-            isPowered && gBase !== null && !ESP32_INPUT_ONLY_GPIOS.has(gBase)
+            isPowered && gBase !== null && !boardProfile.inputOnlyGpios.has(gBase)
               ? sim.pins[gBase]
               : undefined;
           const pGrip =
-            isPowered && gGrip !== null && !ESP32_INPUT_ONLY_GPIOS.has(gGrip)
+            isPowered && gGrip !== null && !boardProfile.inputOnlyGpios.has(gGrip)
               ? sim.pins[gGrip]
               : undefined;
           const armBaseAngle =
-            isPowered && gBase !== null && !ESP32_INPUT_ONLY_GPIOS.has(gBase)
+            isPowered && gBase !== null && !boardProfile.inputOnlyGpios.has(gBase)
               ? (sim.servoAngles[gBase] ??
                 (pBase?.mode === 'PWM' ? Math.round((pBase.pwmDuty / 255) * 180) : 90))
               : 90;
           const armGripAngle =
-            isPowered && gGrip !== null && !ESP32_INPUT_ONLY_GPIOS.has(gGrip)
+            isPowered && gGrip !== null && !boardProfile.inputOnlyGpios.has(gGrip)
               ? (sim.servoAngles[gGrip] ??
                 (pGrip?.mode === 'PWM' ? Math.round((pGrip.pwmDuty / 255) * 180) : 35))
               : 35;
-          handle.updateVisual({ armBaseAngle, armGripAngle });
+          handle.updateVisual({ armBaseAngle, armGripAngle, showInteractionZone });
         } else if (comp.type === 'prop_water_tank') {
           handle.updateVisual({
             waterLevelPct: liveWaterPct,
@@ -2817,20 +3057,20 @@ export default function Workbench3D({
         } else if (comp.type === 'mosfet_driver') {
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'sig');
           const p =
-            isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g) ? sim.pins[g] : undefined;
+            isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g) ? sim.pins[g] : undefined;
           handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
         } else if (comp.type === 'npn_transistor') {
           const g = getConnectedEsp32Gpio(netlist, comp.id, 'base');
           const p =
-            isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g) ? sim.pins[g] : undefined;
+            isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g) ? sim.pins[g] : undefined;
           handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
         } else if (comp.type === 'motor_driver') {
           const g1 = getConnectedEsp32Gpio(netlist, comp.id, 'in1');
           const ge = getConnectedEsp32Gpio(netlist, comp.id, 'ena');
           const p1 =
-            isPowered && g1 !== null && !ESP32_INPUT_ONLY_GPIOS.has(g1) ? sim.pins[g1] : undefined;
+            isPowered && g1 !== null && !boardProfile.inputOnlyGpios.has(g1) ? sim.pins[g1] : undefined;
           const pe =
-            isPowered && ge !== null && !ESP32_INPUT_ONLY_GPIOS.has(ge) ? sim.pins[ge] : undefined;
+            isPowered && ge !== null && !boardProfile.inputOnlyGpios.has(ge) ? sim.pins[ge] : undefined;
           handle.updateVisual({
             digitalVal: p1?.digital ?? pe?.digital ?? 0,
             pwmDuty: pe?.pwmDuty ?? p1?.pwmDuty ?? 0,
@@ -2857,12 +3097,12 @@ export default function Workbench3D({
             } else if (g === null) {
               handle.updateVisual({ digitalVal: 1, pwmDuty: 255 });
             } else {
-              const p = !ESP32_INPUT_ONLY_GPIOS.has(g) ? sim.pins[g] : undefined;
+              const p = !boardProfile.inputOnlyGpios.has(g) ? sim.pins[g] : undefined;
               handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
             }
           } else {
             const p =
-              isPowered && g !== null && !ESP32_INPUT_ONLY_GPIOS.has(g) ? sim.pins[g] : undefined;
+              isPowered && g !== null && !boardProfile.inputOnlyGpios.has(g) ? sim.pins[g] : undefined;
             handle.updateVisual({ digitalVal: p?.digital ?? 0, pwmDuty: p?.pwmDuty ?? 0 });
           }
         } else if (comp.type === 'mq2_gas') {
@@ -3058,6 +3298,7 @@ export default function Workbench3D({
           kind: 'board';
           offsetX: number;
           offsetZ: number;
+          planeY: number;
           workingPose: BoardPose;
         }
       | {
@@ -3065,6 +3306,7 @@ export default function Workbench3D({
           compId: string;
           offsetX: number;
           offsetZ: number;
+          planeY: number;
           workingComp: PlacedComponent;
         }
       | null = null;
@@ -3810,40 +4052,49 @@ export default function Workbench3D({
         return;
       }
 
-      // 3. Move tool: drag hardware without overlap
+      // 3. Move tool: drag hardware on its true 3D elevation plane without 2D-wall interference
       if (tool === 'move') {
-        dragPlane.constant = -circuitRoot.position.y;
         const hwHit = pickHardwareAtPointer();
-        if (hwHit && raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+        if (hwHit) {
           if (hwHit.kind === 'esp32') {
-            controls.enabled = false;
-            const workingPose: BoardPose = { ...st.boardPose };
-            activeDragBoardPose = workingPose;
-            dragSession = {
-              kind: 'board',
-              offsetX: st.boardPose.xMm - intersectPt.x,
-              offsetZ: st.boardPose.zMm - intersectPt.z,
-              workingPose,
-            };
-            callbacksRef.current.onSelect({ kind: 'esp32' });
-            return;
+            const planeY = circuitRoot.position.y + Math.max(0, st.boardPose.yMm ?? 0);
+            dragPlane.constant = -planeY;
+            if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+              controls.enabled = false;
+              const workingPose: BoardPose = { ...st.boardPose };
+              activeDragBoardPose = workingPose;
+              dragSession = {
+                kind: 'board',
+                offsetX: st.boardPose.xMm - intersectPt.x,
+                offsetZ: st.boardPose.zMm - intersectPt.z,
+                planeY,
+                workingPose,
+              };
+              callbacksRef.current.onSelect({ kind: 'esp32' });
+              return;
+            }
           }
           if (hwHit.kind === 'comp') {
             const entry = compHandlesMap.get(hwHit.id);
             if (entry) {
-              controls.enabled = false;
-              const workingComp: PlacedComponent = { ...entry.comp };
-              activeDragComp = workingComp;
-              entry.comp = workingComp;
-              dragSession = {
-                kind: 'comp',
-                compId: hwHit.id,
-                offsetX: entry.comp.xMm - intersectPt.x,
-                offsetZ: entry.comp.zMm - intersectPt.z,
-                workingComp,
-              };
-              callbacksRef.current.onSelect({ kind: 'comp', id: hwHit.id });
-              return;
+              const planeY = circuitRoot.position.y + Math.max(0, entry.comp.yMm ?? 0);
+              dragPlane.constant = -planeY;
+              if (raycaster.ray.intersectPlane(dragPlane, intersectPt)) {
+                controls.enabled = false;
+                const workingComp: PlacedComponent = { ...entry.comp };
+                activeDragComp = workingComp;
+                entry.comp = workingComp;
+                dragSession = {
+                  kind: 'comp',
+                  compId: hwHit.id,
+                  offsetX: entry.comp.xMm - intersectPt.x,
+                  offsetZ: entry.comp.zMm - intersectPt.z,
+                  planeY,
+                  workingComp,
+                };
+                callbacksRef.current.onSelect({ kind: 'comp', id: hwHit.id });
+                return;
+              }
             }
           }
         }
@@ -4691,6 +4942,7 @@ export default function Workbench3D({
               prevZ: stUp.boardPose.zMm,
               halfW: fp.halfW,
               halfL: fp.halfL,
+              movingYMm: rs.workingPose.yMm ?? 0,
               boardPose: rs.workingPose,
               boardPresent: stUp.boardPresent,
               components: stUp.components,
@@ -4709,6 +4961,8 @@ export default function Workbench3D({
               prevZ: rs.workingComp.zMm,
               halfW: fp.halfW,
               halfL: fp.halfL,
+              movingYMm: rs.workingComp.yMm ?? 0,
+              movingComp: rs.workingComp,
               boardPose: stUp.boardPose,
               boardPresent: stUp.boardPresent,
               components: stUp.components,
@@ -4753,6 +5007,7 @@ export default function Workbench3D({
               prevZ: stUp.boardPose.zMm,
               halfW: fp.halfW,
               halfL: fp.halfL,
+              movingYMm: ds.workingPose.yMm ?? 0,
               boardPose: ds.workingPose,
               boardPresent: stUp.boardPresent,
               components: stUp.components,
@@ -4771,6 +5026,8 @@ export default function Workbench3D({
               prevZ: ds.workingComp.zMm,
               halfW: fp.halfW,
               halfL: fp.halfL,
+              movingYMm: ds.workingComp.yMm ?? 0,
+              movingComp: ds.workingComp,
               boardPose: stUp.boardPose,
               boardPresent: stUp.boardPresent,
               components: stUp.components,
@@ -5048,6 +5305,8 @@ export default function Workbench3D({
       bedOutlineMat.dispose();
       selRingGeo.dispose();
       selRingMat.dispose();
+      matingRingGeo.dispose();
+      matingRingMat.dispose();
       wireMarkerGeo.dispose();
       wireMarkerMat.dispose();
       hoverRingGeo.dispose();
@@ -5113,6 +5372,7 @@ export default function Workbench3D({
   useEffect(() => {
     sceneCtrlRef.current?.syncRenderQuality();
     sceneCtrlRef.current?.updateSelectionVisuals();
+    sceneCtrlRef.current?.updateSimulationVisuals();
     sceneCtrlRef.current?.requestRender();
   }, [
     mode,

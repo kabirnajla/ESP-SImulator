@@ -1,6 +1,35 @@
 import { MCU_BOARD_PINOUTS, toCatalogPins } from './boardPinouts';
 import { getGlbAssetById, getGlbFootprintMm, getGlbPins } from './glbCatalog';
-import { ComponentCatalogItem, ComponentPinDef, ComponentType, PlacedComponent } from './types';
+import {
+  ComponentCatalogItem,
+  ComponentPinDef,
+  ComponentSpatialRole,
+  ComponentType,
+  PlacedComponent,
+  SpatialInteractionZone,
+  SpatialKeepOutMm,
+  SpatialLocalAxis,
+  SpatialMountingZone,
+  SpatialPinSide,
+} from './types';
+
+export interface ComponentSpatialMeta {
+  role: ComponentSpatialRole;
+  frontAxis: SpatialLocalAxis;
+  pinSide: SpatialPinSide;
+  mountingZone: SpatialMountingZone;
+  interactionZone?: SpatialInteractionZone;
+  keepOutMm: SpatialKeepOutMm;
+}
+
+export const ESP32_SPATIAL_META: ComponentSpatialMeta = {
+  role: 'controller',
+  frontAxis: '+Z',
+  pinSide: 'left_right',
+  mountingZone: 'center_core',
+  interactionZone: { kind: 'usb_port', direction: '+Z', rangeMm: 18 },
+  keepOutMm: { front: 12, back: 6, left: 4, right: 4, top: 6 },
+};
 
 export interface Esp32PinDef {
   label: string;
@@ -213,7 +242,443 @@ export function findNearestBreadboardSocket(xMm: number, zMm: number, maxDistMm 
   return best;
 }
 
-export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
+export const CATALOG_SPATIAL_METADATA: Record<ComponentType, ComponentSpatialMeta> = {
+  // --- 17 MCU / SBC Boards ---
+  rpi_5: {
+    role: 'controller',
+    frontAxis: '+X',
+    pinSide: '-Z',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '+X', rangeMm: 22 },
+    keepOutMm: { front: 14, back: 6, left: 6, right: 6, top: 8 },
+  },
+  rpi_4b: {
+    role: 'controller',
+    frontAxis: '+X',
+    pinSide: '-Z',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '+X', rangeMm: 22 },
+    keepOutMm: { front: 14, back: 6, left: 6, right: 6, top: 8 },
+  },
+  rpi_zero2w: {
+    role: 'controller',
+    frontAxis: '+Z',
+    pinSide: '-Z',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '+Z', rangeMm: 16 },
+    keepOutMm: { front: 10, back: 5, left: 4, right: 4, top: 6 },
+  },
+  rpi_pico_w: {
+    role: 'controller',
+    frontAxis: '-Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '-Z', rangeMm: 16 },
+    keepOutMm: { front: 12, back: 5, left: 4, right: 4, top: 6 },
+  },
+  arduino_uno: {
+    role: 'controller',
+    frontAxis: '-X',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '-X', rangeMm: 20 },
+    keepOutMm: { front: 14, back: 6, left: 6, right: 6, top: 8 },
+  },
+  arduino_mega: {
+    role: 'controller',
+    frontAxis: '-X',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '-X', rangeMm: 20 },
+    keepOutMm: { front: 14, back: 6, left: 6, right: 6, top: 8 },
+  },
+  arduino_nano: {
+    role: 'controller',
+    frontAxis: '-Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '-Z', rangeMm: 16 },
+    keepOutMm: { front: 12, back: 4, left: 4, right: 4, top: 6 },
+  },
+  esp32_s3: {
+    role: 'controller',
+    frontAxis: '+Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '+Z', rangeMm: 18 },
+    keepOutMm: { front: 12, back: 6, left: 4, right: 4, top: 6 },
+  },
+  esp32_c3: {
+    role: 'controller',
+    frontAxis: '+Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '+Z', rangeMm: 15 },
+    keepOutMm: { front: 10, back: 5, left: 4, right: 4, top: 6 },
+  },
+  esp32_c6: {
+    role: 'controller',
+    frontAxis: '+Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '+Z', rangeMm: 18 },
+    keepOutMm: { front: 12, back: 6, left: 4, right: 4, top: 6 },
+  },
+  esp32_cam: {
+    role: 'controller',
+    frontAxis: '+Y',
+    pinSide: 'left_right',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'camera_fov', direction: '+Y', rangeMm: 160, coneHalfAngleDeg: 34 },
+    keepOutMm: { front: 18, back: 12, left: 4, right: 4, top: 24 },
+  },
+  esp8266_nodemcu: {
+    role: 'controller',
+    frontAxis: '+Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '+Z', rangeMm: 16 },
+    keepOutMm: { front: 12, back: 6, left: 4, right: 4, top: 6 },
+  },
+  wemos_d1_mini: {
+    role: 'controller',
+    frontAxis: '+Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '+Z', rangeMm: 16 },
+    keepOutMm: { front: 10, back: 5, left: 4, right: 4, top: 6 },
+  },
+  xiao_esp32c3: {
+    role: 'controller',
+    frontAxis: '-Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '-Z', rangeMm: 15 },
+    keepOutMm: { front: 10, back: 5, left: 4, right: 4, top: 6 },
+  },
+  teensy_41: {
+    role: 'controller',
+    frontAxis: '-Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '-Z', rangeMm: 16 },
+    keepOutMm: { front: 12, back: 12, left: 4, right: 4, top: 6 },
+  },
+  stm32_bluepill: {
+    role: 'controller',
+    frontAxis: '-Z',
+    pinSide: 'left_right',
+    mountingZone: 'center_core',
+    interactionZone: { kind: 'usb_port', direction: '-Z', rangeMm: 16 },
+    keepOutMm: { front: 12, back: 5, left: 4, right: 4, top: 6 },
+  },
+  microbit_v2: {
+    role: 'controller',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'front_panel',
+    interactionZone: { kind: 'display_view', direction: '+Y', rangeMm: 45 },
+    keepOutMm: { front: 8, back: 12, left: 4, right: 4, top: 18 },
+  },
+
+  // --- Boards & Interconnects ---
+  cad_glb: {
+    role: 'interconnect',
+    frontAxis: '+Z',
+    pinSide: 'bottom',
+    mountingZone: 'center_core',
+    keepOutMm: { front: 3, back: 3, left: 3, right: 3, top: 4 },
+  },
+  breadboard: {
+    role: 'interconnect',
+    frontAxis: '+Y',
+    pinSide: 'bottom',
+    mountingZone: 'center_core',
+    keepOutMm: { front: 3, back: 3, left: 3, right: 3, top: 8 },
+  },
+  microsd: {
+    role: 'interconnect',
+    frontAxis: '-Z',
+    pinSide: '+Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'sd_slot', direction: '-Z', rangeMm: 22 },
+    keepOutMm: { front: 18, back: 6, left: 3, right: 3, top: 6 },
+  },
+  level_shifter: {
+    role: 'interconnect',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'center_core',
+    keepOutMm: { front: 4, back: 4, left: 3, right: 3, top: 6 },
+  },
+
+  // --- UI Displays ---
+  oled: {
+    role: 'ui_display',
+    frontAxis: '+Y',
+    pinSide: '-Z',
+    mountingZone: 'front_panel',
+    interactionZone: { kind: 'display_view', direction: '+Y', rangeMm: 50 },
+    keepOutMm: { front: 8, back: 6, left: 4, right: 4, top: 18 },
+  },
+  lcd1602: {
+    role: 'ui_display',
+    frontAxis: '+Y',
+    pinSide: '-X',
+    mountingZone: 'front_panel',
+    interactionZone: { kind: 'display_view', direction: '+Y', rangeMm: 60 },
+    keepOutMm: { front: 8, back: 6, left: 8, right: 4, top: 20 },
+  },
+
+  // --- UI Input & Indicators ---
+  led: {
+    role: 'ui_indicator',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'front_panel',
+    keepOutMm: { front: 4, back: 4, left: 3, right: 3, top: 12 },
+  },
+  button: {
+    role: 'ui_input',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'front_panel',
+    keepOutMm: { front: 6, back: 4, left: 4, right: 4, top: 14 },
+  },
+  potentiometer: {
+    role: 'ui_input',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'front_panel',
+    keepOutMm: { front: 6, back: 4, left: 5, right: 5, top: 16 },
+  },
+  buzzer: {
+    role: 'ui_indicator',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'front_panel',
+    keepOutMm: { front: 4, back: 4, left: 3, right: 3, top: 10 },
+  },
+  neopixel: {
+    role: 'ui_indicator',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'front_panel',
+    interactionZone: { kind: 'display_view', direction: '+Y', rangeMm: 45 },
+    keepOutMm: { front: 5, back: 5, left: 5, right: 5, top: 16 },
+  },
+
+  // --- Sensors ---
+  hcsr04: {
+    role: 'sensing_directional',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'fov_cone', direction: '+Y', rangeMm: 180, coneHalfAngleDeg: 18 },
+    keepOutMm: { front: 10, back: 6, left: 4, right: 4, top: 24 },
+  },
+  pir: {
+    role: 'sensing_directional',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'fov_cone', direction: '+Y', rangeMm: 190, coneHalfAngleDeg: 45 },
+    keepOutMm: { front: 10, back: 6, left: 5, right: 5, top: 26 },
+  },
+  radar: {
+    role: 'sensing_directional',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'fov_cone', direction: '+Y', rangeMm: 220, coneHalfAngleDeg: 38 },
+    keepOutMm: { front: 10, back: 6, left: 4, right: 4, top: 24 },
+  },
+  dht22: {
+    role: 'sensing_ambient',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'edge_facing_target',
+    keepOutMm: { front: 6, back: 4, left: 4, right: 4, top: 12 },
+  },
+  ldr: {
+    role: 'sensing_ambient',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'front_panel',
+    keepOutMm: { front: 6, back: 4, left: 3, right: 3, top: 12 },
+  },
+  mq2_gas: {
+    role: 'sensing_ambient',
+    frontAxis: '+Y',
+    pinSide: '+X',
+    mountingZone: 'edge_facing_target',
+    keepOutMm: { front: 8, back: 6, left: 6, right: 6, top: 16 },
+  },
+  water_level_sensor: {
+    role: 'sensing_contact',
+    frontAxis: '+Z',
+    pinSide: '-Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'probe_tip', direction: '+Z', rangeMm: 45 },
+    keepOutMm: { front: 12, back: 6, left: 3, right: 3, top: 8 },
+  },
+  soil_moisture: {
+    role: 'sensing_contact',
+    frontAxis: '+Z',
+    pinSide: '-Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'probe_tip', direction: '+Z', rangeMm: 62 },
+    keepOutMm: { front: 14, back: 6, left: 3, right: 3, top: 8 },
+  },
+  ina219: {
+    role: 'sensing_contact',
+    frontAxis: '-Z',
+    pinSide: '+Z',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 6, back: 6, left: 3, right: 3, top: 6 },
+  },
+
+  // --- Actuators & Power Drivers ---
+  servo: {
+    role: 'actuator_motion',
+    frontAxis: '+Z',
+    pinSide: '-X',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'swing_arc', direction: '+Z', rangeMm: 26, sweepDeg: 180, radiusMm: 22 },
+    keepOutMm: { front: 22, back: 6, left: 10, right: 16, top: 14 },
+  },
+  robot_arm: {
+    role: 'actuator_motion',
+    frontAxis: '+Z',
+    pinSide: '-Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'swing_arc', direction: '+Z', rangeMm: 64, sweepDeg: 180, radiusMm: 52 },
+    keepOutMm: { front: 48, back: 10, left: 32, right: 32, top: 24 },
+  },
+  water_pump: {
+    role: 'actuator_fluid',
+    frontAxis: '+Z',
+    pinSide: '-Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'fluid_pipe', direction: '+Z', rangeMm: 80 },
+    keepOutMm: { front: 24, back: 8, left: 12, right: 8, top: 18 },
+  },
+  dc_fan: {
+    role: 'actuator_airflow',
+    frontAxis: '+Y',
+    pinSide: '+Z',
+    mountingZone: 'edge_facing_target',
+    interactionZone: { kind: 'airflow', direction: '+Y', rangeMm: 70, radiusMm: 18 },
+    keepOutMm: { front: 8, back: 8, left: 6, right: 6, top: 26 },
+  },
+  relay: {
+    role: 'actuator_switch',
+    frontAxis: '-X',
+    pinSide: '+X',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 8, back: 6, left: 4, right: 4, top: 8 },
+  },
+  mosfet_driver: {
+    role: 'actuator_switch',
+    frontAxis: '+X',
+    pinSide: '+Z',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 8, back: 4, left: 4, right: 4, top: 8 },
+  },
+  npn_transistor: {
+    role: 'actuator_switch',
+    frontAxis: '-Z',
+    pinSide: '+Z',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 4, back: 6, left: 3, right: 3, top: 6 },
+  },
+  motor_driver: {
+    role: 'actuator_switch',
+    frontAxis: '-Z',
+    pinSide: '+Z',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 8, back: 8, left: 8, right: 8, top: 10 },
+  },
+
+  // --- Power Sources & Conditioning ---
+  battery18650: {
+    role: 'power_source',
+    frontAxis: '+Z',
+    pinSide: '+Z',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 8, back: 4, left: 4, right: 4, top: 6 },
+  },
+  dc_power_12v: {
+    role: 'power_source',
+    frontAxis: '+X',
+    pinSide: '+X',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 8, back: 10, left: 4, right: 4, top: 6 },
+  },
+  solar_panel: {
+    role: 'power_source',
+    frontAxis: '+Y',
+    pinSide: '-Z',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 6, back: 8, left: 4, right: 4, top: 20 },
+  },
+  tp4056_charger: {
+    role: 'power_stage',
+    frontAxis: '-X',
+    pinSide: '+Z',
+    mountingZone: 'power_rail_side',
+    interactionZone: { kind: 'usb_port', direction: '-X', rangeMm: 14 },
+    keepOutMm: { front: 10, back: 6, left: 4, right: 4, top: 6 },
+  },
+  buck_converter: {
+    role: 'power_stage',
+    frontAxis: '+X',
+    pinSide: 'left_right',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 6, back: 6, left: 6, right: 6, top: 8 },
+  },
+  boost_converter: {
+    role: 'power_stage',
+    frontAxis: '+X',
+    pinSide: 'left_right',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 6, back: 6, left: 6, right: 6, top: 8 },
+  },
+  capacitor_module: {
+    role: 'power_stage',
+    frontAxis: '+X',
+    pinSide: 'left_right',
+    mountingZone: 'power_rail_side',
+    keepOutMm: { front: 5, back: 5, left: 5, right: 5, top: 8 },
+  },
+
+  // --- External Stage Test Props ---
+  prop_box: {
+    role: 'target_prop',
+    frontAxis: '+Z',
+    pinSide: 'bottom',
+    mountingZone: 'external_stage',
+    keepOutMm: { front: 6, back: 6, left: 6, right: 6, top: 10 },
+  },
+  prop_car: {
+    role: 'target_prop',
+    frontAxis: '+Z',
+    pinSide: 'bottom',
+    mountingZone: 'external_stage',
+    keepOutMm: { front: 8, back: 8, left: 6, right: 6, top: 10 },
+  },
+  prop_water_tank: {
+    role: 'target_prop',
+    frontAxis: '+Z',
+    pinSide: 'bottom',
+    mountingZone: 'external_stage',
+    keepOutMm: { front: 8, back: 8, left: 8, right: 8, top: 14 },
+  },
+};
+
+type RawCatalogItem = Omit<ComponentCatalogItem, keyof ComponentSpatialMeta>;
+
+const RAW_COMPONENT_CATALOG: Record<ComponentType, RawCatalogItem> = {
   rpi_5: {
     type: 'rpi_5',
     nameTh: 'Raspberry Pi 5 (SBC)',
@@ -1097,6 +1562,26 @@ export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = {
     cutoutHint: { shape: 'circle', widthMm: 19, lengthMm: 19, diameterMm: 19 },
   },
 };
+
+export const COMPONENT_CATALOG: Record<ComponentType, ComponentCatalogItem> = (
+  Object.keys(RAW_COMPONENT_CATALOG) as ComponentType[]
+).reduce(
+  (acc, key) => {
+    acc[key] = {
+      ...RAW_COMPONENT_CATALOG[key],
+      ...CATALOG_SPATIAL_METADATA[key],
+    };
+    return acc;
+  },
+  {} as Record<ComponentType, ComponentCatalogItem>,
+);
+
+/**
+ * Returns the canonical spatial & physical metadata for any catalog component type.
+ */
+export function getCatalogSpatialMeta(type: ComponentType): ComponentSpatialMeta {
+  return CATALOG_SPATIAL_METADATA[type];
+}
 
 /**
  * Returns the true physical footprint (mm) of any placed component, dynamically

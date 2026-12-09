@@ -42,6 +42,10 @@ import {
   Gauge,
   Activity,
   Layers,
+  Plug,
+  CheckCircle2,
+  AlertTriangle,
+  FlipVertical2,
 } from 'lucide-react';
 import {
   COMPONENT_CATALOG,
@@ -59,6 +63,15 @@ import {
 import type { UiCopy } from '@/lib/i18n/index';
 import { getComponentSimulationSupport } from '@/lib/circuitNetlist';
 import { getEffectiveRotXDeg, getEffectiveRotZDeg } from '@/lib/layoutPhysics';
+import {
+  buildHardwareItemPoseFromBoard,
+  buildHardwareItemPoseFromComponent,
+  evaluatePinMatingForItem,
+  getHardwarePhysicalProfile,
+  hasUpwardFemaleSockets,
+  transformHardwareToWorld,
+  type PinMatingReport,
+} from '@/lib/pinMatingPhysics';
 import { renderCatalogThumbnails } from '@/lib/thumbnailRenderer';
 import {
   BoardPose,
@@ -108,6 +121,7 @@ interface ComponentBuilderPanelProps {
   interactionTool: InteractionTool;
   onChangeTool: (tool: InteractionTool) => void;
   pendingWireFrom: WireEndpoint | null;
+  onAutoSeat?: (movingId: string) => void;
 }
 
 const LED_COLORS = ['#EF4444', '#10B981', '#3B82F6', '#F59E0B', '#F8FAFC'];
@@ -467,6 +481,7 @@ export default function ComponentBuilderPanel({
   interactionTool,
   onChangeTool,
   pendingWireFrom,
+  onAutoSeat,
 }: ComponentBuilderPanelProps) {
   const [catalogSource, setCatalogSource] = useState<'all' | 'sim' | 'glb'>('all');
   const [unifiedCatFilter, setUnifiedCatFilter] = useState<UnifiedCategoryId>('all');
@@ -664,6 +679,170 @@ export default function ComponentBuilderPanel({
     }
   }
 
+  const hasFemaleSocketTargetInScene = useMemo(() => {
+    for (const c of components) {
+      const state = transformHardwareToWorld(buildHardwareItemPoseFromComponent(c));
+      if (hasUpwardFemaleSockets(state)) return true;
+    }
+    return false;
+  }, [components]);
+
+  const selectedMatingInfo = useMemo(() => {
+    if (selection?.kind === 'esp32' && boardPresent) {
+      const movingPose = buildHardwareItemPoseFromBoard(boardPose);
+      const profile = getHardwarePhysicalProfile(movingPose);
+      const hasMalePins = profile.pins.some((p) => p.gender === 'male');
+      const otherPoses = components.map((c) => buildHardwareItemPoseFromComponent(c));
+      const report = evaluatePinMatingForItem(movingPose, otherPoses);
+      return { movingId: '__esp32__', hasMalePins, report };
+    }
+    if (selection?.kind === 'comp') {
+      const comp = components.find((c) => c.id === selection.id);
+      if (!comp) return null;
+      const movingPose = buildHardwareItemPoseFromComponent(comp);
+      const profile = getHardwarePhysicalProfile(movingPose);
+      const hasMalePins = profile.pins.some((p) => p.gender === 'male');
+      const otherPoses = [
+        ...(boardPresent ? [buildHardwareItemPoseFromBoard(boardPose)] : []),
+        ...components.filter((c) => c.id !== comp.id).map((c) => buildHardwareItemPoseFromComponent(c)),
+      ];
+      const report = evaluatePinMatingForItem(movingPose, otherPoses);
+      return { movingId: comp.id, hasMalePins, report };
+    }
+    return null;
+  }, [boardPose, boardPresent, components, selection]);
+
+  const renderPinMatingCard = (
+    movingId: string,
+    report: PinMatingReport | null,
+    hasMalePins: boolean,
+  ) => {
+    if (!hasMalePins && (!report || report.status === 'none')) return null;
+
+    const status = report?.status ?? 'none';
+    const isSeated = status === 'seated';
+    const isWarning =
+      status === 'partial_obstructed' ||
+      status === 'short_circuit_risk' ||
+      status === 'incompatible_gender' ||
+      status === 'misaligned';
+    const isOverhead = status === 'overhead_clear';
+
+    const cardTone = isSeated
+      ? 'border-emerald-300 bg-emerald-50/90 text-emerald-950'
+      : status === 'short_circuit_risk'
+        ? 'border-red-300 bg-red-50/90 text-red-950'
+        : isWarning
+          ? 'border-amber-300 bg-amber-50/90 text-amber-950'
+          : isOverhead
+            ? 'border-sky-300 bg-sky-50/90 text-sky-950'
+            : 'border-[#D6C6AF] bg-[#FAF3E6] text-stone-800';
+
+    const badgeText = (() => {
+      if (isSeated) {
+        return lang === 'th'
+          ? `เสียบแน่นนำไฟฟ้า (${report!.matchedPinCount} ขา)`
+          : `Seated & Connected (${report!.matchedPinCount} pins)`;
+      }
+      if (status === 'short_circuit_risk') {
+        return lang === 'th' ? 'เสี่ยงลัดวงจรบนแถวเดียวกัน' : 'Short-Circuit Risk';
+      }
+      if (status === 'partial_obstructed') {
+        return lang === 'th' ? 'ขาเสียบไม่สุด — ติดชิ้นส่วน' : 'Partial Insertion — Obstructed';
+      }
+      if (status === 'incompatible_gender') {
+        return lang === 'th' ? 'ขั้วไม่ตรงกัน (ผู้/เมีย)' : 'Incompatible Pin Gender';
+      }
+      if (status === 'misaligned') {
+        return lang === 'th' ? 'ระยะขาไม่ตรงรูเสียบ' : 'Pins Misaligned';
+      }
+      if (isOverhead) {
+        return lang === 'th' ? 'ลอยเคลียร์เหนือบอร์ด (ลากผ่านได้)' : 'Clear Overhead (Free Drag)';
+      }
+      return lang === 'th' ? 'พร้อมเสียบลงช่องตัวเมีย' : 'Ready to Plug Into Sockets';
+    })();
+
+    const depthPct = report
+      ? Math.max(0, Math.min(100, (report.insertionDepthMm / Math.max(0.1, report.minRequiredDepthMm)) * 100))
+      : 0;
+
+    return (
+      <div
+        data-testid="pin-mating-card"
+        data-mating-status={status}
+        className={`rounded-lg border p-2.5 space-y-2 ${cardTone}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {isSeated ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            ) : isWarning ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            ) : (
+              <Plug className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+            )}
+            <span className="text-[11px] font-bold truncate">
+              {lang === 'th' ? 'ระบบวิเคราะห์การเสียบขา 3D' : '3D Direct Pin-Mating Analysis'}
+            </span>
+          </div>
+          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/75 border border-black/10 shrink-0">
+            {badgeText}
+          </span>
+        </div>
+
+        {report && report.status !== 'none' && (
+          <p className="text-[10.5px] leading-snug opacity-90">
+            {lang === 'th' ? report.summaryTh : report.summaryEn}
+          </p>
+        )}
+
+        {report && (isSeated || status === 'partial_obstructed' || isOverhead) && report.targetId && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-mono tabular-nums opacity-85">
+              <span>{lang === 'th' ? 'ความลึกขาในช่องเสียบ' : 'Pin Insertion Depth'}</span>
+              <span>
+                {report.insertionDepthMm.toFixed(1)} / {report.minRequiredDepthMm.toFixed(1)} mm
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-black/10 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  isSeated ? 'bg-emerald-500' : status === 'partial_obstructed' ? 'bg-amber-500' : 'bg-sky-500'
+                }`}
+                style={{ width: `${depthPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {hasMalePins && onAutoSeat && (
+          <button
+            type="button"
+            data-testid="auto-seat-btn"
+            disabled={!hasFemaleSocketTargetInScene}
+            onClick={() => onAutoSeat(movingId)}
+            className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors ${
+              hasFemaleSocketTargetInScene
+                ? 'bg-[#EA580C] hover:bg-[#C2410C] text-white cursor-pointer shadow-xs'
+                : 'bg-stone-200 text-stone-500 cursor-not-allowed'
+            }`}
+          >
+            <Plug className="w-3.5 h-3.5" />
+            <span>
+              {hasFemaleSocketTargetInScene
+                ? lang === 'th'
+                  ? 'หาตำแหน่งเสียบพอดี (เสียบลงบอร์ดอัตโนมัติ)'
+                  : 'Find Fit & Auto-Seat into Socket'
+                : lang === 'th'
+                  ? 'เพิ่ม Breadboard หรือบอร์ดช่องตัวเมียเพื่อเสียบตรง'
+                  : 'Add a Breadboard or Female-Socket Board to Plug In'}
+            </span>
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const render3DRotationControls = (opts: {
     rotX: number;
     rotY: number;
@@ -675,6 +854,9 @@ export default function ComponentBuilderPanel({
     const { rotX, rotY, rotZ, yMm, onApply, testIdPrefix } = opts;
     const isUpright = Math.abs(rotX) >= 75 && Math.abs(rotX) <= 105 && Math.abs(rotZ) < 15;
     const isFlat = Math.abs(rotX) < 5 && Math.abs(rotZ) < 5;
+    const isFlipped =
+      (Math.abs(Math.abs(rotX) - 180) < 10 && Math.abs(rotZ) < 10) ||
+      (Math.abs(Math.abs(rotZ) - 180) < 10 && Math.abs(rotX) < 10);
     const isSideways = Math.abs(rotZ) >= 75 && Math.abs(rotZ) <= 105;
 
     return (
@@ -703,13 +885,13 @@ export default function ComponentBuilderPanel({
           </button>
         </div>
 
-        {/* Quick 1-click orientation presets */}
-        <div className="grid grid-cols-5 gap-1">
+        {/* Quick 1-click orientation presets (including 180° flip for direct socket plug-in) */}
+        <div className="grid grid-cols-3 gap-1">
           <button
             type="button"
             data-testid={`${testIdPrefix}-preset-flat`}
             onClick={() => onApply({ rotXDeg: 0, rotationDeg: rotY, rotZDeg: 0, yMm })}
-            className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+            className={`px-1.5 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
               isFlat
                 ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
                 : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
@@ -719,9 +901,34 @@ export default function ComponentBuilderPanel({
           </button>
           <button
             type="button"
+            data-testid={`${testIdPrefix}-preset-flip180`}
+            onClick={() =>
+              onApply({
+                rotXDeg: 0,
+                rotationDeg: rotY,
+                rotZDeg: 180,
+                yMm: Math.max(yMm, 12),
+              })
+            }
+            title={
+              lang === 'th'
+                ? 'กลับด้านบอร์ด 180° ให้ขาตัวผู้ชี้ลง พร้อมยกสูงเพื่อลากข้ามบอร์ด'
+                : 'Flip 180° pins-down and lift clear to drag over sockets'
+            }
+            className={`inline-flex items-center justify-center gap-1 px-1.5 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+              isFlipped
+                ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
+                : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
+            }`}
+          >
+            <FlipVertical2 className="w-2.5 h-2.5 shrink-0" />
+            <span>{lang === 'th' ? 'กลับด้าน 180°' : 'Flip 180°'}</span>
+          </button>
+          <button
+            type="button"
             data-testid={`${testIdPrefix}-preset-upright`}
             onClick={() => onApply({ rotXDeg: 90, rotationDeg: rotY, rotZDeg: 0, yMm })}
-            className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+            className={`px-1.5 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
               isUpright
                 ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
                 : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
@@ -733,7 +940,7 @@ export default function ComponentBuilderPanel({
             type="button"
             data-testid={`${testIdPrefix}-preset-tilt45`}
             onClick={() => onApply({ rotXDeg: 45, rotationDeg: rotY, rotZDeg: 0, yMm })}
-            className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+            className={`px-1.5 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
               Math.abs(rotX - 45) < 5
                 ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
                 : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
@@ -745,23 +952,23 @@ export default function ComponentBuilderPanel({
             type="button"
             data-testid={`${testIdPrefix}-preset-side`}
             onClick={() => onApply({ rotXDeg: 0, rotationDeg: rotY, rotZDeg: 90, yMm })}
-            className={`px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+            className={`px-1.5 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
               isSideways
                 ? 'border-[#EA580C] bg-[#FCEBD9] text-[#C2410C]'
                 : 'border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0]'
             }`}
           >
-            {lang === 'th' ? 'ตั้งข้าง' : 'Side 90°'}
+            {lang === 'th' ? 'ตั้งข้าง 90°' : 'Side 90°'}
           </button>
           <button
             type="button"
             data-testid={`${testIdPrefix}-preset-reset`}
             onClick={() => onApply({ rotXDeg: 0, rotationDeg: 0, rotZDeg: 0, yMm: 0 })}
             title={lang === 'th' ? 'รีเซ็ตมุมและความสูงทั้งหมด' : 'Reset all angles & height'}
-            className="inline-flex items-center justify-center gap-0.5 px-1 py-1 rounded text-[10px] font-semibold cursor-pointer border border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0] hover:text-stone-900"
+            className="inline-flex items-center justify-center gap-0.5 px-1.5 py-1 rounded text-[10px] font-semibold cursor-pointer border border-[#CDBEAA] bg-[#FAF3E6] text-stone-700 hover:bg-[#EAE0D0] hover:text-stone-900"
           >
             <RotateCcw className="w-2.5 h-2.5" />
-            <span>0°</span>
+            <span>{lang === 'th' ? 'รีเซ็ต 0°' : 'Reset 0°'}</span>
           </button>
         </div>
 
@@ -1921,6 +2128,13 @@ export default function ComponentBuilderPanel({
               }),
           })}
 
+          {selectedMatingInfo?.movingId === '__esp32__' &&
+            renderPinMatingCard(
+              '__esp32__',
+              selectedMatingInfo.report,
+              selectedMatingInfo.hasMalePins,
+            )}
+
           {/* Static ESP32 DevKit V1 Technical Summary */}
           <div className="rounded-lg border border-[#D6C6AF] bg-[#FAF3E6] p-2.5 space-y-1.5">
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-stone-800">
@@ -2030,6 +2244,13 @@ export default function ComponentBuilderPanel({
                   standVertical: Math.abs(next.rotXDeg) >= 60 && Math.abs(next.rotXDeg) <= 120,
                 }),
             })}
+
+            {selectedMatingInfo?.movingId === selectedComp.id &&
+              renderPinMatingCard(
+                selectedComp.id,
+                selectedMatingInfo.report,
+                selectedMatingInfo.hasMalePins,
+              )}
 
             {selectedComp.type === 'led' && (
               <div className="flex items-center justify-between">

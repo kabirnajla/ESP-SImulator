@@ -7,6 +7,7 @@ import {
   getComponentPinDefs,
 } from './esp32Pinout';
 import {
+  BoardPose,
   ComponentPinDef,
   ComponentType,
   PinRuntimeState,
@@ -14,6 +15,10 @@ import {
   WireConnection,
   WireEndpointRef,
 } from './types';
+import {
+  PinMatingReport,
+  resolveAllDirectMatedConnections,
+} from './pinMatingPhysics';
 
 // ---------------------------------------------------------------------------
 // ESP32 Hardware Electrical Constraints (Espressif Schematic Checklist)
@@ -70,6 +75,8 @@ export interface CircuitNetlist {
   poweredNetIds: Set<number>;
   groundNetIds: Set<number>;
   primaryMcuId?: string | null;
+  directMatingWarnings?: WiringAuditWarning[];
+  pinMatingReports?: Record<string, PinMatingReport>;
 }
 
 export interface ComponentPowerCheck {
@@ -551,6 +558,7 @@ export function buildCircuitNetlist(
   boardPresent: boolean,
   components: PlacedComponent[],
   extraWires: WireConnection[] = [],
+  boardPose?: BoardPose,
 ): CircuitNetlist {
   const parent = new Map<string, string>();
   const ensure = (id: string) => {
@@ -683,6 +691,24 @@ export function buildCircuitNetlist(
       return endpointNodeId(ep);
     };
     union(resolveKey(fromNorm), resolveKey(toNorm));
+  }
+
+  // 4b. Connect physically seated direct pin-to-socket matings (e.g. inverted male-pin board plugged into breadboard)
+  const directMating = resolveAllDirectMatedConnections(boardPose, boardPresent, components);
+  for (const conn of directMating.connections) {
+    if (!boardPresent && (conn.from.kind === 'esp32' || conn.to.kind === 'esp32')) continue;
+    const resolveDirectKey = (ep: WireEndpointRef): string => {
+      if (ep.kind === 'comp') {
+        const c = compById.get(ep.compId);
+        if (c?.type === 'breadboard') {
+          const sock = findBreadboardSocket(ep.pinKey);
+          if (sock) return compNodeId(ep.compId, sock.key);
+        }
+        if (c) return compNodeId(ep.compId, normalizePinKey(c, ep.pinKey));
+      }
+      return endpointNodeId(ep);
+    };
+    union(resolveDirectKey(conn.from), resolveDirectKey(conn.to));
   }
 
   // 5. Group nodes into numbered nets
@@ -845,6 +871,8 @@ export function buildCircuitNetlist(
     poweredNetIds,
     groundNetIds,
     primaryMcuId: primaryStandaloneMcu?.id ?? null,
+    directMatingWarnings: directMating.warnings,
+    pinMatingReports: directMating.reports,
   };
 }
 
@@ -853,23 +881,32 @@ export interface CircuitNetlistCache {
     boardPresent: boolean,
     components: PlacedComponent[],
     extraWires: WireConnection[],
+    boardPose?: BoardPose,
   ) => CircuitNetlist;
   invalidate: () => void;
 }
 
 /**
  * Computes a deterministic structural signature for netlist topology so repeated
- * 60Hz ticks reuse the exact same CircuitNetlist unless wiring/components changed.
+ * 60Hz ticks reuse the exact same CircuitNetlist unless wiring/components/3D mating pose changed.
  */
 export function computeNetlistTopologySignature(
   boardPresent: boolean,
   components: PlacedComponent[],
   extraWires: WireConnection[],
+  boardPose?: BoardPose,
 ): string {
-  let sig = boardPresent ? '1|' : '0|';
+  const bpSig = boardPose
+    ? `${boardPose.xMm},${boardPose.yMm ?? 0},${boardPose.zMm},${boardPose.rotXDeg ?? 0},${boardPose.rotationDeg},${boardPose.rotZDeg ?? 0}`
+    : '';
+  let sig = `${boardPresent ? '1' : '0'}:${bpSig}|`;
   for (let i = 0; i < components.length; i++) {
     const c = components[i];
-    sig += `${c.id}:${c.type}:${c.cadAssetId ?? ''}:${c.resistanceOhm ?? ''}:{`;
+    const posePart =
+      Math.abs(c.rotXDeg ?? 0) > 45 || Math.abs(c.rotZDeg ?? 0) > 45 || c.type === 'breadboard'
+        ? `@${c.xMm},${c.yMm ?? 0},${c.zMm},${c.rotXDeg ?? 0},${c.rotationDeg},${c.rotZDeg ?? 0}`
+        : '';
+    sig += `${c.id}:${c.type}:${c.cadAssetId ?? ''}:${c.resistanceOhm ?? ''}${posePart}:{`;
     const entries = Object.entries(c.pinMap);
     for (let j = 0; j < entries.length; j++) {
       sig += `${entries[j][0]}=${entries[j][1] ?? ''},`;
@@ -888,37 +925,42 @@ export function computeNetlistTopologySignature(
 
 export function createNetlistCache(): CircuitNetlistCache {
   let cachedBp: boolean | null = null;
+  let cachedBoardPose: BoardPose | undefined = undefined;
   let cachedComps: PlacedComponent[] | null = null;
   let cachedWires: WireConnection[] | null = null;
   let cachedSig = '';
   let cachedNetlist: CircuitNetlist | null = null;
 
   return {
-    get(boardPresent, components, extraWires = []) {
+    get(boardPresent, components, extraWires = [], boardPose) {
       if (
         cachedNetlist &&
         cachedBp === boardPresent &&
+        cachedBoardPose === boardPose &&
         cachedComps === components &&
         cachedWires === extraWires
       ) {
         return cachedNetlist;
       }
-      const nextSig = computeNetlistTopologySignature(boardPresent, components, extraWires);
+      const nextSig = computeNetlistTopologySignature(boardPresent, components, extraWires, boardPose);
       if (cachedNetlist && nextSig === cachedSig) {
         cachedBp = boardPresent;
+        cachedBoardPose = boardPose;
         cachedComps = components;
         cachedWires = extraWires;
         return cachedNetlist;
       }
       cachedBp = boardPresent;
+      cachedBoardPose = boardPose;
       cachedComps = components;
       cachedWires = extraWires;
       cachedSig = nextSig;
-      cachedNetlist = buildCircuitNetlist(boardPresent, components, extraWires);
+      cachedNetlist = buildCircuitNetlist(boardPresent, components, extraWires, boardPose);
       return cachedNetlist;
     },
     invalidate() {
       cachedBp = null;
+      cachedBoardPose = undefined;
       cachedComps = null;
       cachedWires = null;
       cachedSig = '';
@@ -1475,6 +1517,12 @@ export function auditCircuitWiring(netlist: CircuitNetlist): WiringAuditWarning[
           });
         }
       }
+    }
+  }
+
+  if (netlist.directMatingWarnings && netlist.directMatingWarnings.length > 0) {
+    for (const mw of netlist.directMatingWarnings) {
+      warnings.push(mw);
     }
   }
 

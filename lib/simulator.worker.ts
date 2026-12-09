@@ -16,6 +16,7 @@ import {
   stepSimulation,
 } from './simulatorEngine';
 import {
+  BoardPose,
   EnvironmentInputs,
   PlacedComponent,
   SimEngineMode,
@@ -34,6 +35,7 @@ export type WorkerInMessage =
       extraWires: WireConnection[];
       envInputs: EnvironmentInputs;
       boardPresent?: boolean;
+      boardPose?: BoardPose;
       initialSdFiles?: Record<string, string>;
       boardCodes?: Record<string, string>;
     }
@@ -43,6 +45,7 @@ export type WorkerInMessage =
       components: PlacedComponent[];
       extraWires: WireConnection[];
       boardPresent?: boolean;
+      boardPose?: BoardPose;
     }
   | { type: 'SEND_SERIAL'; text: string }
   | { type: 'STOP' }
@@ -119,15 +122,20 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
       if (msg.boardPresent !== undefined) {
         active.rt.boardPresent = msg.boardPresent;
       }
+      if ('boardPose' in active.rt && msg.boardPose !== undefined) {
+        active.rt.boardPose = msg.boardPose;
+      }
       if ('netlist' in active.rt) {
         const bp = active.rt.boardPresent ?? true;
-        const rebuiltNetlist = buildCircuitNetlist(bp, msg.components, msg.extraWires);
+        const bPose = 'boardPose' in active.rt ? active.rt.boardPose : undefined;
+        const rebuiltNetlist = buildCircuitNetlist(bp, msg.components, msg.extraWires, bPose);
         active.rt.netlist = rebuiltNetlist;
         if ('boardRuntimes' in active.rt && active.rt.boardRuntimes) {
           for (const childRt of Object.values(active.rt.boardRuntimes)) {
             childRt.components = msg.components;
             childRt.extraWires = msg.extraWires;
             childRt.boardPresent = bp;
+            childRt.boardPose = bPose;
             childRt.netlist = rebuiltNetlist;
           }
         }
@@ -219,6 +227,7 @@ self.onmessage = (event: MessageEvent<WorkerInMessage>) => {
             {
               initialSdFiles: msg.initialSdFiles,
               boardCodes: msg.boardCodes,
+              boardPose: msg.boardPose,
             },
           ),
         };

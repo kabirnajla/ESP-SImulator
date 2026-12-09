@@ -5,6 +5,13 @@ import {
 } from './esp32Pinout';
 import { buildCircuitNetlist, getConnectedEsp32Gpio } from './circuitNetlist';
 import {
+  buildHardwareItemPoseFromBoard,
+  buildHardwareItemPoseFromComponent,
+  hasDownwardMalePins,
+  hasUpwardFemaleSockets,
+  transformHardwareToWorld,
+} from './pinMatingPhysics';
+import {
   BoardPose,
   ComponentType,
   EnclosureConfig,
@@ -20,6 +27,10 @@ export interface Footprint2D {
   halfW: number;
   halfL: number;
   heightMm: number;
+  /** Bottom elevation in mm above workbench floor (yMm). */
+  minY?: number;
+  /** Top elevation in mm above workbench floor (minY + totalHeightMm). */
+  maxY?: number;
 }
 
 export interface HardwareEnvelope {
@@ -183,13 +194,17 @@ export function getEsp32Footprint(boardPose: BoardPose): Footprint2D {
     boardPose.rotationDeg,
     rotZ,
   );
+  const minY = Math.max(0, boardPose.yMm ?? 0);
+  const maxY = minY + metrics.totalHeightMm;
   return {
     id: '__esp32__',
     xMm: boardPose.xMm,
     zMm: boardPose.zMm,
     halfW: metrics.halfW,
     halfL: metrics.halfL,
-    heightMm: metrics.totalHeightMm + Math.max(0, boardPose.yMm ?? 0),
+    heightMm: maxY,
+    minY,
+    maxY,
   };
 }
 
@@ -205,13 +220,17 @@ export function getComponentFootprint(comp: PlacedComponent): Footprint2D {
     comp.rotationDeg,
     rotZ,
   );
+  const minY = Math.max(0, comp.yMm ?? 0);
+  const maxY = minY + metrics.totalHeightMm;
   return {
     id: comp.id,
     xMm: comp.xMm,
     zMm: comp.zMm,
     halfW: metrics.halfW,
     halfL: metrics.halfL,
-    heightMm: metrics.totalHeightMm + Math.max(0, comp.yMm ?? 0),
+    heightMm: maxY,
+    minY,
+    maxY,
   };
 }
 
@@ -234,10 +253,21 @@ export function collectObstacleFootprints(
 }
 
 export function footprintsOverlap(
-  a: { xMm: number; zMm: number; halfW: number; halfL: number },
-  b: { xMm: number; zMm: number; halfW: number; halfL: number },
+  a: { xMm: number; zMm: number; halfW: number; halfL: number; minY?: number; maxY?: number },
+  b: { xMm: number; zMm: number; halfW: number; halfL: number; minY?: number; maxY?: number },
   gapMm = 1.5,
 ): boolean {
+  // True 3D vertical separation: if one object floats cleanly above the other, they NEVER collide in XZ!
+  if (
+    typeof a.minY === 'number' &&
+    typeof a.maxY === 'number' &&
+    typeof b.minY === 'number' &&
+    typeof b.maxY === 'number'
+  ) {
+    if (a.maxY <= b.minY + 0.25 || b.maxY <= a.minY + 0.25) {
+      return false;
+    }
+  }
   const reqX = a.halfW + b.halfW + gapMm;
   const reqZ = a.halfL + b.halfL + gapMm;
   return Math.abs(a.xMm - b.xMm) < reqX && Math.abs(a.zMm - b.zMm) < reqZ;
@@ -295,6 +325,8 @@ function getEnclosureScrewBossObstacles(cfg: EnclosureConfig): Footprint2D[] {
         halfW: bossRadius,
         halfL: bossRadius,
         heightMm: cfg.innerHeightMm,
+        minY: 0,
+        maxY: cfg.innerHeightMm,
       });
     }
   }
@@ -451,8 +483,10 @@ export function clampInsideEnclosure(
 }
 
 /**
- * Resolves a target (x, z) pose for either the ESP32 board or a component
- * so it never overlaps any sibling hardware (or corner bosses) and optionally stays strictly inside the enclosure.
+ * Resolves a target (x, z) pose for either the ESP32 board or a component in true 3D space:
+ * - Objects floating cleanly above obstacles (`minY >= obstacle.maxY`) glide freely overhead without false 2D walls.
+ * - Inverted male-pin boards/components over female-socket targets (Breadboard / Arduino female headers) use
+ *   solid-body clearance so pins can pass cleanly into sockets while solid housings still collide realistically!
  */
 export function resolveNonOverlappingPose(opts: {
   movingId: string;
@@ -468,19 +502,175 @@ export function resolveNonOverlappingPose(opts: {
   enclosureConfig?: EnclosureConfig | null;
   gapMm?: number;
   smooth?: boolean;
+  /** Optional explicit elevation override (mm). Auto-derived from boardPose/components when omitted. */
+  movingYMm?: number;
+  /** Optional explicit rotated height override (mm). Auto-derived from boardPose/components when omitted. */
+  movingHeightMm?: number;
+  /** Optional live moving component snapshot (for in-flight rotation/elevation drags). */
+  movingComp?: PlacedComponent;
 }): { xMm: number; zMm: number; collided: boolean } {
   const gap = opts.gapMm ?? 1.5;
   const smooth = Boolean(opts.smooth);
   const quantize = (v: number) => (smooth ? Math.round(v * 10) / 10 : Math.round(v));
-  const obstacles = collectObstacleFootprints(
+
+  // Derive true 3D vertical interval [movingMinY, movingMaxY] and physical profile for the moving object
+  let movingMinY = 0;
+  let movingMaxY = 14;
+  let movingHardwarePose =
+    opts.movingId === '__esp32__'
+      ? buildHardwareItemPoseFromBoard({
+          ...opts.boardPose,
+          yMm: opts.movingYMm ?? opts.boardPose.yMm ?? 0,
+        })
+      : (() => {
+          const comp =
+            opts.movingComp ?? opts.components.find((c) => c.id === opts.movingId);
+          return comp
+            ? buildHardwareItemPoseFromComponent({
+                ...comp,
+                yMm: opts.movingYMm ?? comp.yMm ?? 0,
+              })
+            : null;
+        })();
+
+  if (opts.movingId === '__esp32__') {
+    const fp = getEsp32Footprint({
+      ...opts.boardPose,
+      yMm: opts.movingYMm ?? opts.boardPose.yMm ?? 0,
+    });
+    movingMinY = fp.minY ?? 0;
+    movingMaxY =
+      typeof opts.movingHeightMm === 'number'
+        ? movingMinY + opts.movingHeightMm
+        : (fp.maxY ?? fp.heightMm);
+  } else {
+    const comp = opts.movingComp ?? opts.components.find((c) => c.id === opts.movingId);
+    if (comp) {
+      const fp = getComponentFootprint({
+        ...comp,
+        yMm: opts.movingYMm ?? comp.yMm ?? 0,
+      });
+      movingMinY = fp.minY ?? 0;
+      movingMaxY =
+        typeof opts.movingHeightMm === 'number'
+          ? movingMinY + opts.movingHeightMm
+          : (fp.maxY ?? fp.heightMm);
+    } else if (typeof opts.movingYMm === 'number') {
+      movingMinY = Math.max(0, opts.movingYMm);
+      movingMaxY = movingMinY + (opts.movingHeightMm ?? 12);
+    }
+  }
+
+  // Build world physical state for accurate solid-body vs male-pin clearance
+  const movingWorldAt = (cx: number, cz: number) =>
+    movingHardwarePose
+      ? transformHardwareToWorld({ ...movingHardwarePose, xMm: cx, zMm: cz })
+      : null;
+
+  const movingSample = movingWorldAt(opts.targetX, opts.targetZ);
+  const movingHasDownMale = movingSample ? hasDownwardMalePins(movingSample) : false;
+
+  // Map obstacles to both Footprint2D and optional world physical state (for female-socket targets)
+  const rawObstacles = collectObstacleFootprints(
     opts.movingId,
     opts.boardPose,
     opts.boardPresent,
     opts.components,
   );
   if (opts.enclosureConfig) {
-    obstacles.push(...getEnclosureScrewBossObstacles(opts.enclosureConfig));
+    rawObstacles.push(...getEnclosureScrewBossObstacles(opts.enclosureConfig));
   }
+
+  const obstacleWorldMap = new Map<string, ReturnType<typeof transformHardwareToWorld>>();
+  if (movingHasDownMale) {
+    for (const c of opts.components) {
+      if (c.id === opts.movingId) continue;
+      obstacleWorldMap.set(c.id, transformHardwareToWorld(buildHardwareItemPoseFromComponent(c)));
+    }
+    if (opts.boardPresent && opts.movingId !== '__esp32__') {
+      obstacleWorldMap.set(
+        '__esp32__',
+        transformHardwareToWorld(buildHardwareItemPoseFromBoard(opts.boardPose)),
+      );
+    }
+  }
+
+  // Filter out obstacles that are completely vertically separated from our moving item!
+  // Also allow inverted male pins to enter upward female-socket targets as long as solid bodies clear vertically!
+  const obstacles = rawObstacles.filter((ob) => {
+    const obMinY = ob.minY ?? 0;
+    const obMaxY = ob.maxY ?? ob.heightMm;
+    // Standard full-box vertical clearance
+    if (movingMaxY <= obMinY + 0.25 || obMaxY <= movingMinY + 0.25) {
+      return false;
+    }
+    // Check true overall 3D bounds when flipped (e.g. ESP32 PCB+pins height is 10.2mm vs nominal 14mm box)
+    if (movingSample) {
+      const obWorld = obstacleWorldMap.get(ob.id);
+      const obTop = obWorld ? obWorld.overallBounds.maxY : obMaxY;
+      const obBot = obWorld ? obWorld.overallBounds.minY : obMinY;
+      if (
+        movingSample.overallBounds.maxY <= obBot + 0.25 ||
+        movingSample.overallBounds.minY >= obTop - 0.25
+      ) {
+        return false;
+      }
+      // If moving has downward male pins AND obstacle has upward female sockets,
+      // allow horizontal travel over/into the target whenever ALL solid body boxes clear the target top!
+      if (obWorld && hasUpwardFemaleSockets(obWorld)) {
+        const solidBodyClearsTarget = movingSample.bodyBounds.minY >= obWorld.bodyBounds.maxY - 0.25;
+        if (solidBodyClearsTarget) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+
+  // For any remaining obstacle where moving has downward male pins and target has female sockets
+  // but a partial solid sub-box is low (e.g. tall Ethernet ports on RPi or LED dome), check exact sub-box overlap!
+  const overlapsAnyObstacleAt = (cx: number, cz: number): boolean => {
+    for (const ob of obstacles) {
+      const obWorld = obstacleWorldMap.get(ob.id);
+      if (movingHasDownMale && obWorld && hasUpwardFemaleSockets(obWorld)) {
+        const mw = movingWorldAt(cx, cz);
+        if (mw) {
+          let hitSolid = false;
+          for (const mb of mw.solidBoxes) {
+            for (const sb of obWorld.solidBoxes) {
+              const overlapX = mb.minX < sb.maxX - 0.2 && mb.maxX > sb.minX + 0.2;
+              const overlapY = mb.minY < sb.maxY - 0.2 && mb.maxY > sb.minY + 0.2;
+              const overlapZ = mb.minZ < sb.maxZ - 0.2 && mb.maxZ > sb.minZ + 0.2;
+              if (overlapX && overlapY && overlapZ) {
+                hitSolid = true;
+                break;
+              }
+            }
+            if (hitSolid) break;
+          }
+          if (hitSolid) return true;
+          continue;
+        }
+      }
+      if (
+        footprintsOverlap(
+          {
+            xMm: cx,
+            zMm: cz,
+            halfW: opts.halfW,
+            halfL: opts.halfL,
+            minY: movingMinY,
+            maxY: movingMaxY,
+          },
+          ob,
+          gap,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const clampBounds = (x: number, z: number) => {
     const cx = Math.max(-1200, Math.min(1200, quantize(x)));
@@ -493,10 +683,7 @@ export function resolveNonOverlappingPose(opts: {
 
   const cur = clampBounds(opts.targetX, opts.targetZ);
 
-  const isFree = (cx: number, cz: number) =>
-    !obstacles.some((ob) =>
-      footprintsOverlap({ xMm: cx, zMm: cz, halfW: opts.halfW, halfL: opts.halfL }, ob, gap),
-    );
+  const isFree = (cx: number, cz: number) => !overlapsAnyObstacleAt(cx, cz);
 
   if (isFree(cur.xMm, cur.zMm)) {
     return { ...cur, collided: false };

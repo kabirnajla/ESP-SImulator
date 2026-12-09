@@ -1,4 +1,5 @@
 import {
+  BoardPose,
   ElectricalTelemetry,
   EnvironmentInputs,
   OledCommand,
@@ -953,6 +954,7 @@ export interface SimulatorRuntime {
   components: PlacedComponent[];
   extraWires: WireConnection[];
   boardPresent: boolean;
+  boardPose?: BoardPose;
   netlist: CircuitNetlist;
   hardwareWarnings: string[];
   burnedIds: Set<string>;
@@ -1085,6 +1087,7 @@ export interface SimulatorRuntimeOptions {
   espNowPacketsLog?: Array<{ fromBoardId: string; toMac: string; payload: string; timeMs: number }>;
   isChildBoard?: boolean;
   allBoardRuntimes?: Map<string, SimulatorRuntime>;
+  boardPose?: BoardPose;
 }
 
 export function createSimulatorRuntime(
@@ -1106,7 +1109,7 @@ export function createSimulatorRuntime(
 
   const tokens = tokenize(effectiveCode);
   const ast = new Parser(tokens).parseProgram();
-  const netlist = buildCircuitNetlist(boardPresent, components, extraWires);
+  const netlist = buildCircuitNetlist(boardPresent, components, extraWires, options?.boardPose);
   const initialWarnings = options?.isChildBoard
     ? []
     : auditCircuitWiring(netlist).map((w) => w.messageEn);
@@ -1174,6 +1177,7 @@ export function createSimulatorRuntime(
     components,
     extraWires,
     boardPresent,
+    boardPose: options?.boardPose,
     netlist,
     hardwareWarnings: initialWarnings,
     burnedIds: new Set<string>(),
@@ -3476,6 +3480,7 @@ function snapshotState(runtime: SimulatorRuntime): SimulationState {
   if (runtime.boardIndex === 0) {
     const bus = evaluateHardwareBus({
       boardPresent: runtime.boardPresent,
+      boardPose: runtime.boardPose,
       components: runtime.components,
       extraWires: runtime.extraWires,
       pins: runtime.pins,

@@ -11,6 +11,7 @@ import {
 } from './circuitNetlist';
 import type { HalSimConfigInput } from './cppHalCompiler';
 import type {
+  BoardPose,
   ElectricalTelemetry,
   EnvironmentInputs,
   PinRuntimeState,
@@ -28,6 +29,7 @@ export interface HardwareBusSnapshot {
 
 export interface EvaluateHardwareBusInput {
   boardPresent?: boolean;
+  boardPose?: BoardPose;
   components: PlacedComponent[];
   extraWires: WireConnection[];
   pins: Record<number, PinRuntimeState>;
@@ -53,11 +55,12 @@ export function evaluateHardwareBus(input: EvaluateHardwareBusInput): HardwareBu
   const wireSclPin = input.wireSclPin ?? defaultProfile.defaultScl;
 
   const netlist =
-    input.netlist ?? buildCircuitNetlist(boardPresent, input.components, input.extraWires);
+    input.netlist ?? buildCircuitNetlist(boardPresent, input.components, input.extraWires, input.boardPose);
   const wiringAudit = auditCircuitWiring(netlist);
 
   const electrical = solveCircuitMna({
     boardPresent,
+    boardPose: input.boardPose,
     components: input.components,
     extraWires: input.extraWires,
     pins: input.pins,
@@ -133,6 +136,7 @@ export function evaluateHardwareBus(input: EvaluateHardwareBusInput): HardwareBu
  */
 export function buildHalSimConfigFromBus(input: {
   boardPresent?: boolean;
+  boardPose?: BoardPose;
   components: PlacedComponent[];
   extraWires: WireConnection[];
   envInputs: EnvironmentInputs;
@@ -143,6 +147,7 @@ export function buildHalSimConfigFromBus(input: {
   const pins = input.pins ?? {};
   const bus = evaluateHardwareBus({
     boardPresent: input.boardPresent ?? true,
+    boardPose: input.boardPose,
     components: input.components,
     extraWires: input.extraWires,
     pins,

@@ -1225,6 +1225,8 @@ export interface ComponentVisualHandle {
     sdActive?: boolean;
     lightLux?: number;
     chargeActive?: boolean;
+    showInteractionZone?: boolean;
+    distanceCm?: number;
   }) => void;
   tickVisual?: (dt: number, elapsedSec: number) => void;
   setPumpTarget?: (
@@ -2253,10 +2255,39 @@ export function buildComponentVisual(
     const xtal = makeBox(6.2, 2.8, 2.5, aluMat, 0, 1.6, -5.8);
     const ic1 = makeBox(5.2, 1.1, 4.0, smdPkgMat, 0, 1.6, 2.2);
     const ic2 = makeBox(4.2, 1.1, 3.6, smdPkgMat, -4.5, 1.6, -1.8);
-    group.add(pcb, xtal, ic1, ic2);
+    // Translucent 3D ultrasonic FOV beam cone (aligned along local +Y frontAxis)
+    const fovConeGeo = new THREE.CylinderGeometry(16.5, 4.2, 54, 24, 1, true);
+    const fovConeMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.13,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fovRimGeo = new THREE.RingGeometry(15.6, 16.7, 24);
+    const fovRimMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fovGroup = new THREE.Group();
+    fovGroup.visible = false;
+    const fovCone = new THREE.Mesh(fovConeGeo, fovConeMat);
+    fovCone.position.set(0, 14 + 27, 0);
+    fovCone.renderOrder = 4;
+    const fovRim = new THREE.Mesh(fovRimGeo, fovRimMat);
+    fovRim.rotation.x = -Math.PI / 2;
+    fovRim.position.set(0, 14 + 54, 0);
+    fovRim.renderOrder = 4;
+    fovGroup.add(fovCone, fovRim);
+
+    group.add(pcb, xtal, ic1, ic2, fovGroup);
     disposables.push(
       tex, meshTex, pcbSide, pcbTop, pcbGeo, aluMat, innerMat, barrelGeo, rimGeo,
       meshGeo, coneGeo, xtal.geometry, ic1.geometry, ic2.geometry,
+      fovConeGeo, fovConeMat, fovRimGeo, fovRimMat,
     );
 
     addSmd0603(4.5, 1.6, -1.8, 0, true);
@@ -2266,6 +2297,17 @@ export function buildComponentVisual(
     addPinHeader('trig', new THREE.Vector3(-1.27, 1.6, 8.6));
     addPinHeader('echo', new THREE.Vector3(1.27, 1.6, 8.6));
     addPinHeader('gnd', new THREE.Vector3(3.81, 1.6, 8.6));
+
+    updateVisual = ({ showInteractionZone, distanceCm }) => {
+      fovGroup.visible = Boolean(showInteractionZone);
+      if (fovGroup.visible) {
+        const hit = distanceCm !== undefined && distanceCm < 110;
+        fovConeMat.color.set(hit ? '#22c55e' : '#38bdf8');
+        fovConeMat.opacity = hit ? 0.22 : 0.12;
+        fovRimMat.color.set(hit ? '#22c55e' : '#38bdf8');
+        fovRimMat.opacity = hit ? 0.52 : 0.30;
+      }
+    };
   } else if (comp.type === 'servo') {
     const bodyMat = new THREE.MeshStandardMaterial({
       color: '#345eb8',
@@ -2336,9 +2378,40 @@ export function buildComponentVisual(
     const screwGeo = new THREE.CylinderGeometry(1.2, 1.2, 0.6, 16);
     const screw = new THREE.Mesh(screwGeo, silverLeadMat);
     screw.position.y = 1.9;
+    const tipDotGeo = new THREE.CylinderGeometry(0.95, 0.95, 0.35, 12);
+    const tipDot = new THREE.Mesh(tipDotGeo, wireMatOrg);
+    tipDot.position.set(0, 1.72, -16.4);
     const hornGroup = new THREE.Group();
     hornGroup.position.set(5.6, 26.9, 0);
-    hornGroup.add(hornMesh, screw);
+    hornGroup.add(hornMesh, screw, tipDot);
+
+    // Subtle 180-deg horn sweep arc overlay (shown when selected or simulating)
+    const swingFillGeo = new THREE.CircleGeometry(20.5, 28, 0, Math.PI);
+    const swingFillMat = new THREE.MeshBasicMaterial({
+      color: '#f97316',
+      transparent: true,
+      opacity: 0.13,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const swingRimGeo = new THREE.RingGeometry(19.5, 20.6, 28, 1, 0, Math.PI);
+    const swingRimMat = new THREE.MeshBasicMaterial({
+      color: '#f97316',
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const swingArcGroup = new THREE.Group();
+    swingArcGroup.visible = false;
+    swingArcGroup.position.set(5.6, 26.6, 0);
+    const swingFill = new THREE.Mesh(swingFillGeo, swingFillMat);
+    swingFill.rotation.x = -Math.PI / 2;
+    swingFill.renderOrder = 4;
+    const swingRim = new THREE.Mesh(swingRimGeo, swingRimMat);
+    swingRim.rotation.x = -Math.PI / 2;
+    swingRim.renderOrder = 4;
+    swingArcGroup.add(swingFill, swingRim);
 
     // 4 InstancedMesh stainless corner case screws + spline shaft collar
     const caseScrewGeo = new THREE.CylinderGeometry(0.72, 0.72, 0.35, 12);
@@ -2362,13 +2435,14 @@ export function buildComponentVisual(
 
     group.add(
       lowerBody, upperCap, flange, seam, boss1, boss2, grommet,
-      wGnd, wVcc, wSig, termHolder, lbl, caseScrewInst, splineCollar, hornGroup,
+      wGnd, wVcc, wSig, termHolder, lbl, caseScrewInst, splineCollar, hornGroup, swingArcGroup,
     );
     disposables.push(
       bodyMat, seamMat, lowerBody.geometry, upperCap.geometry, flange.geometry, seam.geometry,
       boss1Geo, boss2Geo, grommet.geometry, wireMatBrn, wireMatRed, wireMatOrg,
       wGnd.geometry, wVcc.geometry, wSig.geometry, termHolder.geometry,
-      lblTex, lblMat, lblGeo, hornGeo, hornMat, screwGeo, caseScrewGeo, splineCollarGeo,
+      lblTex, lblMat, lblGeo, hornGeo, hornMat, screwGeo, tipDotGeo,
+      swingFillGeo, swingFillMat, swingRimGeo, swingRimMat, caseScrewGeo, splineCollarGeo,
     );
 
     addCatalogMountingHoles(18.25);
@@ -2379,8 +2453,9 @@ export function buildComponentVisual(
     let targetServoAngle = 90;
     let currentServoAngle = 90;
     let servoInitialized = false;
-    updateVisual = ({ servoAngle = 90 }) => {
+    updateVisual = ({ servoAngle = 90, showInteractionZone }) => {
       targetServoAngle = Math.max(0, Math.min(180, servoAngle));
+      swingArcGroup.visible = Boolean(showInteractionZone);
       if (!servoInitialized) {
         servoInitialized = true;
         currentServoAngle = targetServoAngle;
@@ -3087,11 +3162,26 @@ export function buildComponentVisual(
     const indGeo = new THREE.SphereGeometry(1.5, 10, 10);
     const ind = new THREE.Mesh(indGeo, indMat);
     ind.position.set(0, 4.8, -0.5);
-    group.add(pcb, rim, dome, fresnelRing1, fresnelRing2, trim1, trim2, jumper, ind);
+    // Translucent wide-angle PIR Fresnel detection cone (along local +Y frontAxis)
+    const pirFovGeo = new THREE.CylinderGeometry(28, 8.5, 44, 24, 1, true);
+    const pirFovMat = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0.11,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const pirFovMesh = new THREE.Mesh(pirFovGeo, pirFovMat);
+    pirFovMesh.position.set(0, 15.5 + 22, -0.5);
+    pirFovMesh.visible = false;
+    pirFovMesh.renderOrder = 4;
+
+    group.add(pcb, rim, dome, fresnelRing1, fresnelRing2, trim1, trim2, jumper, ind, pirFovMesh);
     disposables.push(
       pcbTex, pcbSide, pcbTop, pcbGeo, domeMat, collarMat, rim.geometry, domeGeo,
       fresnelRing1Geo, fresnelRing2Geo,
       trimMat, trim1.geometry, trim2.geometry, jumperMat, jumper.geometry, indMat, indGeo,
+      pirFovGeo, pirFovMat,
     );
 
     addCatalogMountingHoles(1.6);
@@ -3099,8 +3189,14 @@ export function buildComponentVisual(
     addPinHeader('out', new THREE.Vector3(0, 1.6, 10.6));
     addPinHeader('gnd', new THREE.Vector3(2.54, 1.6, 10.6));
 
-    updateVisual = ({ motionDetected, digitalVal }) => {
-      indMat.emissiveIntensity = motionDetected || digitalVal ? 2.4 : 0.05;
+    updateVisual = ({ motionDetected, digitalVal, showInteractionZone }) => {
+      const triggered = Boolean(motionDetected || digitalVal);
+      indMat.emissiveIntensity = triggered ? 2.4 : 0.05;
+      pirFovMesh.visible = Boolean(showInteractionZone || triggered);
+      if (pirFovMesh.visible) {
+        pirFovMat.color.set(triggered ? '#ef4444' : '#f59e0b');
+        pirFovMat.opacity = triggered ? 0.22 : 0.11;
+      }
     };
   } else if (comp.type === 'microsd') {
     const pcbTex = createCanvasTex(384, 672, (ctx, w, h) => {
@@ -3330,25 +3426,44 @@ export function buildComponentVisual(
     waveRing.rotation.x = -Math.PI / 2;
     waveRing.position.set(-4.0, 3.2, 0);
 
+    // Translucent 24GHz mmWave radar beam cone along local +Y frontAxis
+    const radarConeGeo = new THREE.CylinderGeometry(26, 6.2, 54, 24, 1, true);
+    const radarConeMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.12,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const radarCone = new THREE.Mesh(radarConeGeo, radarConeMat);
+    radarCone.position.set(-4.0, 2.5 + 27, 0);
+    radarCone.visible = false;
+    radarCone.renderOrder = 4;
+
     addSmd0603(2.8, 1.6, -0.4, 0, true);
     addSmd0603(2.8, 1.6, 4.4, Math.PI / 2, false);
 
-    group.add(pcb, shieldCan, ic, holeL, holeR, statusLed, radarHalo, waveRing);
+    group.add(pcb, shieldCan, ic, holeL, holeR, statusLed, radarHalo, waveRing, radarCone);
     disposables.push(
       radarTex, pcbMat, pcbEdgeMat, shieldMat, chipMat, trimMat, statusLedMat, waveMat,
       pcb.geometry, shieldCan.geometry, ic.geometry, holeL.geometry, statusLed.geometry,
-      radarHalo.material, waveRing.geometry,
+      radarHalo.material, waveRing.geometry, radarConeGeo, radarConeMat,
     );
 
     addPinHeader('vcc', new THREE.Vector3(3.2, 1.6, 7.2));
     addPinHeader('out', new THREE.Vector3(5.74, 1.6, 7.2));
     addPinHeader('gnd', new THREE.Vector3(8.28, 1.6, 7.2));
 
-    updateVisual = ({ radarDetected }) => {
+    updateVisual = ({ radarDetected, showInteractionZone }) => {
       const active = Boolean(radarDetected);
       statusLedMat.emissiveIntensity = active ? 2.4 : 0.12;
       radarHalo.material.opacity = active ? 0.65 : 0;
       waveMat.opacity = active ? 0.42 : 0;
+      radarCone.visible = Boolean(showInteractionZone || active);
+      if (radarCone.visible) {
+        radarConeMat.color.set(active ? '#f59e0b' : '#38bdf8');
+        radarConeMat.opacity = active ? 0.24 : 0.12;
+      }
     };
   } else if (comp.type === 'water_pump') {
     // Realistic 5V Centrifugal/Submersible Water Pump with Clear Impeller Chamber, Suction Strainer, Dynamic Hose & Parabolic Water Jet
@@ -3770,14 +3885,42 @@ export function buildComponentVisual(
     // Rear 4-pin PWM control terminal block
     const ctrlBlk = makeBox(14.0, 3.2, 5.4, baseMat, 0, 0, -18.2);
 
-    group.add(plinth, collar, turretGroup, ctrlBlk);
+    // Translucent 180-deg reach envelope ring on workbench (+Z forward sweep)
+    const reachArcGeo = new THREE.RingGeometry(23.5, 48.0, 32, 1, Math.PI, Math.PI);
+    const reachArcMat = new THREE.MeshBasicMaterial({
+      color: '#ea580c',
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const reachRimGeo = new THREE.RingGeometry(46.8, 48.2, 32, 1, Math.PI, Math.PI);
+    const reachRimMat = new THREE.MeshBasicMaterial({
+      color: '#ea580c',
+      transparent: true,
+      opacity: 0.44,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const reachArcGroup = new THREE.Group();
+    reachArcGroup.visible = false;
+    reachArcGroup.position.set(0, 0.55, 0);
+    const reachFill = new THREE.Mesh(reachArcGeo, reachArcMat);
+    reachFill.rotation.x = -Math.PI / 2;
+    reachFill.renderOrder = 4;
+    const reachRim = new THREE.Mesh(reachRimGeo, reachRimMat);
+    reachRim.rotation.x = -Math.PI / 2;
+    reachRim.renderOrder = 4;
+    reachArcGroup.add(reachFill, reachRim);
+
+    group.add(plinth, collar, turretGroup, ctrlBlk, reachArcGroup);
     disposables.push(
       baseMat, alumMat, accentMat, servoHousingMat, rubberMat, boltMat,
       plinthGeo, collarGeo, boltGeo, turretHub.geometry, shoulderServo.geometry,
       elbowServo.geometry, shoulderDrumGeo, lowerArmL.geometry, lowerArmR.geometry,
       elbowDrumGeo, forearm.geometry, wristServo.geometry, wristBlock.geometry,
       leftFinger.geometry, leftPad.geometry, rightFinger.geometry, rightPad.geometry,
-      ctrlBlk.geometry,
+      ctrlBlk.geometry, reachArcGeo, reachArcMat, reachRimGeo, reachRimMat,
     );
 
     addPinHeader('vcc', new THREE.Vector3(-3.81, 3.2, -18.2));
@@ -3796,9 +3939,10 @@ export function buildComponentVisual(
       leftJawPivot.rotation.y = -spread;
       rightJawPivot.rotation.y = spread;
     };
-    updateVisual = ({ armBaseAngle, armGripAngle, servoAngle }) => {
+    updateVisual = ({ armBaseAngle, armGripAngle, servoAngle, showInteractionZone }) => {
       targetBaseDeg = Math.max(0, Math.min(180, armBaseAngle ?? servoAngle ?? 90));
       targetGripDeg = Math.max(0, Math.min(180, armGripAngle ?? 90));
+      reachArcGroup.visible = Boolean(showInteractionZone);
       if (!armInitialized) {
         armInitialized = true;
         curBaseDeg = targetBaseDeg;
@@ -4710,10 +4854,32 @@ export function buildComponentVisual(
     // 3-pin cable terminal tab on front edge
     const termBlk = makeBox(11.0, 2.8, 4.4, hubMat, 0, 0, 18.2);
 
-    group.add(shroud, strut1, strut2, rotorPivot, termBlk);
+    // Animated directional airflow streamlines rising along local +Y exhaust bore
+    const airflowGroup = new THREE.Group();
+    airflowGroup.visible = false;
+    const airRingGeo = new THREE.RingGeometry(8.2, 13.8, 24);
+    const airRingMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const airRings: THREE.Mesh[] = [];
+    for (let i = 0; i < 3; i++) {
+      const ring = new THREE.Mesh(airRingGeo, airRingMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(0, 13 + i * 9, 0);
+      ring.renderOrder = 4;
+      airflowGroup.add(ring);
+      airRings.push(ring);
+    }
+
+    group.add(shroud, strut1, strut2, rotorPivot, termBlk, airflowGroup);
     disposables.push(
       labelTex, shroudMat, hubMat, bladeMat, hubCapMat,
       shroudGeo, strutGeo, hubGeo, hubCapGeo, bladeGeo, termBlk.geometry,
+      airRingGeo, airRingMat,
     );
 
     addCatalogMountingHoles(11.6);
@@ -4722,15 +4888,25 @@ export function buildComponentVisual(
     addPinHeader('gnd', new THREE.Vector3(3.2, 2.8, 18.2));
 
     let fanDuty = 0;
+    let airflowPhase = 0;
     updateVisual = ({ digitalVal, pwmDuty }) => {
       const normPwm =
         pwmDuty !== undefined ? (pwmDuty > 1 ? pwmDuty / 255 : pwmDuty) : undefined;
       const duty = normPwm !== undefined ? Math.max(0, Math.min(1, normPwm)) : digitalVal ? 1 : 0;
       fanDuty = duty;
+      airflowGroup.visible = fanDuty > 0.02;
+      airRingMat.opacity = fanDuty > 0.02 ? 0.14 + fanDuty * 0.20 : 0;
     };
     tickVisual = (dt) => {
       if (fanDuty > 0.02) {
         rotorPivot.rotation.y -= dt * (7.5 + fanDuty * 20.0);
+        airflowPhase = (airflowPhase + dt * (1.1 + fanDuty * 1.8)) % 1;
+        for (let i = 0; i < airRings.length; i++) {
+          const t = (airflowPhase + i / airRings.length) % 1;
+          airRings[i].position.y = 12.5 + t * 28.0;
+          const sc = 0.78 + t * 0.42;
+          airRings[i].scale.set(sc, sc, 1);
+        }
       }
     };
   } else if (comp.type === 'mq2_gas') {
@@ -5496,9 +5672,9 @@ export function buildJumperWireMesh(
     options?.wireLayerIndex ?? 0,
     options?.routeOptions,
   );
-  let curvePolyline = sampleWireCurvePolyline(curve, 28);
+  let curvePolyline = sampleWireCurvePolyline(curve, 44);
 
-  let tubeGeo = new THREE.TubeGeometry(curve, fast ? 18 : 52, WIRE_RADIUS_MM, fast ? 6 : 8, false);
+  let tubeGeo = new THREE.TubeGeometry(curve, fast ? 18 : 64, WIRE_RADIUS_MM, fast ? 6 : 8, false);
   let pickTubeGeo = fast ? null : new THREE.TubeGeometry(curve, 22, 1.55, 6, false);
   const baseColor = new THREE.Color(colorHex);
   const wireMat = new THREE.MeshStandardMaterial({
@@ -5722,10 +5898,10 @@ export function buildJumperWireMesh(
         wireLayerIndex,
         routeOptions,
       );
-      handle.curvePolyline = sampleWireCurvePolyline(nextCurve, 28);
+      handle.curvePolyline = sampleWireCurvePolyline(nextCurve, fastPreview ? 20 : 44);
       const nextTubeGeo = new THREE.TubeGeometry(
         nextCurve,
-        fastPreview ? 18 : 52,
+        fastPreview ? 18 : 64,
         WIRE_RADIUS_MM,
         fastPreview ? 6 : 8,
         false,

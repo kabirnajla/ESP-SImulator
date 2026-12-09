@@ -1,10 +1,13 @@
 import {
   autoAssignComponentPinMap,
   COMPONENT_CATALOG,
+  ESP32_BOARD_DIMS,
+  ESP32_SPATIAL_META,
   findBreadboardSocket,
   findPinByLabel,
   getComponentPinDefs,
 } from './esp32Pinout';
+import { validateSpatialRealism } from './spatialRealism';
 import {
   auditCircuitWiring,
   buildCircuitNetlist,
@@ -27,6 +30,7 @@ import {
   getEsp32Footprint,
   resolveNonOverlappingPose,
 } from './layoutPhysics';
+import { resolveAllDirectMatedConnections } from './pinMatingPhysics';
 import {
   evaluateWireEnclosureFit,
   makeExtraWireId,
@@ -394,7 +398,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
     name: 'studio_inspect',
     category: 'gateway',
     description:
-      'Read-only ESP32 Studio inspector. Pass include: ["workspace","catalog","telemetry","validate","wire_clearance","viewport","hardware_link"] (defaults to ["workspace"]) to fetch live 3D board/component/wire/firmware state, hardware catalog & pinouts, debug telemetry, electrical MNA + collision audit, physical wire/enclosure clearance report, a 3D PNG screenshot (cameraPreset: iso|top|front|side|enclosure), or USB hardware link info in a single call.',
+      'Read-only ESP32 Studio inspector. Pass include: ["workspace","catalog","telemetry","validate","wire_clearance","viewport","hardware_link"] (defaults to ["workspace"]) to fetch live 3D board/component/wire/firmware state, hardware catalog with pinouts & spatial metadata (role, frontAxis, pinSide, mountingZone, interactionZone, keepOutMm, plus mainBoard), debug telemetry, electrical MNA + spatial/collision audit, physical wire/enclosure clearance report, a 3D PNG screenshot (cameraPreset: iso|top|front|side|enclosure), or USB hardware link info in a single call.',
     mutatesWorkspace: false,
     inputSchema: {
       type: 'object',
@@ -427,7 +431,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolSchema[] = [
     name: 'studio_execute',
     category: 'gateway',
     description:
-      'Batch-execute one or more ESP32 Studio actions sequentially in one turn with a single Undo checkpoint. Each item in actions requires "action" plus its parameters: set_main_board ({present: boolean, pose?: {xMm?, zMm?, rotationDeg?}}), upsert_components ({items, replaceAll?}), remove_components ({ids}), set_wiring ({connect?: [{from: {kind:"esp32", pinLabel:"D2"} | {kind:"comp", compId, pinKey}, to: {kind:"esp32", pinLabel} | {kind:"comp", compId, pinKey}, color?, route?}], disconnectExtraWireIds?, disconnectComponentPins?, wireRoutes?, wireClips?, removeClipIds?}), organize_wires ({strategy, wireIds?, preserveCustom?, bundleBy?, addClips?, verbose?}), inspect_wire_clearance ({verbose?}), update_firmware ({boardId?, code, engineMode?}), compile_firmware ({board?, boardId?}), control_simulation ({command: "start"|"stop"|"reset"}), set_environment_inputs ({temperatureC?, humidityPct?, distanceCm?, lightLux?, motionDetected?, gasPpm?, soilMoisturePct?, potValues?, buttonStates?}), run_test_scenario ({durationMs?, envOverrides?, assertions?}), design_enclosure ({patch?, autoFit?, showInSimulator?, addCutout?}), capture_3d_viewport ({cameraPreset?}), validate_circuit_and_layout ({}), read_debug_telemetry ({}), link_hardware_board ({sceneBoardId?, probeHandshakeBanner?, includeTwinShim?}).',
+      'Batch-execute one or more ESP32 Studio actions sequentially in one turn with a single Undo checkpoint. Spatial design rules: inspect catalog metadata (role, frontAxis, pinSide, mountingZone, interactionZone, keepOutMm) first; keep ui_display (OLED/LCD) upright (rotationDeg near 0), orient sensing_directional (hcsr04/pir/radar) with standVertical: true so frontAxis faces target_prop unobstructed, keep microsd/USB ports facing outer edges, keep external_stage props (prop_car/prop_box/prop_water_tank) outside enclosures within actuator reach, and finish wiring with organize_wires (strategy:"perimeter_bus") to route neatly around keepOutMm without occluding displays or sensors. Each item in actions requires "action" plus its parameters: set_main_board ({present: boolean, pose?: {xMm?, zMm?, rotationDeg?}}), upsert_components ({items, replaceAll?}), remove_components ({ids}), set_wiring ({connect?: [{from: {kind:"esp32", pinLabel:"D2"} | {kind:"comp", compId, pinKey}, to: {kind:"esp32", pinLabel} | {kind:"comp", compId, pinKey}, color?, route?}], disconnectExtraWireIds?, disconnectComponentPins?, wireRoutes?, wireClips?, removeClipIds?}), organize_wires ({strategy, wireIds?, preserveCustom?, bundleBy?, addClips?, verbose?}), inspect_wire_clearance ({verbose?}), update_firmware ({boardId?, code, engineMode?}), compile_firmware ({board?, boardId?}), control_simulation ({command: "start"|"stop"|"reset"}), set_environment_inputs ({temperatureC?, humidityPct?, distanceCm?, lightLux?, motionDetected?, gasPpm?, soilMoisturePct?, potValues?, buttonStates?}), run_test_scenario ({durationMs?, envOverrides?, assertions?}), design_enclosure ({patch?, autoFit?, showInSimulator?, addCutout?}), capture_3d_viewport ({cameraPreset?}), validate_circuit_and_layout ({}), read_debug_telemetry ({}), link_hardware_board ({sceneBoardId?, probeHandshakeBanner?, includeTwinShim?}).',
     mutatesWorkspace: true,
     inputSchema: {
       type: 'object',
@@ -525,7 +529,26 @@ function checkLayoutOverlaps(
   boardPose: BoardPose,
   components: PlacedComponent[],
 ): Array<{ a: string; b: string; overlapMm: number }> {
-  const boxes: Array<{ id: string; minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  const directMating = resolveAllDirectMatedConnections(boardPose, boardPresent, components);
+  const seatedPairs = new Set<string>();
+  for (const r of Object.values(directMating.reports)) {
+    if (r.status === 'seated' && r.targetId) {
+      const aId = r.movingId === '__esp32__' ? 'esp32_main' : r.movingId;
+      const bId = r.targetId === '__esp32__' ? 'esp32_main' : r.targetId;
+      seatedPairs.add(`${aId}<->${bId}`);
+      seatedPairs.add(`${bId}<->${aId}`);
+    }
+  }
+
+  const boxes: Array<{
+    id: string;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    minY: number;
+    maxY: number;
+  }> = [];
   if (boardPresent) {
     const fp = getEsp32Footprint(boardPose);
     boxes.push({
@@ -534,6 +557,8 @@ function checkLayoutOverlaps(
       maxX: boardPose.xMm + fp.halfW,
       minZ: boardPose.zMm - fp.halfL,
       maxZ: boardPose.zMm + fp.halfL,
+      minY: fp.minY ?? 0,
+      maxY: fp.maxY ?? fp.heightMm,
     });
   }
   for (const comp of components) {
@@ -544,12 +569,18 @@ function checkLayoutOverlaps(
       maxX: comp.xMm + fp.halfW,
       minZ: comp.zMm - fp.halfL,
       maxZ: comp.zMm + fp.halfL,
+      minY: fp.minY ?? 0,
+      maxY: fp.maxY ?? fp.heightMm,
     });
   }
 
   const overlaps: Array<{ a: string; b: string; overlapMm: number }> = [];
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
+      if (seatedPairs.has(`${boxes[i].id}<->${boxes[j].id}`)) continue;
+      if (boxes[i].maxY <= boxes[j].minY + 0.25 || boxes[j].maxY <= boxes[i].minY + 0.25) {
+        continue;
+      }
       const ox = Math.min(boxes[i].maxX, boxes[j].maxX) - Math.max(boxes[i].minX, boxes[j].minX);
       const oz = Math.min(boxes[i].maxZ, boxes[j].maxZ) - Math.max(boxes[i].minZ, boxes[j].minZ);
       if (ox > 0.5 && oz > 0.5) {
@@ -597,7 +628,7 @@ export function runDeterministicTestScenario(params: {
     testEnv,
     params.snapshot.extraWires,
     params.snapshot.boardPresent,
-    { boardCodes: params.snapshot.boardCodes },
+    { boardCodes: params.snapshot.boardCodes, boardPose: params.snapshot.boardPose },
   );
   let simState = createInitialSimulationState();
   const stepMs = 50;
@@ -608,6 +639,7 @@ export function runDeterministicTestScenario(params: {
 
   const mna = solveCircuitMna({
     boardPresent: params.snapshot.boardPresent,
+    boardPose: params.snapshot.boardPose,
     components: params.snapshot.components,
     extraWires: params.snapshot.extraWires,
     pins: simState.pins,
@@ -1237,6 +1269,14 @@ async function executeSingleStudioCommand(
       const entries = Object.values(COMPONENT_CATALOG)
         .filter((item) => !filterCat || item.category === filterCat)
         .map((item) => {
+          const spatial = {
+            role: item.role,
+            frontAxis: item.frontAxis,
+            pinSide: item.pinSide,
+            mountingZone: item.mountingZone,
+            ...(item.interactionZone ? { interactionZone: item.interactionZone } : {}),
+            keepOutMm: item.keepOutMm,
+          };
           if (!includeAllPins && item.pins.length > 48) {
             return {
               type: item.type,
@@ -1244,11 +1284,24 @@ async function executeSingleStudioCommand(
               nameTh: item.nameTh,
               category: item.category,
               footprintMm: item.footprintMm,
+              ...spatial,
               pinCount: item.pins.length,
               pinSummary:
                 item.type === 'breadboard'
                   ? 'rows a1-j30 (300 tie-points in 5-hole strips a-e & f-j) + power rails pl1-pl25, nl1-nl25, pr1-pr25, nr1-nr25 (100 tie-points)'
                   : `${item.pins.length} pins (pass verbose: true to expand all)`,
+              ...(item.type === 'breadboard'
+                ? {
+                    pinRanges: [
+                      'pl1..pl25 (+L rail)',
+                      'nl1..nl25 (-L rail)',
+                      'pr1..pr25 (+R rail)',
+                      'nr1..nr25 (-R rail)',
+                      'a1..e30 (left 5-hole strips)',
+                      'f1..j30 (right 5-hole strips)',
+                    ],
+                  }
+                : {}),
               samplePins: item.pins.slice(0, 8).map((p) => ({
                 key: p.key,
                 label: p.label,
@@ -1262,6 +1315,7 @@ async function executeSingleStudioCommand(
             nameTh: item.nameTh,
             category: item.category,
             footprintMm: item.footprintMm,
+            ...spatial,
             pins: item.pins.map((p) => ({
               key: p.key,
               label: p.label,
@@ -1270,12 +1324,24 @@ async function executeSingleStudioCommand(
             })),
           };
         });
+      const mainBoard = {
+        type: 'esp32_devkit_v1',
+        nameEn: 'ESP32 DevKit V1 (30-pin)',
+        nameTh: 'บอร์ดหลัก ESP32 DevKit V1 (30 ขา)',
+        category: 'mcu',
+        footprintMm: {
+          width: ESP32_BOARD_DIMS.widthMm,
+          length: ESP32_BOARD_DIMS.lengthMm,
+          height: ESP32_BOARD_DIMS.totalHeightMm,
+        },
+        ...ESP32_SPATIAL_META,
+      };
       return {
         ok: true,
         toolName,
         mutated: false,
-        summary: `Returned ${entries.length} catalog hardware definitions`,
-        data: { count: entries.length, items: entries },
+        summary: `Returned ${entries.length} catalog hardware definitions with spatial metadata`,
+        data: { count: entries.length, mainBoard, items: entries },
       };
     }
 
@@ -1809,6 +1875,7 @@ async function executeSingleStudioCommand(
         snapshot.boardPresent,
         snapshot.components,
         snapshot.extraWires,
+        snapshot.boardPose,
       );
       const wiringAudit = auditCircuitWiring(netlist);
       const primaryStandaloneMcu = getPrimaryStandaloneMcu(
@@ -1818,6 +1885,7 @@ async function executeSingleStudioCommand(
       const boardProfile = getBoardGpioProfile(primaryStandaloneMcu?.type ?? 'esp32_devkit_v1');
       const mna = solveCircuitMna({
         boardPresent: snapshot.boardPresent,
+        boardPose: snapshot.boardPose,
         components: snapshot.components,
         extraWires: snapshot.extraWires,
         pins: snapshot.simState.pins,
@@ -1852,6 +1920,13 @@ async function executeSingleStudioCommand(
         snapshot.boardPresent,
         snapshot.components,
       );
+      const spatialReport = validateSpatialRealism({
+        boardPose: snapshot.boardPose,
+        boardPresent: snapshot.boardPresent,
+        components: snapshot.components,
+        enclosureConfig: snapshot.enclosureConfig,
+        showEnclosureInSim: snapshot.showEnclosureInSim,
+      });
       const enclosureWireBlocking =
         snapshot.showEnclosureInSim && !wireFit.fitsInsideEnclosure;
       const ok =
@@ -1859,14 +1934,15 @@ async function executeSingleStudioCommand(
         mna.overvoltageGpio.length === 0 &&
         overlaps.length === 0 &&
         wiringAudit.filter((w) => w.severity === 'error').length === 0 &&
+        spatialReport.errorCount === 0 &&
         !enclosureWireBlocking;
       return {
         ok: true,
         toolName,
         mutated: false,
         summary: ok
-          ? `Circuit & layout valid (${mna.totalCurrentMa.toFixed(1)} mA, 0 overlaps)`
-          : `Found ${wiringAudit.length} wiring issue(s), ${overlaps.length} 3D overlap(s), ${wireFit.collidingSegments.length} enclosure wire collision(s)`,
+          ? `Circuit & layout valid (${mna.totalCurrentMa.toFixed(1)} mA, 0 overlaps${spatialReport.warningCount > 0 ? `, ${spatialReport.warningCount} spatial warning(s)` : ''})`
+          : `Found ${wiringAudit.length} wiring issue(s), ${overlaps.length} 3D overlap(s), ${wireFit.collidingSegments.length} enclosure wire collision(s), ${spatialReport.errorCount} spatial error(s)`,
         data: {
           valid: ok,
           shortCircuit: mna.shortCircuit,
@@ -1880,6 +1956,25 @@ async function executeSingleStudioCommand(
             messageTh: w.messageTh,
           })),
           overlaps,
+          spatialAudit: spatialReport.issues,
+          spatialErrorCount: spatialReport.errorCount,
+          spatialWarningCount: spatialReport.warningCount,
+          spatialSummaryEn: spatialReport.summaryEn,
+          spatialSummaryTh: spatialReport.summaryTh,
+          pinMating: Object.values(netlist.pinMatingReports).map((r) => ({
+            movingId: r.movingId,
+            targetId: r.targetId,
+            status: r.status,
+            electricallyConnected: r.electricallyConnected,
+            matchedPinCount: r.matchedPinCount,
+            totalMalePins: r.totalMovingMalePins,
+            insertionDepthMm: r.insertionDepthMm,
+            minRequiredDepthMm: r.minRequiredDepthMm,
+            blockingPartLabelTh: r.blockingPartLabelTh,
+            blockingPartLabelEn: r.blockingPartLabelEn,
+            summaryTh: r.summaryTh,
+            summaryEn: r.summaryEn,
+          })),
           wireFit: summarizeWireFitReport(
             wireFit,
             args.verbose === true,

@@ -9,6 +9,7 @@ import {
 } from './simulatorEngine';
 import type { WorkerInMessage, WorkerOutMessage } from './simulator.worker';
 import {
+  BoardPose,
   EnvironmentInputs,
   PlacedComponent,
   SimEngineMode,
@@ -97,6 +98,7 @@ export class WorkerSimClient {
     extraWires: WireConnection[];
     envInputs: EnvironmentInputs;
     boardPresent?: boolean;
+    boardPose?: BoardPose;
     initialSdFiles?: Record<string, string>;
     boardCodes?: Record<string, string>;
   }): void {
@@ -117,6 +119,7 @@ export class WorkerSimClient {
         extraWires: params.extraWires,
         envInputs: params.envInputs,
         boardPresent: params.boardPresent,
+        boardPose: params.boardPose,
         initialSdFiles: params.initialSdFiles,
         boardCodes: params.boardCodes,
       };
@@ -168,6 +171,7 @@ export class WorkerSimClient {
           {
             initialSdFiles: params.initialSdFiles,
             boardCodes: params.boardCodes,
+            boardPose: params.boardPose,
           },
         );
         this.fallbackCppRt = rt;
@@ -205,6 +209,7 @@ export class WorkerSimClient {
     components: PlacedComponent[],
     extraWires: WireConnection[],
     boardPresent?: boolean,
+    boardPose?: BoardPose,
   ): void {
     if (this.worker) {
       this.worker.postMessage({
@@ -212,6 +217,7 @@ export class WorkerSimClient {
         components,
         extraWires,
         boardPresent,
+        boardPose,
       } satisfies WorkerInMessage);
     }
   }

@@ -5,6 +5,7 @@ import {
   getEsp32PinWorldLocalPos,
 } from './esp32Model';
 import {
+  CATALOG_SPATIAL_METADATA,
   ESP32_BOARD_DIMS,
   findPinByLabel,
   getComponentFootprintMm,
@@ -42,6 +43,8 @@ import {
   EndpointPortRequest,
   getPlugTailLength,
   sampleWireCurvePolyline,
+  segmentIntersectsAabb3D,
+  segmentToSegmentDistSq3D,
   SplitterManifoldSpec,
   WIRE_RADIUS_MM,
   WireCurveWithHandles,
@@ -50,6 +53,49 @@ import {
   WirePolylineSample,
   WireRouteBuildOptions,
 } from './wireRouting';
+
+/**
+ * Canonical deterministic wire layering comparator shared by resolveCircuitWirePaths and Workbench3D:
+ * shortest wires lay down first at low height so longer crossing wires arch cleanly over them.
+ */
+export function comparePendingWireOrder(
+  distSqA: number,
+  idA: string,
+  distSqB: number,
+  idB: string,
+): number {
+  if (Math.abs(distSqA - distSqB) > 1e-4) return distSqA - distSqB;
+  return idA.localeCompare(idB);
+}
+
+/**
+ * Builds compact rigid AABB obstacles for every occupied wire port's plug housing + collinear exit stem
+ * so earlier-routed wires never fly straight through a neighboring wire's rigid DuPont plug or stem!
+ */
+export function buildOccupiedPinStemObstacles(
+  ports: Array<{
+    slotKey: string;
+    portPos: THREE.Vector3;
+    portNormal: THREE.Vector3;
+    tailMm: number;
+  }>,
+): WireObstacleBox[] {
+  const out: WireObstacleBox[] = [];
+  const halfR = 0.62;
+  for (const p of ports) {
+    const tip = p.portPos.clone().addScaledVector(p.portNormal, p.tailMm + 2.8);
+    out.push({
+      id: `__pin_stem__:${p.slotKey}`,
+      minX: Math.min(p.portPos.x, tip.x) - halfR,
+      maxX: Math.max(p.portPos.x, tip.x) + halfR,
+      minY: Math.min(p.portPos.y, tip.y) - halfR,
+      maxY: Math.max(p.portPos.y, tip.y) + halfR,
+      minZ: Math.min(p.portPos.z, tip.z) - halfR,
+      maxZ: Math.max(p.portPos.z, tip.z) + halfR,
+    });
+  }
+  return out;
+}
 
 export type WireOrganizeStrategy =
   | 'perimeter_bus'
@@ -600,8 +646,38 @@ export function resolveCircuitWirePaths(input: {
   const existingPolylines: WirePolylineSample[] = [];
   const wires: ResolvedWireInstance[] = [];
 
-  for (let i = 0; i < pending.length; i++) {
-    const pw = pending[i];
+  // Sort deterministically shortest-first (identical to Workbench3D) so local links stay low and longer runs clear them
+  const orderedPending = pending
+    .map((pw) => ({
+      pw,
+      distSq: pw.fromPose.pos.distanceToSquared(pw.toPose.pos),
+    }))
+    .sort((a, b) => comparePendingWireOrder(a.distSq, a.pw.wireId, b.distSq, b.pw.wireId));
+
+  // Pre-build rigid plug/stem boxes for ALL occupied wire endpoints before routing any wire
+  const allPinStemBoxes = buildOccupiedPinStemObstacles(
+    orderedPending.flatMap(({ pw }) => {
+      const sp = resolvedPorts.get(`${pw.slotId}:from`);
+      const ep = resolvedPorts.get(`${pw.slotId}:to`);
+      return [
+        {
+          slotKey: `${pw.slotId}:from`,
+          portPos: sp ? sp.portPos : pw.fromPose.pos,
+          portNormal: sp ? sp.portNormal : pw.fromPose.normal,
+          tailMm: getPlugTailLength(sp ? sp.effectivePinKind : pw.fromKind),
+        },
+        {
+          slotKey: `${pw.slotId}:to`,
+          portPos: ep ? ep.portPos : pw.toPose.pos,
+          portNormal: ep ? ep.portNormal : pw.toPose.normal,
+          tailMm: getPlugTailLength(ep ? ep.effectivePinKind : pw.toKind),
+        },
+      ];
+    }),
+  );
+
+  for (let i = 0; i < orderedPending.length; i++) {
+    const pw = orderedPending[i].pw;
     const startPort = resolvedPorts.get(`${pw.slotId}:from`);
     const endPort = resolvedPorts.get(`${pw.slotId}:to`);
     const pStart = startPort ? startPort.portPos : pw.fromPose.pos;
@@ -640,11 +716,17 @@ export function resolveCircuitWirePaths(input: {
           : 1.4;
 
     const enclosureBounds = computeWireEnclosureBounds(enclosureConfig);
+    const ownFromStemId = `__pin_stem__:${pw.slotId}:from`;
+    const ownToStemId = `__pin_stem__:${pw.slotId}:to`;
+    const otherPinStems = allPinStemBoxes.filter(
+      (b) => b.id !== ownFromStemId && b.id !== ownToStemId,
+    );
     const routeOptions: WireRouteBuildOptions = {
       routeMode: pw.routeSpec.mode,
       customWaypoints: effectiveWaypoints.length > 0 ? effectiveWaypoints : undefined,
       targetMaxY: pw.routeSpec.maxHeightMm,
       minYFloorMm,
+      pinStemObstacles: otherPinStems,
       enclosureBounds,
     };
 
@@ -661,7 +743,7 @@ export function resolveCircuitWirePaths(input: {
       i,
       routeOptions,
     );
-    const polyline = sampleWireCurvePolyline(curve, 28, pw.wireId);
+    const polyline = sampleWireCurvePolyline(curve, 44, pw.wireId);
     existingPolylines.push(polyline);
     const stats = computeWirePolylineStats(
       polyline.points,
@@ -743,8 +825,15 @@ export function computeKeepoutZones(
       getEffectiveRotZDeg(c),
     );
     const cy = Math.max(0, c.yMm ?? 0);
-    const isDisplay = DISPLAY_TYPES.has(c.type);
-    const isMcu = MCU_TYPES.has(c.type);
+    const meta = CATALOG_SPATIAL_METADATA[c.type];
+    const isDisplay = DISPLAY_TYPES.has(c.type) || meta?.role === 'ui_display';
+    const isMcu = MCU_TYPES.has(c.type) || meta?.role === 'controller';
+    const isSensitiveZone =
+      isDisplay ||
+      isMcu ||
+      c.type === 'esp32_cam' ||
+      meta?.role === 'sensing_directional' ||
+      meta?.role === 'actuator_airflow';
     zones.push({
       id: c.id,
       label: c.label || c.type,
@@ -754,7 +843,7 @@ export function computeKeepoutZones(
       maxY: cy + m.totalHeightMm,
       minZ: c.zMm - m.halfL,
       maxZ: c.zMm + m.halfL,
-      isDisplayOrMcu: isDisplay || isMcu,
+      isDisplayOrMcu: isSensitiveZone,
       occlusionType: isDisplay ? 'display' : isMcu ? 'mcu' : 'sensor',
     });
   }
@@ -1360,15 +1449,20 @@ function scorePerimeterCandidate(
         continue;
       }
 
-      if (isOwner && (isFirst || isLast)) continue;
-      const inset = isOwner ? 2.2 : 0.6;
+      const inset = isOwner ? 1.8 : 0.6;
       const zMinX = z.minX + inset;
       const zMaxX = z.maxX - inset;
       const zMinZ = z.minZ + inset;
       const zMaxZ = z.maxZ - inset;
       if (zMinX >= zMaxX || zMinZ >= zMaxZ) continue;
-      if (segmentIntersectsRect2D(a.x, a.z, b.x, b.z, zMinX, zMaxX, zMinZ, zMaxZ)) {
-        score += z.occlusionType === 'mcu' ? 340 : 210;
+      // Trim only the immediate pin-exit zone (~3.2mm) for owned boards so crossing the full board body IS penalized!
+      const trimFrac = Math.min(0.22, 3.2 / Math.max(segLen, 1));
+      const ax = isFirst && z.id === ownerA ? a.x + (b.x - a.x) * trimFrac : a.x;
+      const az = isFirst && z.id === ownerA ? a.z + (b.z - a.z) * trimFrac : a.z;
+      const bx = isLast && z.id === ownerB ? b.x - (b.x - a.x) * trimFrac : b.x;
+      const bz = isLast && z.id === ownerB ? b.z - (b.z - a.z) * trimFrac : b.z;
+      if (segmentIntersectsRect2D(ax, az, bx, bz, zMinX, zMaxX, zMinZ, zMaxZ)) {
+        score += isOwner ? (z.occlusionType === 'mcu' ? 185 : 140) : z.occlusionType === 'mcu' ? 340 : 210;
       }
     }
   }
@@ -1486,14 +1580,124 @@ function chooseBestPerimeterSide(
   return bestSide;
 }
 
+/**
+ * Computes the parametric exit interval [tMin, tMax] of a 2D XZ segment (x0,z0)->(x1,z1) intersecting a rectangle.
+ */
+function segmentRectExitT2D(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): number | null {
+  let tmin = 0;
+  let tmax = 1;
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  if (Math.abs(dx) < 1e-8) {
+    if (x0 < minX || x0 > maxX) return null;
+  } else {
+    let t1 = (minX - x0) / dx;
+    let t2 = (maxX - x0) / dx;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return null;
+  }
+  if (Math.abs(dz) < 1e-8) {
+    if (z0 < minZ || z0 > maxZ) return null;
+  } else {
+    let t1 = (minZ - z0) / dz;
+    let t2 = (maxZ - z0) / dz;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return null;
+  }
+  if (tmax < 0 || tmin > 1) return null;
+  return Math.min(1, tmax);
+}
+
+/**
+ * Computes an elevated board-clearance shoulder waypoint along an entry/exit leg (pin -> gutterCorner)
+ * so the wire stays cleanly ABOVE any crossed board/component before descending into the empty perimeter gutter.
+ */
+function computeLegClearanceShoulder(
+  pinTail: THREE.Vector3,
+  gutterCorner: { xMm: number; yMm: number; zMm: number },
+  obstacles: WireObstacleBox[],
+  tier: number,
+  colIdx: number,
+  enclosureConfig?: EnclosureConfig | null,
+): WireWaypoint | null {
+  const segLen = Math.hypot(gutterCorner.xMm - pinTail.x, gutterCorner.zMm - pinTail.z);
+  if (segLen < 6.0) return null;
+
+  let maxBlockY = -Infinity;
+  let farthestExitT = 0;
+  const pad = 1.95;
+
+  for (const ob of obstacles) {
+    // Only care about obstacles taller than the gutter height - 1mm
+    if (ob.maxY <= gutterCorner.yMm - 0.8) continue;
+    const tExit = segmentRectExitT2D(
+      pinTail.x,
+      pinTail.z,
+      gutterCorner.xMm,
+      gutterCorner.zMm,
+      ob.minX - pad,
+      ob.maxX + pad,
+      ob.minZ - pad,
+      ob.maxZ + pad,
+    );
+    if (tExit === null || tExit <= 0.04) continue;
+    if (ob.maxY > maxBlockY) maxBlockY = ob.maxY;
+    if (tExit > farthestExitT) farthestExitT = tExit;
+  }
+
+  if (maxBlockY <= gutterCorner.yMm - 0.5 || farthestExitT <= 0.05) return null;
+
+  // Place shoulder just past the last crossed hardware edge so the drop into the gutter happens in open air!
+  const tShoulder = Math.min(0.92, Math.max(0.18, farthestExitT + Math.min(0.08, 2.2 / segLen)));
+  const rawX = pinTail.x + (gutterCorner.xMm - pinTail.x) * tShoulder;
+  const rawZ = pinTail.z + (gutterCorner.zMm - pinTail.z) * tShoulder;
+  const clamped = clampPointInsideBounds(rawX, rawZ, enclosureConfig);
+  const encBounds = computeWireEnclosureBounds(enclosureConfig);
+  let shoulderY = Math.max(pinTail.y + 0.5, maxBlockY + 2.4 + tier * 2.2 + colIdx * 1.15);
+  if (encBounds?.maxY !== undefined) {
+    shoulderY = Math.min(shoulderY, encBounds.maxY - 0.4);
+  }
+  shoulderY = Math.max(gutterCorner.yMm + 0.8, shoulderY);
+
+  // Skip if too close horizontally to either pin or corner
+  if (
+    Math.hypot(clamped.xMm - pinTail.x, clamped.zMm - pinTail.z) < 3.2 ||
+    Math.hypot(clamped.xMm - gutterCorner.xMm, clamped.zMm - gutterCorner.zMm) < 2.2
+  ) {
+    return null;
+  }
+
+  return {
+    xMm: Number(clamped.xMm.toFixed(2)),
+    yMm: Number(shoulderY.toFixed(2)),
+    zMm: Number(clamped.zMm.toFixed(2)),
+  };
+}
+
 function buildPerimeterDetourWaypoints(
   p0: THREE.Vector3,
   p3: THREE.Vector3,
   zones: KeepoutZone[],
+  obstacles: WireObstacleBox[],
   ownerA: string,
   ownerB: string,
   laneY: number,
-  colIdx: number,
+  colNS: number,
+  colEW: number,
+  tier: number,
   preferredSide: PerimeterSideKey | null,
   enclosureConfig?: EnclosureConfig | null,
 ): WireWaypoint[] {
@@ -1508,13 +1712,20 @@ function buildPerimeterDetourWaypoints(
     if (z.minZ < envMinZ) envMinZ = z.minZ;
     if (z.maxZ > envMaxZ) envMaxZ = z.maxZ;
   }
+  for (const ob of obstacles) {
+    if (ob.minX < envMinX) envMinX = ob.minX;
+    if (ob.maxX > envMaxX) envMaxX = ob.maxX;
+    if (ob.minZ < envMinZ) envMinZ = ob.minZ;
+    if (ob.maxZ > envMaxZ) envMaxZ = ob.maxZ;
+  }
 
-  // Tight space-saving 2D ribbon pitch: 3.5mm base offset from board edges + 2.25mm per parallel lane
-  const outerPad = 3.5 + colIdx * 2.25;
-  const northZ = envMinZ - outerPad;
-  const southZ = envMaxZ + outerPad;
-  const westX = envMinX - outerPad;
-  const eastX = envMaxX + outerPad;
+  // Tight space-saving 2D ribbon pitch: 3.6mm base offset from board edges + 2.35mm per parallel lane
+  const outerPadNS = 3.6 + colNS * 2.35;
+  const outerPadEW = 3.6 + colEW * 2.35;
+  const northZ = envMinZ - outerPadNS;
+  const southZ = envMaxZ + outerPadNS;
+  const westX = envMinX - outerPadEW;
+  const eastX = envMaxX + outerPadEW;
 
   const allCandidates: Array<{
     side: PerimeterSideKey;
@@ -1643,6 +1854,7 @@ function buildPerimeterDetourWaypoints(
       });
     }
   }
+
   // Insert a mid-gutter anchor on long straight runs (> 26mm) so Catmull-Rom stays flat & razor-straight
   if (deduped.length === 2) {
     const runLen = Math.hypot(
@@ -1662,6 +1874,33 @@ function buildPerimeterDetourWaypoints(
       });
     }
   }
+
+  // Add board-clearance shoulder risers on entry/exit legs so wires glide OVER hardware edges before dropping into the gutter!
+  if (deduped.length >= 1) {
+    const startShoulder = computeLegClearanceShoulder(
+      p0,
+      deduped[0],
+      obstacles,
+      tier,
+      colNS,
+      enclosureConfig,
+    );
+    const endShoulder = computeLegClearanceShoulder(
+      p3,
+      deduped[deduped.length - 1],
+      obstacles,
+      tier,
+      colEW,
+      enclosureConfig,
+    );
+    if (startShoulder) {
+      deduped.unshift(startShoulder);
+    }
+    if (endShoulder) {
+      deduped.push(endShoulder);
+    }
+  }
+
   return deduped;
 }
 
@@ -1749,19 +1988,47 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
       ? Math.max(0, boardPose.yMm ?? 0)
       : 0;
 
+  const COMM_PIN_KEYS = new Set([
+    'sda', 'scl', 'sck', 'clk', 'mosi', 'miso', 'cs', 'ss', 'tx', 'rx', 'u0t', 'u0r',
+  ]);
   const getBundleKey = (w: ResolvedWireInstance): string => {
     if (bundleBy === 'none') return 'default';
     if (bundleBy === 'side') {
       return w.portEndPos.z < boardPose.zMm ? 'north_bus' : 'south_bus';
     }
     const c = w.color.toUpperCase();
-    if (c === '#DC2626' || c === '#EF4444' || w.pinKey === 'vcc') return 'power_pos';
-    if (c === '#1E293B' || c === '#0F172A' || w.pinKey === 'gnd') return 'ground_bus';
+    const pk = (w.pinKey ?? '').toLowerCase();
+    const lbl = w.label.toLowerCase();
+    if (
+      c === '#DC2626' ||
+      c === '#EF4444' ||
+      pk === 'vcc' ||
+      pk === 'vin' ||
+      pk === '3v3' ||
+      pk === '5v' ||
+      /\b(vcc|vin|3v3|5v)\b/.test(lbl)
+    ) {
+      return 'power_pos';
+    }
+    if (c === '#1E293B' || c === '#0F172A' || pk === 'gnd' || /\bgnd\b/.test(lbl)) {
+      return 'ground_bus';
+    }
+    if (COMM_PIN_KEYS.has(pk) || /\b(sda|scl|sck|mosi|miso|tx|rx)\b/.test(lbl)) {
+      return 'comm_bus';
+    }
     return 'signal_bus';
   };
 
   const bundleRank = (key: string): number =>
-    key === 'power_pos' ? 0 : key === 'ground_bus' ? 1 : key === 'north_bus' ? 0 : 2;
+    key === 'power_pos'
+      ? 0
+      : key === 'ground_bus'
+        ? 1
+        : key === 'comm_bus'
+          ? 2
+          : key === 'north_bus'
+            ? 0
+            : 3;
 
   // Determine how many horizontal parallel columns fit cleanly in the perimeter gutter
   const encBounds = computeWireEnclosureBounds(enclosureConfig);
@@ -1799,14 +2066,33 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
     return da - db;
   });
 
-  // Per-corridor monotonic slot counter: guarantees every wire in a gutter gets a UNIQUE (col, tier) slot!
+  const obstacles = buildCircuitWireObstacles(boardPose, boardPresent, components);
+
+  // Per-corridor monotonic slot counter: guarantees every wire (including L-corner routes NW/NE/SW/SE!)
+  // reserves a UNIQUE non-colliding slot on EVERY corridor edge it traverses!
   const corridorSlotMap = new Map<string, number>();
-  const allocCorridorSlot = (side: PerimeterSideKey): { col: number; tier: number } => {
-    const key = side.length === 2 ? side[0] : side;
-    const slot = corridorSlotMap.get(key) ?? 0;
-    corridorSlotMap.set(key, slot + 1);
+  const allocCorridorSlot = (
+    side: PerimeterSideKey,
+  ): { colNS: number; colEW: number; tier: number } => {
+    if (side.length === 2) {
+      const kNS = side[0]; // 'N' | 'S'
+      const kEW = side[1]; // 'W' | 'E'
+      const sNS = corridorSlotMap.get(kNS) ?? 0;
+      const sEW = corridorSlotMap.get(kEW) ?? 0;
+      corridorSlotMap.set(kNS, sNS + 1);
+      corridorSlotMap.set(kEW, sEW + 1);
+      return {
+        colNS: sNS % ribbonCols,
+        colEW: sEW % ribbonCols,
+        tier: Math.max(Math.floor(sNS / ribbonCols), Math.floor(sEW / ribbonCols)),
+      };
+    }
+    const slot = corridorSlotMap.get(side) ?? 0;
+    corridorSlotMap.set(side, slot + 1);
+    const col = slot % ribbonCols;
     return {
-      col: slot % ribbonCols,
+      colNS: col,
+      colEW: col,
       tier: Math.floor(slot / ribbonCols),
     };
   };
@@ -1834,16 +2120,19 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
           reasonTh: `ช่องว่างใต้ PCB สูงเพียง ${underPcbStandoffGap.toFixed(1)} มม. (< 4.0 มม. ที่ต้องการ) จึงเดินอ้อมขอบแทน`,
         });
         const side = chooseBestPerimeterSide(p0Tail, p3Tail, zones, ownerA, ownerB, enclosureConfig);
-        const { col, tier } = allocCorridorSlot(side);
-        const laneY = 2.2 + tier * 2.15;
+        const { colNS, colEW, tier } = allocCorridorSlot(side);
+        const laneY = 2.2 + tier * 2.25;
         const waypoints = buildPerimeterDetourWaypoints(
           p0Tail,
           p3Tail,
           zones,
+          obstacles,
           ownerA,
           ownerB,
           laneY,
-          col,
+          colNS,
+          colEW,
+          tier,
           side,
           enclosureConfig,
         );
@@ -1895,6 +2184,7 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
 
     if (strategy === 'perimeter_bus' || strategy === 'clear_displays') {
       const distXZ = Math.hypot(p3Tail.x - p0Tail.x, p3Tail.z - p0Tail.z);
+      const trimFracLocal = Math.min(0.22, 3.2 / Math.max(distXZ, 1));
       const crossesAnyZone =
         occludingWireIds.has(w.wireId) ||
         zones.some((z) => {
@@ -1906,35 +2196,49 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
             const zMinZ = z.minZ - pad;
             const zMaxZ = z.maxZ + pad;
             if (zMinX >= zMaxX || zMinZ >= zMaxZ) return false;
-            const trimFrac = Math.min(0.18, 2.5 / Math.max(distXZ, 1));
-            const ax = z.id === ownerA ? p0Tail.x + (p3Tail.x - p0Tail.x) * trimFrac : p0Tail.x;
-            const az = z.id === ownerA ? p0Tail.z + (p3Tail.z - p0Tail.z) * trimFrac : p0Tail.z;
-            const bx = z.id === ownerB ? p3Tail.x - (p3Tail.x - p0Tail.x) * trimFrac : p3Tail.x;
-            const bz = z.id === ownerB ? p3Tail.z - (p3Tail.z - p0Tail.z) * trimFrac : p3Tail.z;
+            const ax = z.id === ownerA ? p0Tail.x + (p3Tail.x - p0Tail.x) * trimFracLocal : p0Tail.x;
+            const az = z.id === ownerA ? p0Tail.z + (p3Tail.z - p0Tail.z) * trimFracLocal : p0Tail.z;
+            const bx = z.id === ownerB ? p3Tail.x - (p3Tail.x - p0Tail.x) * trimFracLocal : p3Tail.x;
+            const bz = z.id === ownerB ? p3Tail.z - (p3Tail.z - p0Tail.z) * trimFracLocal : p3Tail.z;
             return segmentIntersectsRect2D(ax, az, bx, bz, zMinX, zMaxX, zMinZ, zMaxZ);
           }
-          if (isOwner) return false;
+          if (isOwner) {
+            // Check if the direct line cuts across the interior of its own board body
+            const ax = z.id === ownerA ? p0Tail.x + (p3Tail.x - p0Tail.x) * trimFracLocal : p0Tail.x;
+            const az = z.id === ownerA ? p0Tail.z + (p3Tail.z - p0Tail.z) * trimFracLocal : p0Tail.z;
+            const bx = z.id === ownerB ? p3Tail.x - (p3Tail.x - p0Tail.x) * trimFracLocal : p3Tail.x;
+            const bz = z.id === ownerB ? p3Tail.z - (p3Tail.z - p0Tail.z) * trimFracLocal : p3Tail.z;
+            return segmentIntersectsRect2D(
+              ax,
+              az,
+              bx,
+              bz,
+              z.minX + 1.8,
+              z.maxX - 1.8,
+              z.minZ + 1.8,
+              z.maxZ - 1.8,
+            );
+          }
           return segmentIntersectsRect2D(
             p0Tail.x,
             p0Tail.z,
             p3Tail.x,
             p3Tail.z,
-            z.minX - 0.8,
-            z.maxX + 0.8,
-            z.minZ - 0.8,
-            z.maxZ + 0.8,
+            z.minX - 1.2,
+            z.maxX + 1.2,
+            z.minZ - 1.2,
+            z.maxZ + 1.2,
           );
         });
 
-      // Short, unobstructed adjacent links (e.g. Transistor -> Fan, ESP32 -> adjacent Button) stay tight & direct
-      // instead of swinging around the far perimeter of the whole circuit, with staggered heights so parallel links never collide!
-      if (strategy === 'perimeter_bus' && distXZ <= 36 && !crossesAnyZone) {
+      // Short, unobstructed adjacent links stay tight & direct with monotonic staggered heights
+      if (strategy === 'perimeter_bus' && distXZ <= 32 && !crossesAnyZone) {
         const localSlot = corridorSlotMap.get('LOCAL') ?? 0;
         corridorSlotMap.set('LOCAL', localSlot + 1);
-        const maxEnvelopeCeiling = encBounds?.maxY ?? 22.0;
+        const maxEnvelopeCeiling = encBounds?.maxY ?? 28.0;
         const lowTargetY = Math.min(
           maxEnvelopeCeiling,
-          Math.max(4.8, Math.max(p0Tail.y, p3Tail.y) + 1.4 + (localSlot % 4) * 2.15),
+          Math.max(4.8, Math.max(p0Tail.y, p3Tail.y) + 1.6 + localSlot * 2.15),
         );
         baseRoutes[w.wireId] = {
           mode: 'low_profile',
@@ -1946,16 +2250,19 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
       }
 
       const side = chooseBestPerimeterSide(p0Tail, p3Tail, zones, ownerA, ownerB, enclosureConfig);
-      const { col, tier } = allocCorridorSlot(side);
-      const laneY = 2.4 + tier * 2.25;
+      const { colNS, colEW, tier } = allocCorridorSlot(side);
+      const laneY = 2.4 + tier * 2.3;
       const waypoints = buildPerimeterDetourWaypoints(
         p0Tail,
         p3Tail,
         zones,
+        obstacles,
         ownerA,
         ownerB,
         laneY,
-        col,
+        colNS,
+        colEW,
+        tier,
         side,
         enclosureConfig,
       );
@@ -1969,13 +2276,13 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
     }
 
     if (strategy === 'low_profile') {
-      const maxEnvelopeCeiling = encBounds?.maxY ?? 16.5;
+      const maxEnvelopeCeiling = encBounds?.maxY ?? 18.5;
       const lowTargetY = Math.min(
         maxEnvelopeCeiling,
         Math.max(4.2, Math.max(p0Tail.y, p3Tail.y) + 1.6),
       );
       const side = chooseBestPerimeterSide(p0Tail, p3Tail, zones, ownerA, ownerB, enclosureConfig);
-      const { col, tier } = allocCorridorSlot(side);
+      const { colNS, colEW, tier } = allocCorridorSlot(side);
       const directCrossesObstacle =
         occludingWireIds.has(w.wireId) ||
         w.stats.peakYmm > maxEnvelopeCeiling ||
@@ -1986,22 +2293,25 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
             p0Tail.z,
             p3Tail.x,
             p3Tail.z,
-            z.minX,
-            z.maxX,
-            z.minZ,
-            z.maxZ,
+            z.minX - 1.0,
+            z.maxX + 1.0,
+            z.minZ - 1.0,
+            z.maxZ + 1.0,
           );
         });
       if (directCrossesObstacle) {
-        const laneY = Math.min(lowTargetY, 2.2 + tier * 2.15);
+        const laneY = Math.min(lowTargetY, 2.2 + tier * 2.25);
         const waypoints = buildPerimeterDetourWaypoints(
           p0Tail,
           p3Tail,
           zones,
+          obstacles,
           ownerA,
           ownerB,
           laneY,
-          col,
+          colNS,
+          colEW,
+          tier,
           side,
           enclosureConfig,
         );
@@ -2074,3 +2384,150 @@ export function organizeCircuitWires(input: OrganizeWiresInput): OrganizeWiresRe
     report,
   };
 }
+
+export interface WireRealismAuditResult {
+  hardwarePiercings: Array<{
+    wireId: string;
+    obstacleId: string;
+    segmentIndex: number;
+    yMm: number;
+    obstacleMaxY: number;
+  }>;
+  wireOverlaps: Array<{
+    wireA: string;
+    wireB: string;
+    minDistMm: number;
+    xMm: number;
+    yMm: number;
+    zMm: number;
+  }>;
+  minWireSeparationMm: number;
+}
+
+/**
+ * Strict 3D geometric realism auditor: verifies every wire tube (radius = WIRE_RADIUS_MM)
+ * against EVERY hardware obstacle AABB (segment-vs-AABB) and EVERY other wire (segment-vs-segment).
+ */
+export function auditWireRealism(
+  wires: ResolvedWireInstance[],
+  obstacles: WireObstacleBox[],
+  minAllowedWireCenterDistMm = WIRE_RADIUS_MM * 2 + 0.14,
+): WireRealismAuditResult {
+  const hardwarePiercings: WireRealismAuditResult['hardwarePiercings'] = [];
+  const wireOverlaps: WireRealismAuditResult['wireOverlaps'] = [];
+  let minWireSeparationMm = Infinity;
+
+  const sampled = wires.map((w) => ({
+    wire: w,
+    pts: w.curve.getPoints(48),
+    startOwner: w.from.kind === 'esp32' ? '__esp32__' : w.from.compId,
+    endOwner: w.to.kind === 'esp32' ? '__esp32__' : w.to.compId,
+  }));
+
+  const isInPinColumn = (
+    pt: THREE.Vector3,
+    portPos: THREE.Vector3,
+    portNormal: THREE.Vector3,
+    tailMm: number,
+    ob: WireObstacleBox,
+  ) => {
+    const vx = pt.x - portPos.x;
+    const vy = pt.y - portPos.y;
+    const vz = pt.z - portPos.z;
+    const axial = vx * portNormal.x + vy * portNormal.y + vz * portNormal.z;
+    // Allow recessed vertical pins (like servo pigtail headers sitting inside the tall servo AABB) to rise cleanly straight up
+    const maxAxial =
+      portNormal.y > 0.75
+        ? Math.max(tailMm + 4.4, ob.maxY - portPos.y + 1.2)
+        : tailMm + 4.4;
+    if (axial < -0.6 || axial > maxAxial) return false;
+    const px = vx - portNormal.x * axial;
+    const py = vy - portNormal.y * axial;
+    const pz = vz - portNormal.z * axial;
+    return px * px + py * py + pz * pz <= 2.35 * 2.35;
+  };
+
+  // 1. Hardware piercing audit (exact 3D segment-vs-AABB)
+  for (const item of sampled) {
+    const { wire, pts, startOwner, endOwner } = item;
+    for (let k = 0; k < pts.length - 1; k++) {
+      const a = pts[k];
+      const b = pts[k + 1];
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      for (const ob of obstacles) {
+        const isStartBox = ob.id === startOwner;
+        const isEndBox = ob.id === endOwner;
+        if (
+          (isStartBox &&
+            (isInPinColumn(mid, wire.portStartPos, wire.startNormal, wire.startTailMm, ob) ||
+              isInPinColumn(a, wire.portStartPos, wire.startNormal, wire.startTailMm, ob))) ||
+          (isEndBox &&
+            (isInPinColumn(mid, wire.portEndPos, wire.endNormal, wire.endTailMm, ob) ||
+              isInPinColumn(b, wire.portEndPos, wire.endNormal, wire.endTailMm, ob)))
+        ) {
+          continue;
+        }
+        // Check with physical wire half-radius penetration tolerance (+0.15mm outside solid box)
+        if (segmentIntersectsAabb3D(a, b, ob, 0.15, 0.15)) {
+          hardwarePiercings.push({
+            wireId: wire.wireId,
+            obstacleId: ob.id ?? 'unknown',
+            segmentIndex: k,
+            yMm: Number(mid.y.toFixed(2)),
+            obstacleMaxY: Number(ob.maxY.toFixed(2)),
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  // 2. Wire-to-wire overlap audit (exact 3D segment-vs-segment)
+  const c1 = new THREE.Vector3();
+  const c2 = new THREE.Vector3();
+  for (let i = 0; i < sampled.length; i++) {
+    const wa = sampled[i];
+    for (let j = i + 1; j < sampled.length; j++) {
+      const wb = sampled[j];
+      let bestDistSq = Infinity;
+      let bestMid = new THREE.Vector3();
+      for (let sa = 0; sa < wa.pts.length - 1; sa++) {
+        for (let sb = 0; sb < wb.pts.length - 1; sb++) {
+          const dSq = segmentToSegmentDistSq3D(
+            wa.pts[sa],
+            wa.pts[sa + 1],
+            wb.pts[sb],
+            wb.pts[sb + 1],
+            c1,
+            c2,
+          );
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestMid.addVectors(c1, c2).multiplyScalar(0.5);
+          }
+        }
+      }
+      const dist = Math.sqrt(bestDistSq);
+      if (dist < minWireSeparationMm) minWireSeparationMm = dist;
+      if (dist < minAllowedWireCenterDistMm) {
+        wireOverlaps.push({
+          wireA: wa.wire.wireId,
+          wireB: wb.wire.wireId,
+          minDistMm: Number(dist.toFixed(2)),
+          xMm: Number(bestMid.x.toFixed(1)),
+          yMm: Number(bestMid.y.toFixed(1)),
+          zMm: Number(bestMid.z.toFixed(1)),
+        });
+      }
+    }
+  }
+
+  return {
+    hardwarePiercings,
+    wireOverlaps,
+    minWireSeparationMm: Number.isFinite(minWireSeparationMm)
+      ? Number(minWireSeparationMm.toFixed(2))
+      : 999,
+  };
+}
+

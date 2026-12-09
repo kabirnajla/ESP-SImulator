@@ -104,6 +104,12 @@ import {
   reconnectWireEndpoint,
   resolveNonOverlappingPose,
 } from '@/lib/layoutPhysics';
+import {
+  buildHardwareItemPoseFromBoard,
+  buildHardwareItemPoseFromComponent,
+  evaluatePinMatingForItem,
+  findBestPlugInPose,
+} from '@/lib/pinMatingPhysics';
 import { piezoSynth } from '@/lib/audioBuzzer';
 import {
   createInitialSimulationState,
@@ -314,9 +320,9 @@ export default function Esp32StudioApp({
 
   useEffect(() => {
     if (isRunning) {
-      workerClientRef.current?.updateTopology(components, extraWires, boardPresent);
+      workerClientRef.current?.updateTopology(components, extraWires, boardPresent, boardPose);
     }
-  }, [components, extraWires, boardPresent, isRunning]);
+  }, [components, extraWires, boardPresent, boardPose, isRunning]);
 
   const builtEnclosureRef = useRef<BuiltEnclosureGeometries | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -810,6 +816,7 @@ export default function Esp32StudioApp({
         extraWires,
         envInputs: envInputsRef.current,
         boardPresent,
+        boardPose,
         initialSdFiles: sdPersist ? persistedSdFiles : {},
         boardCodes,
       });
@@ -832,6 +839,7 @@ export default function Esp32StudioApp({
       try {
         const simConfig = buildHalSimConfigFromBus({
           boardPresent,
+          boardPose,
           components,
           extraWires,
           envInputs: envInputsRef.current,
@@ -897,6 +905,7 @@ export default function Esp32StudioApp({
     components,
     extraWires,
     boardPresent,
+    boardPose,
     sdPersist,
     persistedSdFiles,
     boardCodes,
@@ -1143,6 +1152,7 @@ export default function Esp32StudioApp({
   const handleUpdateBoardPose = useCallback(
     (nextPose: BoardPose) => {
       const { halfW, halfL } = getEsp32Footprint(nextPose);
+      const nextY = Math.max(0, nextPose.yMm ?? 0);
       const resolved = resolveNonOverlappingPose({
         movingId: '__esp32__',
         targetX: nextPose.xMm,
@@ -1151,12 +1161,28 @@ export default function Esp32StudioApp({
         prevZ: boardPose.zMm,
         halfW,
         halfL,
-        boardPose,
+        movingYMm: nextY,
+        boardPose: { ...nextPose, yMm: nextY },
         boardPresent,
         components,
         enclosureConfig: enclosureActive ? enclosureConfig : null,
       });
-      const finalPose = { ...nextPose, xMm: resolved.xMm, zMm: resolved.zMm };
+      let clampedY = nextY;
+      const otherPoses = components.map((c) => buildHardwareItemPoseFromComponent(c));
+      const candidatePose: BoardPose = {
+        ...nextPose,
+        xMm: resolved.xMm,
+        zMm: resolved.zMm,
+        yMm: clampedY,
+      };
+      const mating = evaluatePinMatingForItem(
+        buildHardwareItemPoseFromBoard(candidatePose),
+        otherPoses,
+      );
+      if (clampedY < mating.minAllowedYMm) {
+        clampedY = Number(mating.minAllowedYMm.toFixed(2));
+      }
+      const finalPose = { ...candidatePose, yMm: clampedY };
       setBoardPose(finalPose);
       setEnclosureConfig((prev) =>
         clampEnclosureConfigToHardware(prev, finalPose, boardPresent, components),
@@ -1172,27 +1198,35 @@ export default function Esp32StudioApp({
         if (!current) return prev;
         let nextX = patch.xMm ?? current.xMm;
         let nextZ = patch.zMm ?? current.zMm;
+        let nextY = Math.max(0, patch.yMm !== undefined ? patch.yMm : (current.yMm ?? 0));
         const nextRot = patch.rotationDeg ?? current.rotationDeg;
         const nextRotX = patch.rotXDeg !== undefined ? patch.rotXDeg : current.rotXDeg;
         const nextRotZ = patch.rotZDeg !== undefined ? patch.rotZDeg : current.rotZDeg;
         const nextVertical =
           patch.standVertical !== undefined ? patch.standVertical : current.standVertical;
 
+        const candidateComp: PlacedComponent = {
+          ...current,
+          ...patch,
+          xMm: nextX,
+          zMm: nextZ,
+          yMm: nextY,
+          rotationDeg: nextRot,
+          rotXDeg: nextRotX,
+          rotZDeg: nextRotZ,
+          standVertical: nextVertical,
+        };
+
         if (
           patch.xMm !== undefined ||
           patch.zMm !== undefined ||
+          patch.yMm !== undefined ||
           patch.rotationDeg !== undefined ||
           patch.rotXDeg !== undefined ||
           patch.rotZDeg !== undefined ||
           patch.standVertical !== undefined
         ) {
-          const { halfW, halfL } = getComponentFootprint({
-            ...current,
-            rotationDeg: nextRot,
-            rotXDeg: nextRotX,
-            rotZDeg: nextRotZ,
-            standVertical: nextVertical,
-          });
+          const { halfW, halfL } = getComponentFootprint(candidateComp);
           const resolved = resolveNonOverlappingPose({
             movingId: id,
             targetX: nextX,
@@ -1201,6 +1235,8 @@ export default function Esp32StudioApp({
             prevZ: current.zMm,
             halfW,
             halfL,
+            movingYMm: nextY,
+            movingComp: candidateComp,
             boardPose,
             boardPresent,
             components: prev,
@@ -1209,6 +1245,25 @@ export default function Esp32StudioApp({
           });
           nextX = resolved.xMm;
           nextZ = resolved.zMm;
+
+          if (!isPropComponent(current.type)) {
+            const otherPoses = [
+              ...(boardPresent ? [buildHardwareItemPoseFromBoard(boardPose)] : []),
+              ...prev.filter((c) => c.id !== id).map((c) => buildHardwareItemPoseFromComponent(c)),
+            ];
+            const mating = evaluatePinMatingForItem(
+              buildHardwareItemPoseFromComponent({
+                ...candidateComp,
+                xMm: nextX,
+                zMm: nextZ,
+                yMm: nextY,
+              }),
+              otherPoses,
+            );
+            if (nextY < mating.minAllowedYMm) {
+              nextY = Number(mating.minAllowedYMm.toFixed(2));
+            }
+          }
         }
 
         const nextList = prev.map((c) =>
@@ -1218,6 +1273,7 @@ export default function Esp32StudioApp({
                 ...patch,
                 xMm: nextX,
                 zMm: nextZ,
+                yMm: nextY,
                 rotationDeg: nextRot,
                 rotXDeg: nextRotX,
                 rotZDeg: nextRotZ,
@@ -1232,6 +1288,62 @@ export default function Esp32StudioApp({
       });
     },
     [boardPose, boardPresent, enclosureActive, enclosureConfig],
+  );
+
+  const handleAutoSeatHardware = useCallback(
+    (movingId: string) => {
+      const result = findBestPlugInPose({
+        movingId,
+        boardPose,
+        boardPresent,
+        components,
+      });
+      if (!result.found || !result.pose) {
+        showCodeFeedback(lang === 'th' ? result.reasonTh : result.reasonEn);
+        return;
+      }
+      if (movingId === '__esp32__') {
+        const finalPose: BoardPose = {
+          ...boardPose,
+          xMm: result.pose.xMm,
+          yMm: result.pose.yMm,
+          zMm: result.pose.zMm,
+          rotXDeg: result.pose.rotXDeg,
+          rotationDeg: result.pose.rotationDeg,
+          rotZDeg: result.pose.rotZDeg,
+          standVertical: result.pose.standVertical,
+        };
+        setBoardPose(finalPose);
+        setEnclosureConfig((prev) =>
+          clampEnclosureConfigToHardware(prev, finalPose, boardPresent, components),
+        );
+        triggerFocus({ kind: 'esp32' });
+      } else {
+        setComponents((prev) => {
+          const nextList = prev.map((c) =>
+            c.id === movingId
+              ? {
+                  ...c,
+                  xMm: result.pose!.xMm,
+                  yMm: result.pose!.yMm,
+                  zMm: result.pose!.zMm,
+                  rotXDeg: result.pose!.rotXDeg,
+                  rotationDeg: result.pose!.rotationDeg,
+                  rotZDeg: result.pose!.rotZDeg,
+                  standVertical: result.pose!.standVertical,
+                }
+              : c,
+          );
+          setEnclosureConfig((cfg) =>
+            clampEnclosureConfigToHardware(cfg, boardPose, boardPresent, nextList),
+          );
+          return nextList;
+        });
+        triggerFocus({ kind: 'comp', id: movingId });
+      }
+      showCodeFeedback(lang === 'th' ? result.reasonTh : result.reasonEn);
+    },
+    [boardPose, boardPresent, components, lang, showCodeFeedback, triggerFocus],
   );
 
   const handleMoveComponent = useCallback(
@@ -3496,6 +3608,7 @@ export default function Esp32StudioApp({
                     setPendingWireFrom(null);
                   }}
                   pendingWireFrom={pendingWireFrom}
+                  onAutoSeat={handleAutoSeatHardware}
                 />
               )}
 
